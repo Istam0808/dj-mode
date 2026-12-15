@@ -103,7 +103,10 @@ fn onset_envelope(mono: &[f32], sr: u32) -> Option<Envelope> {
     let low = normalise(remove_local_mean(&low, fps));
     let values = full.iter().zip(&low).map(|(a, b)| a + b).collect();
     let phase = full.iter().zip(&low).map(|(a, b)| 0.2 * a + b).collect();
-    Some(Envelope { values, phase, fps, offset: (FFT as f64 / 2.0) / sr as f64 })
+    // Onsets register slightly before the window centre; measured on
+    // synthetic kicks, the remaining bias is about 4.5 ms.
+    let offset = (FFT as f64 / 2.0) / sr as f64 + 0.0045;
+    Some(Envelope { values, phase, fps, offset })
 }
 
 /// Subtract a ±0.25 s moving average and keep the positive part.

@@ -1,0 +1,73 @@
+import { useEffect } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { api } from "./lib/api";
+import { installKeyboard } from "./lib/keyboard";
+import { startBridge, useStore } from "./lib/store";
+import { Browser, DragGhost } from "./components/Browser";
+import { Deck } from "./components/Deck";
+import { Help } from "./components/Help";
+import { Mixer } from "./components/Mixer";
+import { Settings } from "./components/Settings";
+import { TopBar } from "./components/TopBar";
+import { WaveformStrip } from "./components/WaveformStrip";
+
+const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|aac|aif|aiff|aifc|caf|alac)$/i;
+
+/** Files dropped from Finder / Explorer: onto a deck loads, elsewhere adds folders. */
+function useOsDrop() {
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type !== "drop") return;
+        const { paths, position } = event.payload;
+        const dpr = window.devicePixelRatio || 1;
+        const el = document.elementFromPoint(position.x / dpr, position.y / dpr);
+        const deck = el?.closest("[data-deck]")?.getAttribute("data-deck");
+        const audio = paths.find((p) => AUDIO_RE.test(p));
+        if (deck != null && audio) {
+          useStore.getState().loadTrack(Number(deck), audio);
+          return;
+        }
+        for (const p of paths) {
+          if (!AUDIO_RE.test(p)) api.addFolder(p).catch(() => undefined);
+        }
+        if (audio && deck == null) useStore.getState().notify("Перетащите файл на деку A или B");
+      })
+      .then((u) => {
+        if (cancelled) u();
+        else unlisten = u;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+}
+
+export default function App() {
+  const toast = useStore((s) => s.toast);
+  useEffect(() => {
+    startBridge().catch((e) => console.error(e));
+    return installKeyboard();
+  }, []);
+  useOsDrop();
+
+  return (
+    <div className="app" onContextMenu={(e) => e.preventDefault()}>
+      <TopBar />
+      <WaveformStrip />
+      <main className="decks">
+        <Deck deck={0} />
+        <Mixer />
+        <Deck deck={1} />
+      </main>
+      <Browser />
+      <DragGhost />
+      <Settings />
+      <Help />
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

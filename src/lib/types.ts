@@ -1,0 +1,134 @@
+// Mirrors of the Rust types sent over IPC (serde camelCase).
+
+export interface LoopSnapshot {
+  start: number;
+  end: number;
+  active: boolean;
+}
+
+export interface DeckSnapshot {
+  trackId: number;
+  loaded: boolean;
+  duration: number;
+  position: number;
+  playing: boolean;
+  tempo: number;
+  rate: number;
+  sync: boolean;
+  quantize: boolean;
+  cue: number;
+  hotCues: (number | null)[];
+  loop: LoopSnapshot | null;
+  bpm: number | null;
+  firstBeat: number;
+  pfl: boolean;
+  peak: [number, number];
+}
+
+export interface EngineSnapshot {
+  decks: DeckSnapshot[];
+  masterPeak: [number, number];
+  headphonePeak: [number, number];
+  limiterGain: number;
+  cpuLoad: number;
+  sampleRate: number;
+  xruns: number;
+  running: boolean;
+  error: string | null;
+}
+
+export interface TrackMeta {
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  year: number | null;
+  duration: number;
+  bpm: number | null;
+  key: string | null;
+  bitrate: number | null;
+}
+
+export interface LibraryTrack {
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  year: number | null;
+  duration: number;
+  bpm: number | null;
+  key: string | null;
+  camelot: string | null;
+  folder: string;
+  added: number;
+}
+
+export interface Library {
+  folders: string[];
+  tracks: LibraryTrack[];
+}
+
+export type Routing = "master" | "masterHeadphones" | "splitMono";
+export type CrossfaderCurve = "smooth" | "full" | "cut";
+export type XfAssign = "thru" | "left" | "right";
+
+export interface AudioConfig {
+  device: string | null;
+  sampleRate: number | null;
+  bufferSize: number | null;
+  routing: Routing;
+}
+
+export interface DeviceInfo {
+  name: string;
+  maxChannels: number;
+  sampleRates: number[];
+  isDefault: boolean;
+}
+
+export interface StreamInfo {
+  device: string;
+  sampleRate: number;
+  channels: number;
+  bufferSize: number | null;
+  format: string;
+}
+
+export interface AudioStatus {
+  config: AudioConfig;
+  stream: StreamInfo | null;
+}
+
+export interface DeckLoadedEvent {
+  deck: number;
+  trackId: number;
+  meta: TrackMeta;
+  duration: number;
+}
+
+export interface DeckAnalyzedEvent {
+  deck: number;
+  trackId: number;
+  bpm: number | null;
+  firstBeat: number | null;
+  key: string | null;
+  camelot: string | null;
+  waveformRate: number;
+  loudnessDb: number;
+}
+
+export type DeckAction =
+  | { type: "play" | "pause" | "togglePlay" | "stop" | "cueDown" | "cueUp" }
+  | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" }
+  | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "beatJump" | "scratchMove"; value: number }
+  | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
+  | { type: "setSync" | "setQuantize" | "scratchTouch" | "setPfl"; value: boolean }
+  | { type: "hotCue" | "hotCueDelete"; value: number }
+  | { type: "setEq"; value: { band: number; value: number } }
+  | { type: "setXfAssign"; value: XfAssign };
+
+export type MixerAction =
+  | { type: "crossfader" | "masterVolume" | "headphoneVolume" | "headphoneMix"; value: number }
+  | { type: "crossfaderCurve"; value: CrossfaderCurve };

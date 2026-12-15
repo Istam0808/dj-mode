@@ -1,0 +1,382 @@
+//! Commands the web UI invokes, and the events it receives.
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::thread;
+
+use dj_engine::analysis::analyze;
+use dj_engine::decode::decode_file;
+use dj_engine::meta::{read_meta, TrackMeta};
+use dj_engine::{
+    AudioConfig, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, MixerCmd, StreamInfo, XfAssign,
+};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{cache, library, settings, AppState, UI_DECKS};
+
+type CmdResult<T> = Result<T, String>;
+
+fn check_deck(deck: usize) -> CmdResult<()> {
+    if deck < UI_DECKS {
+        Ok(())
+    } else {
+        Err(format!("no deck {deck}"))
+    }
+}
+
+// ---------------------------------------------------------------- audio --
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStatus {
+    config: AudioConfig,
+    stream: Option<StreamInfo>,
+}
+
+#[tauri::command]
+pub fn audio_devices() -> Vec<DeviceInfo> {
+    Engine::devices()
+}
+
+#[tauri::command]
+pub fn audio_status(state: State<AppState>) -> AudioStatus {
+    AudioStatus {
+        config: state.settings.lock().unwrap().audio.clone(),
+        stream: state.engine.stream_info(),
+    }
+}
+
+#[tauri::command]
+pub fn audio_apply(state: State<AppState>, config: AudioConfig) -> CmdResult<StreamInfo> {
+    let info = state.engine.open(&config).map_err(|e| e.to_string())?;
+    let mut s = state.settings.lock().unwrap();
+    s.audio = config;
+    settings::save(&state.paths.data, &s);
+    Ok(info)
+}
+
+// ---------------------------------------------------------------- decks --
+
+/// Deck actions as the UI sends them: `{ type: "seek", value: 12.5 }`.
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum DeckAction {
+    Play,
+    Pause,
+    TogglePlay,
+    Stop,
+    CueDown,
+    CueUp,
+    Seek(f64),
+    SetTempo(f64),
+    SetBend(f64),
+    SetSync(bool),
+    SetQuantize(bool),
+    HotCue(usize),
+    HotCueDelete(usize),
+    AutoLoop(f64),
+    LoopIn,
+    LoopOut,
+    LoopExit,
+    Reloop,
+    LoopHalve,
+    LoopDouble,
+    BeatJump(f64),
+    ScratchTouch(bool),
+    ScratchMove(f64),
+    SetVolume(f32),
+    SetGainDb(f32),
+    SetEq { band: usize, value: f32 },
+    SetFilter(f32),
+    SetPfl(bool),
+    SetXfAssign(XfAssign),
+}
+
+impl From<DeckAction> for DeckCmd {
+    fn from(a: DeckAction) -> Self {
+        use DeckAction as A;
+        match a {
+            A::Play => DeckCmd::Play,
+            A::Pause => DeckCmd::Pause,
+            A::TogglePlay => DeckCmd::TogglePlay,
+            A::Stop => DeckCmd::Stop,
+            A::CueDown => DeckCmd::CueDown,
+            A::CueUp => DeckCmd::CueUp,
+            A::Seek(t) => DeckCmd::Seek(t),
+            A::SetTempo(t) => DeckCmd::SetTempo(t),
+            A::SetBend(b) => DeckCmd::SetBend(b),
+            A::SetSync(on) => DeckCmd::SetSync(on),
+            A::SetQuantize(on) => DeckCmd::SetQuantize(on),
+            A::HotCue(i) => DeckCmd::HotCue(i),
+            A::HotCueDelete(i) => DeckCmd::HotCueDelete(i),
+            A::AutoLoop(b) => DeckCmd::AutoLoop(b),
+            A::LoopIn => DeckCmd::LoopIn,
+            A::LoopOut => DeckCmd::LoopOut,
+            A::LoopExit => DeckCmd::LoopExit,
+            A::Reloop => DeckCmd::Reloop,
+            A::LoopHalve => DeckCmd::LoopHalve,
+            A::LoopDouble => DeckCmd::LoopDouble,
+            A::BeatJump(b) => DeckCmd::BeatJump(b),
+            A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
+            A::ScratchMove(s) => DeckCmd::ScratchMove(s),
+            A::SetVolume(v) => DeckCmd::SetVolume(v),
+            A::SetGainDb(g) => DeckCmd::SetGainDb(g),
+            A::SetEq { band, value } => DeckCmd::SetEq(band, value),
+            A::SetFilter(f) => DeckCmd::SetFilter(f),
+            A::SetPfl(on) => DeckCmd::SetPfl(on),
+            A::SetXfAssign(x) => DeckCmd::SetXfAssign(x),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> CmdResult<()> {
+    check_deck(deck)?;
+    if state.engine.deck(deck, action.into()) {
+        Ok(())
+    } else {
+        Err("audio engine is busy".into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum MixerAction {
+    Crossfader(f32),
+    CrossfaderCurve(CrossfaderCurve),
+    MasterVolume(f32),
+    HeadphoneVolume(f32),
+    HeadphoneMix(f32),
+}
+
+#[tauri::command]
+pub fn mixer_action(state: State<AppState>, action: MixerAction) {
+    let cmd = match action {
+        MixerAction::Crossfader(x) => MixerCmd::Crossfader(x),
+        MixerAction::CrossfaderCurve(c) => MixerCmd::CrossfaderCurve(c),
+        MixerAction::MasterVolume(v) => MixerCmd::MasterVolume(v),
+        MixerAction::HeadphoneVolume(v) => MixerCmd::HeadphoneVolume(v),
+        MixerAction::HeadphoneMix(v) => MixerCmd::HeadphoneMix(v),
+    };
+    state.engine.mixer(cmd);
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckLoaded {
+    deck: usize,
+    track_id: u64,
+    meta: TrackMeta,
+    duration: f64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckAnalyzed {
+    deck: usize,
+    track_id: u64,
+    bpm: Option<f64>,
+    first_beat: Option<f64>,
+    key: Option<String>,
+    camelot: Option<String>,
+    waveform_rate: f64,
+    loudness_db: f32,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckError {
+    deck: usize,
+    path: String,
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckLoading {
+    deck: usize,
+    meta: TrackMeta,
+}
+
+/// Decode and analyse in the background. Events, in order:
+/// `deck-loading`, `deck-loaded` (playable), `deck-analyzed` (grid, key,
+/// waveform ready), or `deck-error`.
+#[tauri::command]
+pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: String) -> CmdResult<()> {
+    check_deck(deck)?;
+    let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    state.decks.lock().unwrap()[deck].generation = generation;
+
+    thread::Builder::new()
+        .name(format!("load-deck-{deck}"))
+        .spawn(move || {
+            let st = app.state::<AppState>();
+            let current = || st.decks.lock().unwrap()[deck].generation == generation;
+            let p = PathBuf::from(&path);
+            let meta = read_meta(&p);
+            let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
+
+            let track = match decode_file(&p) {
+                Ok(t) => Arc::new(t),
+                Err(e) => {
+                    let _ = app.emit("deck-error", DeckError { deck, path, message: e.to_string() });
+                    return;
+                }
+            };
+            if !current() {
+                return;
+            }
+            let track_id = track.id;
+            let duration = track.duration();
+            st.engine.deck(deck, DeckCmd::Load(track.clone()));
+            {
+                let mut decks = st.decks.lock().unwrap();
+                let slot = &mut decks[deck];
+                slot.track_id = track_id;
+                slot.meta = Some(meta.clone());
+                slot.analysis = None;
+                slot.waveform = None;
+            }
+            let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
+
+            let (analysis, waveform) = match cache::load(&st.paths.cache, &p) {
+                Some(hit) => hit,
+                None => {
+                    let res = analyze(&track);
+                    cache::store(&st.paths.cache, &p, &res.0, &res.1);
+                    res
+                }
+            };
+            drop(track);
+            if !current() {
+                return;
+            }
+
+            // Default cue: the first audible beat.
+            let auto_cue = Some(match analysis.grid {
+                Some(g) => {
+                    let t = g.nearest_beat(analysis.first_sound);
+                    if t < 0.0 { t + g.beat_len() } else { t }
+                }
+                None => analysis.first_sound,
+            });
+            st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: analysis.grid, auto_cue });
+
+            let event = DeckAnalyzed {
+                deck,
+                track_id,
+                bpm: analysis.grid.map(|g| g.bpm),
+                first_beat: analysis.grid.map(|g| g.first_beat),
+                key: analysis.key.map(|k| k.name()),
+                camelot: analysis.key.map(|k| k.camelot()),
+                waveform_rate: waveform.rate,
+                loudness_db: analysis.loudness_db,
+            };
+            {
+                let mut decks = st.decks.lock().unwrap();
+                let slot = &mut decks[deck];
+                slot.analysis = Some(analysis.clone());
+                slot.waveform = Some(Arc::new(waveform));
+            }
+            let _ = app.emit("deck-analyzed", event);
+
+            // Keep the browser's BPM / key columns in step.
+            let mut lib = st.library.lock().unwrap();
+            if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
+                library::apply_analysis(t, &analysis);
+                let _ = app.emit("library-track-updated", t.clone());
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn eject(state: State<AppState>, deck: usize) -> CmdResult<()> {
+    check_deck(deck)?;
+    let mut decks = state.decks.lock().unwrap();
+    decks[deck] = crate::DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
+    state.engine.deck(deck, DeckCmd::Unload);
+    Ok(())
+}
+
+/// Waveform bytes (`[low, mid, high, peak]` per bin) for the deck's track.
+#[tauri::command]
+pub fn deck_waveform(state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<Response> {
+    check_deck(deck)?;
+    let decks = state.decks.lock().unwrap();
+    let slot = &decks[deck];
+    match (&slot.waveform, slot.track_id == track_id) {
+        (Some(w), true) => Ok(Response::new(w.data.clone())),
+        _ => Err("waveform not ready".into()),
+    }
+}
+
+// -------------------------------------------------------------- library --
+
+#[tauri::command]
+pub fn library_get(state: State<AppState>) -> library::Library {
+    state.library.lock().unwrap().clone()
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanProgress {
+    folder: String,
+    found: usize,
+    done: bool,
+}
+
+fn scan_in_background(app: AppHandle, folders: Vec<String>) {
+    thread::spawn(move || {
+        let st = app.state::<AppState>();
+        for folder in folders {
+            let files = library::find_audio_files(std::path::Path::new(&folder));
+            let _ = app.emit(
+                "library-scan",
+                ScanProgress { folder: folder.clone(), found: files.len(), done: false },
+            );
+            let tracks = library::read_tracks(&files, &folder, &st.paths.cache);
+            {
+                let mut lib = st.library.lock().unwrap();
+                library::merge_folder(&mut lib, &folder, tracks);
+                library::save(&st.paths.data, &lib);
+            }
+            let _ = app.emit("library-scan", ScanProgress { folder, found: files.len(), done: true });
+            let _ = app.emit("library-changed", ());
+        }
+    });
+}
+
+#[tauri::command]
+pub fn library_add_folder(app: AppHandle, state: State<AppState>, path: String) -> CmdResult<()> {
+    if !std::path::Path::new(&path).is_dir() {
+        return Err(format!("not a folder: {path}"));
+    }
+    {
+        let mut lib = state.library.lock().unwrap();
+        if !lib.folders.contains(&path) {
+            lib.folders.push(path.clone());
+        }
+    }
+    scan_in_background(app, vec![path]);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn library_remove_folder(state: State<AppState>, path: String) -> library::Library {
+    let mut lib = state.library.lock().unwrap();
+    lib.folders.retain(|f| *f != path);
+    lib.tracks.retain(|t| t.folder != path);
+    library::save(&state.paths.data, &lib);
+    lib.clone()
+}
+
+#[tauri::command]
+pub fn library_rescan(app: AppHandle, state: State<AppState>) {
+    let folders = state.library.lock().unwrap().folders.clone();
+    scan_in_background(app, folders);
+}

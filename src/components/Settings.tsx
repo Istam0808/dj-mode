@@ -1,0 +1,138 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { useStore } from "../lib/store";
+import type { AudioConfig, DeviceInfo, Routing, StreamInfo } from "../lib/types";
+
+const BUFFERS = [64, 128, 256, 512, 1024, 2048];
+
+const ROUTINGS: { id: Routing; label: string; hint: string }[] = [
+  { id: "master", label: "Только колонки", hint: "Мастер на выходах 1–2" },
+  { id: "masterHeadphones", label: "Колонки + наушники", hint: "Мастер на 1–2, наушники на 3–4 (контроллер или 4-канальная карта)" },
+  { id: "splitMono", label: "Сплит-кабель (моно)", hint: "Левый канал — мастер, правый — наушники (Y-кабель)" },
+];
+
+export function Settings() {
+  const open = useStore((s) => s.settingsOpen);
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [config, setConfig] = useState<AudioConfig | null>(null);
+  const [stream, setStream] = useState<StreamInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    api.audioDevices().then(setDevices).catch((e) => setError(String(e)));
+    api.audioStatus().then((s) => {
+      setConfig(s.config);
+      setStream(s.stream);
+    });
+  }, [open]);
+
+  if (!open || !config) return null;
+  const close = () => useStore.setState({ settingsOpen: false });
+  const device = devices.find((d) => d.name === (config.device ?? stream?.device)) ?? devices.find((d) => d.isDefault);
+  const rates = device?.sampleRates ?? [];
+  const latency = stream?.bufferSize ? ((stream.bufferSize / stream.sampleRate) * 1000).toFixed(1) : null;
+
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setStream(await api.audioApply(config));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal">
+        <header>
+          <h2>Настройки звука</h2>
+          <button className="icon-btn" onClick={close}>
+            ×
+          </button>
+        </header>
+
+        <label>
+          Устройство вывода
+          <select
+            value={config.device ?? ""}
+            onChange={(e) => setConfig({ ...config, device: e.target.value || null, sampleRate: null })}
+          >
+            <option value="">Системное по умолчанию</option>
+            {devices.map((d) => (
+              <option key={d.name} value={d.name}>
+                {d.name} ({d.maxChannels} кан.)
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Схема подключения
+          <select value={config.routing} onChange={(e) => setConfig({ ...config, routing: e.target.value as Routing })}>
+            {ROUTINGS.map((r) => (
+              <option key={r.id} value={r.id} disabled={r.id === "masterHeadphones" && (device?.maxChannels ?? 2) < 4}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+          <small>{ROUTINGS.find((r) => r.id === config.routing)?.hint}</small>
+        </label>
+
+        <div className="row2">
+          <label>
+            Частота
+            <select
+              value={config.sampleRate ?? ""}
+              onChange={(e) => setConfig({ ...config, sampleRate: e.target.value ? Number(e.target.value) : null })}
+            >
+              <option value="">Авто</option>
+              {rates.map((r) => (
+                <option key={r} value={r}>
+                  {(r / 1000).toFixed(1)} kHz
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Буфер
+            <select
+              value={config.bufferSize ?? ""}
+              onChange={(e) => setConfig({ ...config, bufferSize: e.target.value ? Number(e.target.value) : null })}
+            >
+              <option value="">Авто</option>
+              {BUFFERS.map((b) => (
+                <option key={b} value={b}>
+                  {b} сэмплов
+                </option>
+              ))}
+            </select>
+            <small>Меньше — ниже задержка, но выше нагрузка</small>
+          </label>
+        </div>
+
+        {stream && (
+          <p className="stream-info">
+            Сейчас: {stream.device} · {(stream.sampleRate / 1000).toFixed(1)} kHz · {stream.channels} кан.
+            {latency && ` · буфер ${stream.bufferSize} (${latency} мс)`}
+          </p>
+        )}
+        {error && <p className="error">{error}</p>}
+
+        <footer>
+          <button className="small" onClick={close}>
+            Закрыть
+          </button>
+          <button className="small primary" onClick={apply} disabled={busy}>
+            {busy ? "Применяю…" : "Применить"}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}

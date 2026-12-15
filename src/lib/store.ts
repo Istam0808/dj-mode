@@ -1,0 +1,283 @@
+// App state. Engine status arrives ~60×/s: canvases read it straight from
+// `live` every animation frame; React components get a throttled copy.
+import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
+import { api } from "./api";
+import type {
+  CrossfaderCurve,
+  DeckAnalyzedEvent,
+  DeckLoadedEvent,
+  EngineSnapshot,
+  Library,
+  LibraryTrack,
+  TrackMeta,
+} from "./types";
+
+export const DECKS = 2;
+export const DECK_COLORS = ["#35c8ff", "#ff9f2e"];
+export const DECK_NAMES = ["A", "B"];
+
+/** Latest engine status and when it arrived, for smooth interpolation. */
+export const live = {
+  status: null as EngineSnapshot | null,
+  receivedAt: 0,
+};
+
+/** Playhead (seconds), extrapolated between status updates. */
+export function livePosition(deck: number, now = performance.now()): number {
+  const d = live.status?.decks[deck];
+  if (!d) return 0;
+  if (d.rate === 0) return d.position;
+  const dt = Math.min((now - live.receivedAt) / 1000, 0.1);
+  return Math.max(0, Math.min(d.duration, d.position + d.rate * dt));
+}
+
+export interface DeckInfo {
+  trackId: number;
+  meta: TrackMeta | null;
+  duration: number;
+  loading: boolean;
+  analyzing: boolean;
+  error: string | null;
+  bpm: number | null;
+  firstBeat: number;
+  key: string | null;
+  camelot: string | null;
+  waveform: Uint8Array | null;
+  waveformRate: number;
+}
+
+const emptyDeck = (): DeckInfo => ({
+  trackId: 0,
+  meta: null,
+  duration: 0,
+  loading: false,
+  analyzing: false,
+  error: null,
+  bpm: null,
+  firstBeat: 0,
+  key: null,
+  camelot: null,
+  waveform: null,
+  waveformRate: 150,
+});
+
+export interface Channel {
+  volume: number;
+  gainDb: number;
+  eq: [number, number, number];
+  filter: number;
+}
+
+export interface DeckUi {
+  pitchRange: number;
+  loopBeats: number;
+  jumpBeats: number;
+  vinyl: boolean;
+}
+
+export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
+
+export interface DragState {
+  track: LibraryTrack;
+  x: number;
+  y: number;
+}
+
+interface State {
+  status: EngineSnapshot | null;
+  decks: DeckInfo[];
+  channels: Channel[];
+  deckUi: DeckUi[];
+  crossfader: number;
+  curve: CrossfaderCurve;
+  masterVolume: number;
+  phonesVolume: number;
+  phonesMix: number;
+  waveZoom: number;
+
+  library: Library;
+  scanning: string | null;
+  search: string;
+  folder: string | null;
+  sort: { key: SortKey; desc: boolean };
+  selected: string | null;
+  drag: DragState | null;
+
+  settingsOpen: boolean;
+  helpOpen: boolean;
+  toast: string | null;
+
+  setChannel(deck: number, patch: Partial<Channel>): void;
+  setDeckUi(deck: number, patch: Partial<DeckUi>): void;
+  setCrossfader(x: number): void;
+  setCurve(c: CrossfaderCurve): void;
+  setMasterVolume(v: number): void;
+  setPhones(volume: number, mix: number): void;
+  loadTrack(deck: number, path: string): void;
+  notify(msg: string): void;
+}
+
+export const useStore = create<State>()((set, get) => ({
+  status: null,
+  decks: Array.from({ length: DECKS }, emptyDeck),
+  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true })),
+  crossfader: 0,
+  curve: "full",
+  masterVolume: 0.8,
+  phonesVolume: 0.8,
+  phonesMix: 0,
+  waveZoom: 8,
+
+  library: { folders: [], tracks: [] },
+  scanning: null,
+  search: "",
+  folder: null,
+  sort: { key: "artist", desc: false },
+  selected: null,
+  drag: null,
+
+  settingsOpen: false,
+  helpOpen: false,
+  toast: null,
+
+  setChannel(deck, patch) {
+    const prev = get().channels[deck];
+    const next = { ...prev, ...patch };
+    set({ channels: get().channels.map((c, i) => (i === deck ? next : c)) });
+    if (patch.volume !== undefined) api.deck(deck, { type: "setVolume", value: next.volume });
+    if (patch.gainDb !== undefined) api.deck(deck, { type: "setGainDb", value: next.gainDb });
+    if (patch.filter !== undefined) api.deck(deck, { type: "setFilter", value: next.filter });
+    if (patch.eq) {
+      next.eq.forEach((v, band) => {
+        if (v !== prev.eq[band]) api.deck(deck, { type: "setEq", value: { band, value: v } });
+      });
+    }
+  },
+  setDeckUi(deck, patch) {
+    set({ deckUi: get().deckUi.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
+  },
+  setCrossfader(x) {
+    const v = Math.max(-1, Math.min(1, x));
+    set({ crossfader: v });
+    api.mixer({ type: "crossfader", value: v });
+  },
+  setCurve(c) {
+    set({ curve: c });
+    api.mixer({ type: "crossfaderCurve", value: c });
+  },
+  setMasterVolume(v) {
+    set({ masterVolume: v });
+    api.mixer({ type: "masterVolume", value: v });
+  },
+  setPhones(volume, mix) {
+    set({ phonesVolume: volume, phonesMix: mix });
+    api.mixer({ type: "headphoneVolume", value: volume });
+    api.mixer({ type: "headphoneMix", value: mix });
+  },
+  loadTrack(deck, path) {
+    const d = live.status?.decks[deck];
+    if (d?.playing) {
+      get().notify(`Дека ${DECK_NAMES[deck]} играет — сначала поставьте её на паузу`);
+      return;
+    }
+    api.load(deck, path).catch((e) => get().notify(String(e)));
+  },
+  notify(msg) {
+    set({ toast: msg });
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => set({ toast: null }), 3500);
+  },
+}));
+
+let toastTimer = 0;
+
+function patchDeck(deck: number, patch: Partial<DeckInfo>) {
+  const s = useStore.getState();
+  useStore.setState({ decks: s.decks.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
+}
+
+let started = false;
+
+/** Subscribe to backend events and push initial mixer state. Call once. */
+export async function startBridge() {
+  if (started) return;
+  started = true;
+
+  let frame = 0;
+  await listen<EngineSnapshot>("engine-status", (e) => {
+    live.status = e.payload;
+    live.receivedAt = performance.now();
+    // React gets every other update (~30/s): enough for lights and labels.
+    if (frame++ % 2 === 0) useStore.setState({ status: e.payload });
+  });
+
+  await listen<{ deck: number; meta: TrackMeta }>("deck-loading", (e) => {
+    patchDeck(e.payload.deck, { ...emptyDeck(), meta: e.payload.meta, loading: true });
+  });
+
+  await listen<DeckLoadedEvent>("deck-loaded", (e) => {
+    const { deck, trackId, meta, duration } = e.payload;
+    patchDeck(deck, {
+      trackId,
+      meta,
+      duration,
+      loading: false,
+      analyzing: true,
+      error: null,
+      bpm: meta.bpm,
+    });
+  });
+
+  await listen<DeckAnalyzedEvent>("deck-analyzed", async (e) => {
+    const p = e.payload;
+    let waveform: Uint8Array | null = null;
+    try {
+      waveform = await api.waveform(p.deck, p.trackId);
+    } catch {
+      /* superseded by another load */
+    }
+    if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
+    patchDeck(p.deck, {
+      analyzing: false,
+      bpm: p.bpm,
+      firstBeat: p.firstBeat ?? 0,
+      key: p.key,
+      camelot: p.camelot,
+      waveform,
+      waveformRate: p.waveformRate,
+    });
+  });
+
+  await listen<{ deck: number; path: string; message: string }>("deck-error", (e) => {
+    patchDeck(e.payload.deck, { loading: false, analyzing: false, error: e.payload.message });
+    useStore.getState().notify(`Не удалось открыть файл: ${e.payload.message}`);
+  });
+
+  await listen<LibraryTrack>("library-track-updated", (e) => {
+    const s = useStore.getState();
+    const t = e.payload;
+    useStore.setState({
+      library: { ...s.library, tracks: s.library.tracks.map((x) => (x.path === t.path ? t : x)) },
+    });
+  });
+
+  await listen<{ folder: string; found: number; done: boolean }>("library-scan", (e) => {
+    useStore.setState({ scanning: e.payload.done ? null : e.payload.folder });
+  });
+
+  await listen("library-changed", async () => {
+    useStore.setState({ library: await api.library() });
+  });
+
+  useStore.setState({ library: await api.library() });
+
+  // The engine starts with its own defaults: send ours.
+  const s = useStore.getState();
+  s.setCrossfader(s.crossfader);
+  s.setCurve(s.curve);
+  s.setMasterVolume(s.masterVolume);
+  s.setPhones(s.phonesVolume, s.phonesMix);
+  s.channels.forEach((c, i) => s.setChannel(i, { ...c }));
+}

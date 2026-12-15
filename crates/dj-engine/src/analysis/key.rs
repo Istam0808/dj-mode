@@ -43,23 +43,14 @@ pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
     let mut buf = vec![Complex::new(0.0f32, 0.0); N];
     let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
 
-    // Precompute which pitch class each FFT bin belongs to (if any).
+    // Only tonal peaks count: a sharp local maximum well above its
+    // neighbourhood. Kick drums sweep in pitch and smear across many bins, so
+    // they no longer swamp the bass notes; square roots stop loud notes from
+    // drowning quiet ones.
     let bin_hz = sr as f64 / N as f64;
-    let classes: Vec<Option<usize>> = (0..N / 2)
-        .map(|k| {
-            let f = k as f64 * bin_hz;
-            if !(60.0..=2000.0).contains(&f) {
-                return None;
-            }
-            let midi = 69.0 + 12.0 * (f / 440.0).log2();
-            let nearest = midi.round();
-            if (midi - nearest).abs() > 0.35 {
-                return None;
-            }
-            Some((nearest as i64).rem_euclid(12) as usize)
-        })
-        .collect();
-
+    let k_lo = ((65.0 / bin_hz).floor() as usize).max(2);
+    let k_hi = ((2100.0 / bin_hz).ceil() as usize).min(N / 2 - 10);
+    let mut mags = vec![0f32; N / 2];
     let mut chroma = [0f64; 12];
     let mut start = 0;
     while start + N <= mono.len() {
@@ -67,10 +58,30 @@ pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
             *b = Complex::new(x * w, 0.0);
         }
         fft.process_with_scratch(&mut buf, &mut scratch);
-        for (k, pc) in classes.iter().enumerate() {
-            if let Some(pc) = pc {
-                chroma[*pc] += buf[k].norm() as f64;
+        for (m, c) in mags.iter_mut().zip(&buf) {
+            *m = c.norm();
+        }
+        for k in k_lo..k_hi {
+            let m = mags[k];
+            if m <= 1e-6 || m <= mags[k - 1] || m < mags[k + 1] {
+                continue;
             }
+            let (lo, hi) = (k - 8, k + 9);
+            let mean = mags[lo..hi].iter().sum::<f32>() / (hi - lo) as f32;
+            if m < 3.0 * mean {
+                continue;
+            }
+            // Parabolic interpolation on log magnitude for the true frequency.
+            let (a, b, c) = (mags[k - 1].max(1e-9).ln(), m.ln(), mags[k + 1].max(1e-9).ln());
+            let denom = a - 2.0 * b + c;
+            let shift = if denom.abs() > 1e-9 { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+            let f = (k as f64 + shift as f64) * bin_hz;
+            let midi = 69.0 + 12.0 * (f / 440.0).log2();
+            let nearest = midi.round();
+            if (midi - nearest).abs() > 0.4 {
+                continue;
+            }
+            chroma[(nearest as i64).rem_euclid(12) as usize] += (m as f64).sqrt();
         }
         start += N;
     }
@@ -132,6 +143,15 @@ mod tests {
     fn detects_c_major_triad() {
         let audio = chord(&[261.63, 329.63, 392.0, 130.81], 10.0, 44100);
         assert_eq!(detect(&audio, 44100), Some(Key { root: 0, minor: false }));
+    }
+
+    #[test]
+    fn loud_kick_drum_does_not_hide_the_key() {
+        let sr = 44100;
+        let beat = crate::analysis::bpm::tests::synth_beat(128.0, 0.1, 12.0, sr);
+        let pad = chord(&[220.0, 261.63, 329.63, 110.0], 12.0, sr);
+        let mix: Vec<f32> = beat.iter().zip(&pad).map(|(b, p)| b + 0.3 * p).collect();
+        assert_eq!(detect(&mix, sr), Some(Key { root: 9, minor: true }));
     }
 
     #[test]
