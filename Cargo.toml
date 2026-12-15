@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/dj-engine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Istam0808/dj-mode"
+
+# The audio callback and the analysis code are far too slow unoptimised,
+# so even dev builds compile dependencies and the engine with optimisations.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.dj-engine]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,359 @@
+//! Public engine handle: owns the output stream (on its own thread, since
+//! cpal streams are not `Send` on every platform), the command queue and the
+//! shared status.
+
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
+use crossbeam_channel::{bounded, Sender};
+use serde::{Deserialize, Serialize};
+
+use crate::command::{Command, DeckCmd, MixerCmd, Routing};
+use crate::core::Core;
+use crate::status::{EngineSnapshot, Shared};
+use crate::track::Track;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("no audio output device found")]
+    NoDevice,
+    #[error("audio device error: {0}")]
+    Device(String),
+    #[error("the device's sample format {0} is not supported")]
+    Format(String),
+    #[error("the audio thread is not responding")]
+    Thread,
+}
+
+impl From<cpal::Error> for EngineError {
+    fn from(e: cpal::Error) -> Self {
+        EngineError::Device(e.to_string())
+    }
+}
+
+/// User-chosen audio settings. `None` means "system default".
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioConfig {
+    pub device: Option<String>,
+    pub sample_rate: Option<u32>,
+    /// Frames per callback; smaller = lower latency, more CPU.
+    pub buffer_size: Option<u32>,
+    pub routing: Routing,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub name: String,
+    pub max_channels: u16,
+    pub sample_rates: Vec<u32>,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    pub device: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub buffer_size: Option<u32>,
+    pub format: String,
+}
+
+enum Ctl {
+    Open(AudioConfig, Sender<Result<StreamInfo, EngineError>>),
+    Close,
+}
+
+pub struct Engine {
+    tx: Mutex<rtrb::Producer<Command>>,
+    shared: Arc<Shared>,
+    core: Arc<Mutex<Core>>,
+    ctl: Sender<Ctl>,
+    info: Mutex<Option<StreamInfo>>,
+}
+
+const COMMON_RATES: [u32; 4] = [44100, 48000, 88200, 96000];
+
+impl Engine {
+    /// Create the engine. No device is opened until [`Engine::open`].
+    pub fn new() -> Self {
+        let (tx, rx) = rtrb::RingBuffer::<Command>::new(4096);
+        let (gtx, mut grx) = rtrb::RingBuffer::<Arc<Track>>::new(64);
+        let shared = Arc::new(Shared::default());
+        let core = Arc::new(Mutex::new(Core::new(rx, gtx, shared.clone())));
+
+        // Frees tracks the audio thread let go of.
+        thread::Builder::new()
+            .name("dj-engine-gc".into())
+            .spawn(move || loop {
+                while let Ok(t) = grx.pop() {
+                    drop(t);
+                }
+                if grx.is_abandoned() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            })
+            .expect("spawn gc thread");
+
+        let (ctl, ctl_rx) = bounded::<Ctl>(4);
+        let core2 = core.clone();
+        let shared2 = shared.clone();
+        thread::Builder::new()
+            .name("dj-engine-device".into())
+            .spawn(move || {
+                let mut stream: Option<cpal::Stream> = None;
+                while let Ok(msg) = ctl_rx.recv() {
+                    match msg {
+                        Ctl::Open(cfg, reply) => {
+                            // Release the old device before opening the new one.
+                            drop(stream.take());
+                            shared2.running.store(false, Relaxed);
+                            match open_stream(&cfg, &core2, &shared2) {
+                                Ok((s, info)) => {
+                                    stream = Some(s);
+                                    shared2.running.store(true, Relaxed);
+                                    *shared2.error.lock().unwrap() = None;
+                                    let _ = reply.send(Ok(info));
+                                }
+                                Err(e) => {
+                                    *shared2.error.lock().unwrap() = Some(e.to_string());
+                                    let _ = reply.send(Err(e));
+                                }
+                            }
+                        }
+                        Ctl::Close => {
+                            drop(stream.take());
+                            shared2.running.store(false, Relaxed);
+                        }
+                    }
+                }
+            })
+            .expect("spawn device thread");
+
+        Engine { tx: Mutex::new(tx), shared, core, ctl, info: Mutex::new(None) }
+    }
+
+    /// Open (or reopen) the output device.
+    pub fn open(&self, cfg: &AudioConfig) -> Result<StreamInfo, EngineError> {
+        let (rtx, rrx) = bounded(1);
+        self.ctl.send(Ctl::Open(cfg.clone(), rtx)).map_err(|_| EngineError::Thread)?;
+        let res = rrx.recv_timeout(Duration::from_secs(10)).map_err(|_| EngineError::Thread)?;
+        *self.info.lock().unwrap() = res.as_ref().ok().cloned();
+        res
+    }
+
+    pub fn close(&self) {
+        let _ = self.ctl.send(Ctl::Close);
+        *self.info.lock().unwrap() = None;
+    }
+
+    pub fn stream_info(&self) -> Option<StreamInfo> {
+        self.info.lock().unwrap().clone()
+    }
+
+    /// Queue a command for the audio thread. Returns false if the queue is
+    /// full (which means the audio thread is stalled).
+    pub fn send(&self, cmd: Command) -> bool {
+        self.tx.lock().unwrap().push(cmd).is_ok()
+    }
+
+    pub fn deck(&self, deck: usize, cmd: DeckCmd) -> bool {
+        self.send(Command::Deck(deck, cmd))
+    }
+
+    pub fn mixer(&self, cmd: MixerCmd) -> bool {
+        self.send(Command::Mixer(cmd))
+    }
+
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.shared.snapshot()
+    }
+
+    /// Run the mixer without a device (tests, offline rendering).
+    pub fn render_offline(&self, sample_rate: u32, out: &mut [f32]) {
+        let mut core = self.core.lock().unwrap();
+        core.set_format(sample_rate as f64, 2);
+        core.process(out);
+    }
+
+    /// Output devices on the default host.
+    pub fn devices() -> Vec<DeviceInfo> {
+        let host = cpal::default_host();
+        let default = host.default_output_device().map(|d| d.to_string());
+        let Ok(devices) = host.output_devices() else { return Vec::new() };
+        devices
+            .filter_map(|d| {
+                let name = d.to_string();
+                let ranges: Vec<_> = d.supported_output_configs().ok()?.collect();
+                let max_channels = ranges.iter().map(|r| r.channels()).max()?;
+                let sample_rates = COMMON_RATES
+                    .into_iter()
+                    .filter(|&r| ranges.iter().any(|c| c.contains_rate(r)))
+                    .collect();
+                Some(DeviceInfo {
+                    is_default: default.as_deref() == Some(name.as_str()),
+                    name,
+                    max_channels,
+                    sample_rates,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn open_stream(
+    cfg: &AudioConfig,
+    core: &Arc<Mutex<Core>>,
+    shared: &Arc<Shared>,
+) -> Result<(cpal::Stream, StreamInfo), EngineError> {
+    let host = cpal::default_host();
+    let device = match &cfg.device {
+        Some(name) => host
+            .output_devices()?
+            .find(|d| d.to_string() == *name)
+            .or_else(|| host.default_output_device()),
+        None => host.default_output_device(),
+    }
+    .ok_or(EngineError::NoDevice)?;
+    let name = device.to_string();
+
+    let default = device.default_output_config()?;
+    let rate = cfg.sample_rate.unwrap_or(default.sample_rate());
+    let want_channels: u16 = if cfg.routing == Routing::MasterHeadphones { 4 } else { 2 };
+
+    // Prefer: the requested rate, the right channel count, then float output.
+    let ranges: Vec<_> = device.supported_output_configs()?.collect();
+    let format_rank = |f: SampleFormat| match f {
+        SampleFormat::F32 => 0,
+        SampleFormat::I32 => 1,
+        SampleFormat::I16 => 2,
+        SampleFormat::F64 => 3,
+        _ => 9,
+    };
+    let best = ranges
+        .iter()
+        .filter(|r| format_rank(r.sample_format()) < 9)
+        .min_by_key(|r| {
+            let rate_miss = if r.contains_rate(rate) { 0 } else { 1 };
+            let ch = r.channels();
+            let ch_miss = if ch == want_channels {
+                0
+            } else if ch > want_channels {
+                1 + (ch - want_channels) as u32
+            } else {
+                100 + (want_channels - ch) as u32
+            };
+            (rate_miss, ch_miss, format_rank(r.sample_format()))
+        })
+        .cloned();
+    let supported = match best {
+        Some(r) if r.contains_rate(rate) => r.with_sample_rate(rate),
+        Some(r) if r.contains_rate(default.sample_rate()) => r.with_sample_rate(default.sample_rate()),
+        Some(r) => r.with_max_sample_rate(),
+        None => default,
+    };
+
+    let mut config = supported.config();
+    let mut buffer = None;
+    if let Some(want) = cfg.buffer_size {
+        if let SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            let n = want.clamp(*min, *max);
+            config.buffer_size = BufferSize::Fixed(n);
+            buffer = Some(n);
+        }
+    }
+
+    {
+        let mut c = core.lock().unwrap();
+        c.set_format(config.sample_rate as f64, config.channels as usize);
+        c.set_routing(cfg.routing);
+    }
+    shared.sample_rate.store(config.sample_rate, Relaxed);
+
+    let fmt = supported.sample_format();
+    let stream = match fmt {
+        SampleFormat::F32 => build::<f32>(&device, config, core, shared)?,
+        SampleFormat::I32 => build::<i32>(&device, config, core, shared)?,
+        SampleFormat::I16 => build::<i16>(&device, config, core, shared)?,
+        SampleFormat::F64 => build::<f64>(&device, config, core, shared)?,
+        other => return Err(EngineError::Format(format!("{other:?}"))),
+    };
+    stream.play()?;
+
+    let info = StreamInfo {
+        device: name,
+        sample_rate: config.sample_rate,
+        channels: config.channels,
+        buffer_size: buffer.or_else(|| stream.buffer_size().ok()),
+        format: format!("{fmt:?}"),
+    };
+    Ok((stream, info))
+}
+
+fn build<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    core: &Arc<Mutex<Core>>,
+    shared: &Arc<Shared>,
+) -> Result<cpal::Stream, EngineError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let ch = config.channels as usize;
+    let sr = config.sample_rate as f64;
+    let mut scratch = vec![0.0f32; 1024 * ch];
+    let core = core.clone();
+    let shared_cb = shared.clone();
+    let shared_err = shared.clone();
+
+    let stream = device.build_output_stream::<T, _, _>(
+        config,
+        move |data: &mut [T], _| {
+            let start = Instant::now();
+            match core.try_lock() {
+                Ok(mut core) => {
+                    for chunk in data.chunks_mut(scratch.len()) {
+                        let s = &mut scratch[..chunk.len()];
+                        core.process(s);
+                        for (o, &x) in chunk.iter_mut().zip(s.iter()) {
+                            *o = T::from_sample(x);
+                        }
+                    }
+                }
+                // Only happens while a new device is being opened.
+                Err(_) => data.fill(T::EQUILIBRIUM),
+            }
+            let budget = (data.len() / ch) as f64 / sr;
+            if budget > 0.0 {
+                let load = (start.elapsed().as_secs_f64() / budget) as f32;
+                let prev = f32::from_bits(shared_cb.cpu_load.load(Relaxed));
+                shared_cb.cpu_load.store((prev * 0.95 + load * 0.05).to_bits(), Relaxed);
+            }
+        },
+        move |err| {
+            if err.kind() == cpal::ErrorKind::Xrun {
+                shared_err.xruns.fetch_add(1, Relaxed);
+                return;
+            }
+            log::warn!("audio stream error: {err}");
+            if let Ok(mut e) = shared_err.error.lock() {
+                *e = Some(err.to_string());
+            }
+        },
+        None,
+    )?;
+    Ok(stream)
+}

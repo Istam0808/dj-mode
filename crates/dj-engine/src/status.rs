@@ -1,0 +1,218 @@
+//! State the audio thread publishes for the UI, through atomics only.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
+
+use serde::Serialize;
+
+use crate::{HOT_CUES, MAX_DECKS};
+
+/// `f64` in an `AtomicU64`.
+#[derive(Default)]
+pub(crate) struct AtomicF64(AtomicU64);
+
+impl AtomicF64 {
+    pub fn new(v: f64) -> Self {
+        Self(AtomicU64::new(v.to_bits()))
+    }
+    pub fn set(&self, v: f64) {
+        self.0.store(v.to_bits(), Relaxed)
+    }
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Relaxed))
+    }
+}
+
+/// Peak meter: the audio thread raises it, the reader takes and resets it.
+/// Works because non-negative `f32` bit patterns sort like the floats.
+#[derive(Default)]
+pub(crate) struct PeakMeter(AtomicU32);
+
+impl PeakMeter {
+    pub fn raise(&self, v: f32) {
+        self.0.fetch_max(v.abs().to_bits(), Relaxed);
+    }
+    pub fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Relaxed))
+    }
+}
+
+fn opt(v: f64) -> Option<f64> {
+    if v.is_nan() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+pub(crate) struct DeckStatus {
+    pub track_id: AtomicU64,
+    pub duration: AtomicF64,
+    pub position: AtomicF64,
+    pub playing: AtomicBool,
+    pub tempo: AtomicF64,
+    pub rate: AtomicF64,
+    pub sync: AtomicBool,
+    pub quantize: AtomicBool,
+    pub cue: AtomicF64,
+    pub hot_cues: [AtomicF64; HOT_CUES],
+    pub loop_in: AtomicF64,
+    pub loop_out: AtomicF64,
+    pub loop_active: AtomicBool,
+    pub bpm: AtomicF64,
+    pub first_beat: AtomicF64,
+    pub pfl: AtomicBool,
+    pub peak: [PeakMeter; 2],
+}
+
+impl Default for DeckStatus {
+    fn default() -> Self {
+        DeckStatus {
+            track_id: AtomicU64::new(0),
+            duration: AtomicF64::new(0.0),
+            position: AtomicF64::new(0.0),
+            playing: AtomicBool::new(false),
+            tempo: AtomicF64::new(0.0),
+            rate: AtomicF64::new(0.0),
+            sync: AtomicBool::new(false),
+            quantize: AtomicBool::new(true),
+            cue: AtomicF64::new(0.0),
+            hot_cues: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
+            loop_in: AtomicF64::new(f64::NAN),
+            loop_out: AtomicF64::new(f64::NAN),
+            loop_active: AtomicBool::new(false),
+            bpm: AtomicF64::new(f64::NAN),
+            first_beat: AtomicF64::new(0.0),
+            pfl: AtomicBool::new(false),
+            peak: Default::default(),
+        }
+    }
+}
+
+pub(crate) struct Shared {
+    pub decks: [DeckStatus; MAX_DECKS],
+    pub master_peak: [PeakMeter; 2],
+    pub headphone_peak: [PeakMeter; 2],
+    /// Lowest limiter gain since last read, as f32 bits.
+    pub limiter_gain: AtomicU32,
+    /// Callback time / buffer time, as f32 bits.
+    pub cpu_load: AtomicU32,
+    pub sample_rate: AtomicU32,
+    /// Buffer underruns reported by the device (audible dropouts).
+    pub xruns: AtomicU64,
+    pub running: AtomicBool,
+    pub error: Mutex<Option<String>>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Shared {
+            decks: Default::default(),
+            master_peak: Default::default(),
+            headphone_peak: Default::default(),
+            limiter_gain: AtomicU32::new(1f32.to_bits()),
+            cpu_load: AtomicU32::new(0),
+            sample_rate: AtomicU32::new(0),
+            xruns: AtomicU64::new(0),
+            running: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopSnapshot {
+    pub start: f64,
+    pub end: f64,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckSnapshot {
+    pub track_id: u64,
+    pub loaded: bool,
+    pub duration: f64,
+    pub position: f64,
+    pub playing: bool,
+    /// Pitch fader value as a fraction.
+    pub tempo: f64,
+    /// Actual playback speed (1.0 = normal), including bend and scratching.
+    pub rate: f64,
+    pub sync: bool,
+    pub quantize: bool,
+    pub cue: f64,
+    pub hot_cues: Vec<Option<f64>>,
+    #[serde(rename = "loop")]
+    pub loop_: Option<LoopSnapshot>,
+    pub bpm: Option<f64>,
+    pub first_beat: f64,
+    pub pfl: bool,
+    pub peak: [f32; 2],
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineSnapshot {
+    pub decks: Vec<DeckSnapshot>,
+    pub master_peak: [f32; 2],
+    pub headphone_peak: [f32; 2],
+    pub limiter_gain: f32,
+    pub cpu_load: f32,
+    pub sample_rate: u32,
+    pub xruns: u64,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
+impl Shared {
+    pub fn snapshot(&self) -> EngineSnapshot {
+        let decks = self
+            .decks
+            .iter()
+            .map(|d| {
+                let loop_in = d.loop_in.get();
+                let loop_out = d.loop_out.get();
+                let track_id = d.track_id.load(Relaxed);
+                DeckSnapshot {
+                    track_id,
+                    loaded: track_id != 0,
+                    duration: d.duration.get(),
+                    position: d.position.get(),
+                    playing: d.playing.load(Relaxed),
+                    tempo: d.tempo.get(),
+                    rate: d.rate.get(),
+                    sync: d.sync.load(Relaxed),
+                    quantize: d.quantize.load(Relaxed),
+                    cue: d.cue.get(),
+                    hot_cues: d.hot_cues.iter().map(|c| opt(c.get())).collect(),
+                    loop_: if loop_in.is_nan() || loop_out.is_nan() {
+                        None
+                    } else {
+                        Some(LoopSnapshot {
+                            start: loop_in,
+                            end: loop_out,
+                            active: d.loop_active.load(Relaxed),
+                        })
+                    },
+                    bpm: opt(d.bpm.get()),
+                    first_beat: d.first_beat.get(),
+                    pfl: d.pfl.load(Relaxed),
+                    peak: [d.peak[0].take(), d.peak[1].take()],
+                }
+            })
+            .collect();
+        EngineSnapshot {
+            decks,
+            master_peak: [self.master_peak[0].take(), self.master_peak[1].take()],
+            headphone_peak: [self.headphone_peak[0].take(), self.headphone_peak[1].take()],
+            limiter_gain: f32::from_bits(self.limiter_gain.swap(1f32.to_bits(), Relaxed)),
+            cpu_load: f32::from_bits(self.cpu_load.load(Relaxed)),
+            sample_rate: self.sample_rate.load(Relaxed),
+            xruns: self.xruns.load(Relaxed),
+            running: self.running.load(Relaxed),
+            error: self.error.lock().ok().and_then(|e| e.clone()),
+        }
+    }
+}

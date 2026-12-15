@@ -1,0 +1,129 @@
+//! File decoding with Symphonia into an in-memory [`Track`].
+
+use std::fs::File;
+use std::path::Path;
+
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::track::Track;
+
+/// File extensions the browser lists and the decoder accepts.
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "wave", "flac", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff", "aifc",
+    "caf", "alac",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error("cannot open file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("unsupported or damaged file: {0}")]
+    Format(String),
+    #[error("the file has no audio")]
+    NoAudio,
+}
+
+/// True if `path` has an extension we can decode.
+pub fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Decode a whole file to interleaved stereo `f32`. Mono files are
+/// duplicated to both channels; extra channels beyond two are dropped.
+pub fn decode_file(path: &Path) -> Result<Track, DecodeError> {
+    let file = File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| DecodeError::Format(e.to_string()))?;
+
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or(DecodeError::NoAudio)?;
+    let track_id = track.id;
+    let num_frames = track.num_frames;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or(DecodeError::NoAudio)?
+        .clone();
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| DecodeError::Format(e.to_string()))?;
+
+    let mut sample_rate = params.sample_rate.unwrap_or(0);
+    let mut out: Vec<f32> =
+        Vec::with_capacity(num_frames.map(|n| n as usize * 2).unwrap_or(0));
+    let mut tmp: Vec<f32> = Vec::new();
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => {
+                if out.is_empty() {
+                    return Err(DecodeError::Format(e.to_string()));
+                }
+                // A damaged tail: keep what decoded fine.
+                log::warn!("decode stopped early in {}: {e}", path.display());
+                break;
+            }
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                let channels = buf.spec().channels().count().max(1);
+                if sample_rate == 0 {
+                    sample_rate = buf.spec().rate();
+                }
+                tmp.resize(buf.samples_interleaved(), 0.0);
+                buf.copy_to_slice_interleaved(&mut tmp);
+                if channels == 1 {
+                    for &s in &tmp {
+                        out.push(s);
+                        out.push(s);
+                    }
+                } else {
+                    for f in tmp.chunks_exact(channels) {
+                        out.push(f[0]);
+                        out.push(f[1]);
+                    }
+                }
+            }
+            // A corrupt packet: skip it, like every player does.
+            Err(SymError::DecodeError(_)) => continue,
+            Err(e) => {
+                if out.is_empty() {
+                    return Err(DecodeError::Format(e.to_string()));
+                }
+                log::warn!("decode stopped early in {}: {e}", path.display());
+                break;
+            }
+        }
+    }
+
+    if sample_rate == 0 || out.is_empty() {
+        return Err(DecodeError::NoAudio);
+    }
+    out.shrink_to_fit();
+    Ok(Track::new(sample_rate, out))
+}

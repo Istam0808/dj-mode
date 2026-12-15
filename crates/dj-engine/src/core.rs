@@ -1,0 +1,391 @@
+//! The mixer that runs inside the audio callback: decks → channel faders →
+//! crossfader → master (limiter) and the headphone cue bus.
+
+use std::sync::Arc;
+
+use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
+use crate::deck::Deck;
+use crate::dsp::Limiter;
+use crate::status::Shared;
+use crate::track::Track;
+use crate::MAX_DECKS;
+
+/// Internal processing block, in frames.
+const BLOCK: usize = 256;
+
+pub(crate) struct Core {
+    cmds: rtrb::Consumer<Command>,
+    garbage: rtrb::Producer<Arc<Track>>,
+    decks: Vec<Deck>,
+    deck_bufs: Vec<Vec<f32>>,
+    deck_gain: Vec<f32>,
+    master: Vec<f32>,
+    phones: Vec<f32>,
+    crossfader: f32,
+    curve: CrossfaderCurve,
+    master_vol: f32,
+    master_vol_now: f32,
+    phones_vol: f32,
+    phones_mix: f32,
+    routing: Routing,
+    limiter: Limiter,
+    sr: f64,
+    channels: usize,
+    shared: Arc<Shared>,
+    peaks: Vec<(f32, f32)>,
+}
+
+/// Channel fader position (0 … 1) to gain.
+fn fader_gain(v: f32) -> f32 {
+    v * v
+}
+
+/// `dst += src * g`, with `g` ramping from `g0` to `g1` across the block.
+fn mix_ramped(dst: &mut [f32], src: &[f32], g0: f32, g1: f32) {
+    let frames = dst.len() / 2;
+    if g0 == 0.0 && g1 == 0.0 {
+        return;
+    }
+    let inv = 1.0 / frames.max(1) as f32;
+    for (i, (d, s)) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)).enumerate() {
+        let g = g0 + (g1 - g0) * (i + 1) as f32 * inv;
+        d[0] += s[0] * g;
+        d[1] += s[1] * g;
+    }
+}
+
+impl Core {
+    pub fn new(
+        cmds: rtrb::Consumer<Command>,
+        garbage: rtrb::Producer<Arc<Track>>,
+        shared: Arc<Shared>,
+    ) -> Self {
+        let sr = 48000.0;
+        let decks = (0..MAX_DECKS)
+            .map(|i| Deck::new(sr, if i % 2 == 0 { XfAssign::Left } else { XfAssign::Right }))
+            .collect();
+        Core {
+            cmds,
+            garbage,
+            decks,
+            deck_bufs: vec![vec![0.0; BLOCK * 2]; MAX_DECKS],
+            deck_gain: vec![1.0; MAX_DECKS],
+            master: vec![0.0; BLOCK * 2],
+            phones: vec![0.0; BLOCK * 2],
+            crossfader: 0.0,
+            curve: CrossfaderCurve::default(),
+            master_vol: 0.8,
+            master_vol_now: 0.8,
+            phones_vol: 0.8,
+            phones_mix: 0.0,
+            routing: Routing::default(),
+            limiter: Limiter::new(sr),
+            sr,
+            channels: 2,
+            shared,
+            peaks: vec![(0.0, 0.0); MAX_DECKS],
+        }
+    }
+
+    /// Called (off the audio thread) whenever a new stream is opened.
+    pub fn set_format(&mut self, sr: f64, channels: usize) {
+        self.sr = sr;
+        self.channels = channels.max(1);
+        for d in &mut self.decks {
+            d.set_sample_rate(sr);
+        }
+        self.limiter.set_sample_rate(sr);
+    }
+
+    pub fn set_routing(&mut self, r: Routing) {
+        self.routing = r;
+    }
+
+    /// Fill an interleaved buffer with `self.channels` channels.
+    pub fn process(&mut self, out: &mut [f32]) {
+        self.drain_commands();
+        let ch = self.channels;
+        let frames = out.len() / ch;
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(BLOCK);
+            self.render_block(n);
+            self.route(&mut out[done * ch..(done + n) * ch], n);
+            done += n;
+        }
+        self.publish();
+    }
+
+    fn dispose(&mut self, t: Arc<Track>) {
+        // If the queue is somehow full we have no choice but to free here.
+        let _ = self.garbage.push(t);
+    }
+
+    fn drain_commands(&mut self) {
+        while let Ok(cmd) = self.cmds.pop() {
+            match cmd {
+                Command::Deck(i, c) if i < self.decks.len() => {
+                    let engage_sync = matches!(c, DeckCmd::SetSync(true));
+                    let starts = matches!(c, DeckCmd::Play | DeckCmd::TogglePlay | DeckCmd::CueDown);
+                    let was_playing = self.decks[i].playing;
+                    if let Some(old) = self.decks[i].handle(c) {
+                        self.dispose(old);
+                    }
+                    let started = starts && !was_playing && self.decks[i].playing;
+                    if self.decks[i].sync && (engage_sync || started) {
+                        self.sync_deck(i, true);
+                    }
+                }
+                Command::Deck(..) => {}
+                Command::Mixer(m) => self.handle_mixer(m),
+            }
+        }
+    }
+
+    fn handle_mixer(&mut self, m: MixerCmd) {
+        match m {
+            MixerCmd::Crossfader(x) => self.crossfader = x.clamp(-1.0, 1.0),
+            MixerCmd::CrossfaderCurve(c) => self.curve = c,
+            MixerCmd::MasterVolume(v) => self.master_vol = v.clamp(0.0, 1.5),
+            MixerCmd::HeadphoneVolume(v) => self.phones_vol = v.clamp(0.0, 1.5),
+            MixerCmd::HeadphoneMix(v) => self.phones_mix = v.clamp(0.0, 1.0),
+            MixerCmd::Routing(r) => self.routing = r,
+        }
+    }
+
+    /// The deck that deck `i` follows when synced: preferably a playing deck
+    /// that is not itself following.
+    fn leader_for(&self, i: usize) -> Option<usize> {
+        let candidates = || {
+            self.decks
+                .iter()
+                .enumerate()
+                .filter(move |(j, d)| *j != i && d.grid.is_some())
+        };
+        candidates()
+            .find(|(_, d)| d.playing && !d.sync)
+            .or_else(|| candidates().find(|(_, d)| d.playing))
+            .or_else(|| candidates().find(|(_, d)| !d.sync))
+            .map(|(j, _)| j)
+    }
+
+    /// Tempo ratio between follower and leader beats: 1, 2 or ½, whichever
+    /// needs the smallest pitch change (so 87 and 174 BPM sync naturally).
+    fn multiplier(follower_bpm: f64, leader_bpm: f64) -> f64 {
+        [1.0, 2.0, 0.5]
+            .into_iter()
+            .min_by(|a, b| {
+                let da = (leader_bpm * a / follower_bpm).ln().abs();
+                let db = (leader_bpm * b / follower_bpm).ln().abs();
+                da.total_cmp(&db)
+            })
+            .unwrap_or(1.0)
+    }
+
+    /// Match deck `i`'s tempo to its leader, and optionally its beat phase.
+    fn sync_deck(&mut self, i: usize, align: bool) {
+        let Some(l) = self.leader_for(i) else { return };
+        let (Some(lbpm), Some(fg)) = (self.decks[l].effective_bpm(), self.decks[i].grid) else {
+            return;
+        };
+        let m = Self::multiplier(fg.bpm, lbpm);
+        self.decks[i].tempo = lbpm * m / fg.bpm - 1.0;
+        if align && self.decks[l].playing {
+            let lg = self.decks[l].grid.expect("leader has a grid");
+            let lb = lg.beat_at(self.decks[l].pos_secs()) * m;
+            let fb = fg.beat_at(self.decks[i].pos_secs());
+            let mut d = lb.rem_euclid(1.0) - fb.rem_euclid(1.0);
+            if d > 0.5 {
+                d -= 1.0;
+            } else if d < -0.5 {
+                d += 1.0;
+            }
+            let t = self.decks[i].pos_secs() + d * fg.beat_len();
+            self.decks[i].jump_secs(t);
+        }
+    }
+
+    fn render_block(&mut self, n: usize) {
+        for i in 0..self.decks.len() {
+            if self.decks[i].sync {
+                self.sync_deck(i, false);
+            }
+        }
+
+        let (xl, xr) = self.curve.gains(self.crossfader);
+        let master = &mut self.master[..n * 2];
+        let phones = &mut self.phones[..n * 2];
+        master.fill(0.0);
+        phones.fill(0.0);
+        let mut any_pfl = false;
+
+        for (i, deck) in self.decks.iter_mut().enumerate() {
+            let buf = &mut self.deck_bufs[i][..n * 2];
+            deck.render(buf);
+            let (mut pl, mut pr) = self.peaks[i];
+            for f in buf.chunks_exact(2) {
+                pl = pl.max(f[0].abs());
+                pr = pr.max(f[1].abs());
+            }
+            self.peaks[i] = (pl, pr);
+
+            let xg = match deck.xf {
+                XfAssign::Thru => 1.0,
+                XfAssign::Left => xl,
+                XfAssign::Right => xr,
+            };
+            let g = fader_gain(deck.volume) * xg;
+            mix_ramped(master, buf, self.deck_gain[i], g);
+            self.deck_gain[i] = g;
+            if deck.pfl {
+                any_pfl = true;
+                mix_ramped(phones, buf, 1.0, 1.0);
+            }
+        }
+
+        // Master volume and limiter.
+        let mv0 = self.master_vol_now;
+        let mv1 = self.master_vol;
+        let inv = 1.0 / n.max(1) as f32;
+        for (k, f) in master.chunks_exact_mut(2).enumerate() {
+            let g = mv0 + (mv1 - mv0) * (k + 1) as f32 * inv;
+            f[0] *= g;
+            f[1] *= g;
+        }
+        self.master_vol_now = mv1;
+        self.limiter.process(master);
+
+        // Headphones: cue bus blended with master.
+        if !any_pfl {
+            phones.copy_from_slice(master);
+        }
+        let mix = self.phones_mix;
+        let vol = self.phones_vol;
+        for (h, m) in phones.chunks_exact_mut(2).zip(master.chunks_exact(2)) {
+            h[0] = ((h[0] * (1.0 - mix) + m[0] * mix) * vol).clamp(-1.0, 1.0);
+            h[1] = ((h[1] * (1.0 - mix) + m[1] * mix) * vol).clamp(-1.0, 1.0);
+        }
+    }
+
+    fn route(&self, dst: &mut [f32], n: usize) {
+        let ch = self.channels;
+        dst.fill(0.0);
+        let master = &self.master[..n * 2];
+        let phones = &self.phones[..n * 2];
+        for (f, o) in dst.chunks_exact_mut(ch).enumerate() {
+            let (ml, mr) = (master[f * 2], master[f * 2 + 1]);
+            let (hl, hr) = (phones[f * 2], phones[f * 2 + 1]);
+            if ch == 1 {
+                o[0] = 0.5 * (ml + mr);
+                continue;
+            }
+            match self.routing {
+                Routing::Master => {
+                    o[0] = ml;
+                    o[1] = mr;
+                }
+                Routing::MasterHeadphones => {
+                    o[0] = ml;
+                    o[1] = mr;
+                    if ch >= 4 {
+                        o[2] = hl;
+                        o[3] = hr;
+                    }
+                }
+                Routing::SplitMono => {
+                    o[0] = 0.5 * (ml + mr);
+                    o[1] = 0.5 * (hl + hr);
+                }
+            }
+        }
+        let s = &self.shared;
+        for f in master.chunks_exact(2) {
+            s.master_peak[0].raise(f[0]);
+            s.master_peak[1].raise(f[1]);
+        }
+        if self.routing != Routing::Master {
+            for f in phones.chunks_exact(2) {
+                s.headphone_peak[0].raise(f[0]);
+                s.headphone_peak[1].raise(f[1]);
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        for (i, deck) in self.decks.iter().enumerate() {
+            deck.publish(&self.shared.decks[i], self.peaks[i]);
+            self.peaks[i] = (0.0, 0.0);
+        }
+        self.shared.limiter_gain.fetch_min(
+            self.limiter.min_gain.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.limiter.min_gain = 1.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track::Beatgrid;
+
+    fn core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Arc<Track>>) {
+        let (tx, rx) = rtrb::RingBuffer::new(256);
+        let (gtx, grx) = rtrb::RingBuffer::new(16);
+        let mut c = Core::new(rx, gtx, Arc::new(Shared::default()));
+        c.set_format(48000.0, 2);
+        (c, tx, grx)
+    }
+
+    fn load(tx: &mut rtrb::Producer<Command>, deck: usize, bpm: f64) {
+        let sr = 48000u32;
+        let samples = vec![0.1f32; sr as usize * 2 * 20];
+        let t = Arc::new(Track::new(sr, samples));
+        let id = t.id;
+        tx.push(Command::Deck(deck, DeckCmd::Load(t))).ok();
+        let grid = Some(Beatgrid { bpm, first_beat: 0.0 });
+        tx.push(Command::Deck(deck, DeckCmd::SetBeatgrid { track_id: id, grid, auto_cue: None }))
+            .ok();
+    }
+
+    #[test]
+    fn sync_matches_tempo_and_phase() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 128.0);
+        load(&mut tx, 1, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let mut out = vec![0.0; 1024];
+        for _ in 0..100 {
+            c.process(&mut out);
+        }
+        tx.push(Command::Deck(1, DeckCmd::Seek(3.1))).ok();
+        tx.push(Command::Deck(1, DeckCmd::SetSync(true))).ok();
+        tx.push(Command::Deck(1, DeckCmd::Play)).ok();
+        c.process(&mut out);
+        assert!((c.decks[1].effective_bpm().unwrap() - 128.0).abs() < 1e-9);
+        for _ in 0..300 {
+            c.process(&mut out);
+        }
+        let pa = c.decks[0].grid.unwrap().beat_at(c.decks[0].pos_secs()).rem_euclid(1.0);
+        let pb = c.decks[1].grid.unwrap().beat_at(c.decks[1].pos_secs()).rem_euclid(1.0);
+        let d = (pa - pb).abs();
+        assert!(d < 0.01 || d > 0.99, "phase {pa} vs {pb}");
+    }
+
+    #[test]
+    fn replaced_track_goes_to_garbage() {
+        let (mut c, mut tx, mut g) = core();
+        load(&mut tx, 0, 120.0);
+        load(&mut tx, 0, 120.0);
+        let mut out = vec![0.0; 64];
+        c.process(&mut out);
+        assert!(g.pop().is_ok());
+    }
+
+    #[test]
+    fn multiplier_prefers_small_change() {
+        assert_eq!(Core::multiplier(87.0, 174.0), 0.5);
+        assert_eq!(Core::multiplier(174.0, 87.0), 2.0);
+        assert_eq!(Core::multiplier(126.0, 128.0), 1.0);
+    }
+}

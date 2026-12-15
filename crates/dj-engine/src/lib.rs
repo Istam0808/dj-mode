@@ -1,0 +1,34 @@
+//! DJ Mode audio engine.
+//!
+//! The engine owns the real-time audio thread: decks, the mixer, the
+//! headphone cue bus and the master limiter. Everything outside the audio
+//! callback talks to it through a lock-free command queue ([`Engine::send`])
+//! and reads its state back through atomics ([`Engine::snapshot`]).
+//!
+//! Decoding ([`decode`]), tag reading ([`meta`]) and analysis ([`analysis`])
+//! are plain functions meant to run on worker threads.
+
+// Stereo audio is processed as interleaved pairs; `chunks_exact(2)` reads
+// more plainly here than `as_chunks::<2>()`.
+#![allow(clippy::chunks_exact_to_as_chunks)]
+
+pub mod analysis;
+pub mod command;
+mod core;
+mod deck;
+pub mod decode;
+pub mod dsp;
+mod engine;
+pub mod meta;
+mod status;
+pub mod track;
+
+pub use command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
+pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, StreamInfo};
+pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot};
+pub use track::{Beatgrid, Track};
+
+/// Number of decks the engine mixes. The UI currently shows two.
+pub const MAX_DECKS: usize = 4;
+/// Hot cue slots per deck.
+pub const HOT_CUES: usize = 8;
