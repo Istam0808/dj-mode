@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread;
 
 use dj_engine::analysis::analyze;
-use dj_engine::decode::decode_file;
+use dj_engine::decode::{decode_file_cancellable, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
     AudioConfig, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, MixerCmd, StreamInfo, XfAssign,
@@ -219,8 +219,10 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             let meta = read_meta(&p);
             let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
 
-            let track = match decode_file(&p) {
+            let track = match decode_file_cancellable(&p, &|| !current()) {
                 Ok(t) => Arc::new(t),
+                // Another track was loaded meanwhile; nothing to report.
+                Err(DecodeError::Cancelled) => return,
                 Err(e) => {
                     let _ = app.emit("deck-error", DeckError { deck, path, message: e.to_string() });
                     return;
@@ -288,6 +290,7 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
                 library::apply_analysis(t, &analysis);
                 let _ = app.emit("library-track-updated", t.clone());
+                library::save(&st.paths.data, &lib);
             }
         })
         .map_err(|e| e.to_string())?;
@@ -330,10 +333,16 @@ struct ScanProgress {
     done: bool,
 }
 
-fn scan_in_background(app: AppHandle, folders: Vec<String>) {
+/// Rescan `folders` on a background thread. A folder that is missing (an
+/// unplugged drive) is skipped, so its tracks stay in the library.
+pub(crate) fn scan_in_background(app: AppHandle, folders: Vec<String>) {
     thread::spawn(move || {
         let st = app.state::<AppState>();
         for folder in folders {
+            if !std::path::Path::new(&folder).is_dir() {
+                log::warn!("library folder not found, keeping its tracks: {folder}");
+                continue;
+            }
             let files = library::find_audio_files(std::path::Path::new(&folder));
             let _ = app.emit(
                 "library-scan",

@@ -26,6 +26,8 @@ pub enum DecodeError {
     Format(String),
     #[error("the file has no audio")]
     NoAudio,
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// True if `path` has an extension we can decode.
@@ -39,6 +41,16 @@ pub fn is_audio_file(path: &Path) -> bool {
 /// Decode a whole file to interleaved stereo `f32`. Mono files are
 /// duplicated to both channels; extra channels beyond two are dropped.
 pub fn decode_file(path: &Path) -> Result<Track, DecodeError> {
+    decode_file_cancellable(path, &|| false)
+}
+
+/// Like [`decode_file`], but gives up with [`DecodeError::Cancelled`] as
+/// soon as `cancelled` returns true (checked every few packets), so a long
+/// file that is no longer wanted stops using CPU and memory.
+pub fn decode_file_cancellable(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Track, DecodeError> {
     let file = File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -71,8 +83,13 @@ pub fn decode_file(path: &Path) -> Result<Track, DecodeError> {
     let mut out: Vec<f32> =
         Vec::with_capacity(num_frames.map(|n| n as usize * 2).unwrap_or(0));
     let mut tmp: Vec<f32> = Vec::new();
+    let mut packets = 0u32;
 
     loop {
+        packets = packets.wrapping_add(1);
+        if packets.is_multiple_of(64) && cancelled() {
+            return Err(DecodeError::Cancelled);
+        }
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,

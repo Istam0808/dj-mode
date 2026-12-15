@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
-use crossbeam_channel::{bounded, Sender};
+use crossbeam_channel::{bounded, select, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, DeckCmd, MixerCmd, Routing};
@@ -75,8 +75,16 @@ pub struct Engine {
     shared: Arc<Shared>,
     core: Arc<Mutex<Core>>,
     ctl: Sender<Ctl>,
-    info: Mutex<Option<StreamInfo>>,
+    info: Arc<Mutex<Option<StreamInfo>>>,
 }
+
+/// Automatic reopen attempts allowed within [`RECOVER_WINDOW`] before the
+/// engine gives up and reports the error, so two programs fighting over a
+/// device's sample rate cannot loop forever.
+const MAX_RECOVERIES: usize = 4;
+const RECOVER_WINDOW: Duration = Duration::from_secs(20);
+/// Let the system finish switching before reopening.
+const RECOVER_DELAY: Duration = Duration::from_millis(400);
 
 const COMMON_RATES: [u32; 4] = [44100, 48000, 88200, 96000];
 
@@ -103,55 +111,34 @@ impl Engine {
             .expect("spawn gc thread");
 
         let (ctl, ctl_rx) = bounded::<Ctl>(4);
-        let core2 = core.clone();
-        let shared2 = shared.clone();
+        let info = Arc::new(Mutex::new(None));
+        let device = DeviceThread {
+            core: core.clone(),
+            shared: shared.clone(),
+            info: info.clone(),
+            stream: None,
+            config: None,
+            recoveries: Vec::new(),
+        };
         thread::Builder::new()
             .name("dj-engine-device".into())
-            .spawn(move || {
-                let mut stream: Option<cpal::Stream> = None;
-                while let Ok(msg) = ctl_rx.recv() {
-                    match msg {
-                        Ctl::Open(cfg, reply) => {
-                            // Release the old device before opening the new one.
-                            drop(stream.take());
-                            shared2.running.store(false, Relaxed);
-                            match open_stream(&cfg, &core2, &shared2) {
-                                Ok((s, info)) => {
-                                    stream = Some(s);
-                                    shared2.running.store(true, Relaxed);
-                                    *shared2.error.lock().unwrap() = None;
-                                    let _ = reply.send(Ok(info));
-                                }
-                                Err(e) => {
-                                    *shared2.error.lock().unwrap() = Some(e.to_string());
-                                    let _ = reply.send(Err(e));
-                                }
-                            }
-                        }
-                        Ctl::Close => {
-                            drop(stream.take());
-                            shared2.running.store(false, Relaxed);
-                        }
-                    }
-                }
-            })
+            .spawn(move || device.run(ctl_rx))
             .expect("spawn device thread");
 
-        Engine { tx: Mutex::new(tx), shared, core, ctl, info: Mutex::new(None) }
+        Engine { tx: Mutex::new(tx), shared, core, ctl, info }
     }
 
-    /// Open (or reopen) the output device.
+    /// Open (or reopen) the output device. If the stream later breaks
+    /// (device unplugged, sample rate changed by another program) the
+    /// engine reopens it with the same settings by itself.
     pub fn open(&self, cfg: &AudioConfig) -> Result<StreamInfo, EngineError> {
         let (rtx, rrx) = bounded(1);
         self.ctl.send(Ctl::Open(cfg.clone(), rtx)).map_err(|_| EngineError::Thread)?;
-        let res = rrx.recv_timeout(Duration::from_secs(10)).map_err(|_| EngineError::Thread)?;
-        *self.info.lock().unwrap() = res.as_ref().ok().cloned();
-        res
+        rrx.recv_timeout(Duration::from_secs(10)).map_err(|_| EngineError::Thread)?
     }
 
     pub fn close(&self) {
         let _ = self.ctl.send(Ctl::Close);
-        *self.info.lock().unwrap() = None;
     }
 
     pub fn stream_info(&self) -> Option<StreamInfo> {
@@ -214,10 +201,97 @@ impl Default for Engine {
     }
 }
 
+/// Owns the cpal stream; runs on its own thread.
+struct DeviceThread {
+    core: Arc<Mutex<Core>>,
+    shared: Arc<Shared>,
+    info: Arc<Mutex<Option<StreamInfo>>>,
+    stream: Option<cpal::Stream>,
+    /// Settings of the stream that should be running, for recovery.
+    config: Option<AudioConfig>,
+    recoveries: Vec<Instant>,
+}
+
+impl DeviceThread {
+    fn run(mut self, ctl: Receiver<Ctl>) {
+        // Stream error callbacks ask for a reopen through this channel.
+        let (broken_tx, broken_rx) = bounded::<()>(1);
+        loop {
+            select! {
+                recv(ctl) -> msg => match msg {
+                    Ok(Ctl::Open(cfg, reply)) => {
+                        self.recoveries.clear();
+                        let res = self.open(&cfg, &broken_tx);
+                        self.config = Some(cfg);
+                        let _ = reply.send(res);
+                    }
+                    Ok(Ctl::Close) => {
+                        self.config = None;
+                        self.close();
+                    }
+                    Err(_) => break,
+                },
+                recv(broken_rx) -> _ => self.recover(&broken_tx, &broken_rx),
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        drop(self.stream.take());
+        self.shared.running.store(false, Relaxed);
+        *self.info.lock().unwrap() = None;
+    }
+
+    fn open(&mut self, cfg: &AudioConfig, broken: &Sender<()>) -> Result<StreamInfo, EngineError> {
+        // Release the old device before opening the new one.
+        self.close();
+        match open_stream(cfg, &self.core, &self.shared, broken.clone()) {
+            Ok((s, info)) => {
+                self.stream = Some(s);
+                self.shared.running.store(true, Relaxed);
+                *self.shared.error.lock().unwrap() = None;
+                *self.info.lock().unwrap() = Some(info.clone());
+                Ok(info)
+            }
+            Err(e) => {
+                *self.shared.error.lock().unwrap() = Some(e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    fn recover(&mut self, broken_tx: &Sender<()>, broken_rx: &Receiver<()>) {
+        let Some(cfg) = self.config.clone() else { return };
+        thread::sleep(RECOVER_DELAY);
+        // One reopen covers every error reported meanwhile.
+        while broken_rx.try_recv().is_ok() {}
+
+        let now = Instant::now();
+        self.recoveries.retain(|t| now.duration_since(*t) < RECOVER_WINDOW);
+        if self.recoveries.len() >= MAX_RECOVERIES {
+            log::error!("audio device keeps failing; giving up until settings are applied again");
+            self.close();
+            *self.shared.error.lock().unwrap() =
+                Some("the audio device keeps changing; open the audio settings and apply".into());
+            return;
+        }
+        self.recoveries.push(now);
+        match self.open(&cfg, broken_tx) {
+            Ok(info) => log::info!(
+                "audio stream reopened on {} at {} Hz",
+                info.device,
+                info.sample_rate
+            ),
+            Err(e) => log::warn!("could not reopen the audio stream: {e}"),
+        }
+    }
+}
+
 fn open_stream(
     cfg: &AudioConfig,
     core: &Arc<Mutex<Core>>,
     shared: &Arc<Shared>,
+    broken: Sender<()>,
 ) -> Result<(cpal::Stream, StreamInfo), EngineError> {
     let host = cpal::default_host();
     let device = match &cfg.device {
@@ -285,10 +359,10 @@ fn open_stream(
 
     let fmt = supported.sample_format();
     let stream = match fmt {
-        SampleFormat::F32 => build::<f32>(&device, config, core, shared)?,
-        SampleFormat::I32 => build::<i32>(&device, config, core, shared)?,
-        SampleFormat::I16 => build::<i16>(&device, config, core, shared)?,
-        SampleFormat::F64 => build::<f64>(&device, config, core, shared)?,
+        SampleFormat::F32 => build::<f32>(&device, config, core, shared, broken)?,
+        SampleFormat::I32 => build::<i32>(&device, config, core, shared, broken)?,
+        SampleFormat::I16 => build::<i16>(&device, config, core, shared, broken)?,
+        SampleFormat::F64 => build::<f64>(&device, config, core, shared, broken)?,
         other => return Err(EngineError::Format(format!("{other:?}"))),
     };
     stream.play()?;
@@ -308,6 +382,7 @@ fn build<T>(
     config: cpal::StreamConfig,
     core: &Arc<Mutex<Core>>,
     shared: &Arc<Shared>,
+    broken: Sender<()>,
 ) -> Result<cpal::Stream, EngineError>
 where
     T: SizedSample + FromSample<f32>,
@@ -349,8 +424,19 @@ where
                 return;
             }
             log::warn!("audio stream error: {err}");
-            if let Ok(mut e) = shared_err.error.lock() {
-                *e = Some(err.to_string());
+            match err.kind() {
+                // The stream is dead: ask the device thread to reopen it.
+                cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable => {
+                    // Full means a reopen is already pending.
+                    let _ = broken.try_send(());
+                }
+                // Rerouted by the system; still playing.
+                cpal::ErrorKind::DeviceChanged => {}
+                _ => {
+                    if let Ok(mut e) = shared_err.error.lock() {
+                        *e = Some(err.to_string());
+                    }
+                }
             }
         },
         None,

@@ -45,7 +45,7 @@ pub struct AppState {
 }
 
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,lofty=error,symphonia=warn")).init();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -57,6 +57,7 @@ pub fn run() {
 
             let settings = settings::load(&data);
             let library = library::load(&data);
+            let folders = library.folders.clone();
 
             let engine = Engine::new();
             if let Err(e) = engine.open(&settings.audio) {
@@ -76,6 +77,9 @@ pub fn run() {
                 library: Mutex::new(library),
                 paths: Paths { data, cache },
             });
+
+            // Pick up files added or removed while the app was closed.
+            commands::scan_in_background(app.handle().clone(), folders);
 
             // Publish engine state to the UI ~60 times a second.
             let handle = app.handle().clone();
