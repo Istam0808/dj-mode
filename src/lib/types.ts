@@ -40,6 +40,9 @@ export interface DeckSnapshot {
   firstBeat: number;
   pfl: boolean;
   peak: [number, number];
+  /** Timecode vinyl in use: the record's speed (1 = normal). */
+  timecode: number | null;
+  timecodeLevel: number;
 }
 
 export interface EngineSnapshot {
@@ -531,4 +534,30 @@ export interface SyncView {
   osc: { listening: string | null; error: string | null; sender: string | null };
   ip: string | null;
   virtualPort: boolean;
+}
+
+export interface TimecodeDeck {
+  /** First input channel of the deck's pair (0: inputs 1–2), or off. */
+  input: number | null;
+  /** The record's tone at 33⅓ rpm, Hz. */
+  tone: number;
+  rpm45: boolean;
+  reverse: boolean;
+}
+
+export interface TimecodeConfig {
+  device: string | null;
+  decks: TimecodeDeck[];
+}
+
+export interface TimecodeInfo {
+  device: string;
+  sampleRate: number;
+  channels: number;
+}
+
+export interface TimecodeStatus {
+  config: TimecodeConfig;
+  info: TimecodeInfo | null;
+  error: string | null;
 }

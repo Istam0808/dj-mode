@@ -244,6 +244,12 @@ impl Engine {
         core.process(out);
     }
 
+    /// Start listening to timecode records on an input; the decks it names
+    /// follow them until the returned handle is dropped.
+    pub fn timecode_open(&self, cfg: &crate::timecode::TimecodeConfig) -> Result<crate::timecode::TimecodeInput, EngineError> {
+        crate::timecode::TimecodeInput::open(cfg, self.shared.clone())
+    }
+
     /// Output devices on the default host.
     pub fn devices() -> Vec<DeviceInfo> {
         let host = cpal::default_host();

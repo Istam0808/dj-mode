@@ -78,6 +78,10 @@ pub(crate) struct DeckStatus {
     /// EQ knobs (low, mid, high), f32 bits.
     pub eq: [AtomicU32; 3],
     pub peak: [PeakMeter; 2],
+    /// Timecode vinyl, written by its input: the record's speed (NaN: not
+    /// in use) and the tone's level (f32 bits).
+    pub timecode: AtomicF64,
+    pub timecode_level: AtomicU32,
 }
 
 impl Default for DeckStatus {
@@ -112,6 +116,8 @@ impl Default for DeckStatus {
             pfl: AtomicBool::new(false),
             eq: std::array::from_fn(|_| AtomicU32::new(0)),
             peak: Default::default(),
+            timecode: AtomicF64::new(f64::NAN),
+            timecode_level: AtomicU32::new(0),
         }
     }
 }
@@ -237,6 +243,10 @@ pub struct DeckSnapshot {
     /// EQ knobs: low, mid, high (-1 kill … 0 … +1).
     pub eq: [f32; 3],
     pub peak: [f32; 2],
+    /// Timecode vinyl in use: the record's speed (1 = normal).
+    pub timecode: Option<f64>,
+    /// The timecode tone's level, 0 … 1.
+    pub timecode_level: f32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -310,6 +320,8 @@ impl Shared {
                     pfl: d.pfl.load(Relaxed),
                     eq: std::array::from_fn(|b| f32::from_bits(d.eq[b].load(Relaxed))),
                     peak: [d.peak[0].take(), d.peak[1].take()],
+                    timecode: opt(d.timecode.get()),
+                    timecode_level: f32::from_bits(d.timecode_level.load(Relaxed)),
                 }
             })
             .collect();

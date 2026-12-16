@@ -162,6 +162,9 @@ pub(crate) struct Deck {
     mix_pitch: f64,
     fx: FxRack,
     spin: Option<Spin>,
+    /// Timecode vinyl: the record's speed (1 = normal, negative =
+    /// backwards) drives the deck instead of play and the tempo fader.
+    timecode: Option<f64>,
     met: Metronome,
 
     out_sr: f64,
@@ -221,6 +224,7 @@ impl Deck {
             mix_pitch: 0.0,
             fx: FxRack::new(sr),
             spin: None,
+            timecode: None,
             met: Metronome::new(sr),
             out_sr: sr,
         };
@@ -1003,11 +1007,33 @@ impl Deck {
         self.strip(out, beat);
     }
 
+    /// Timecode vinyl on (`Some(speed)`) or off, once per block. The record
+    /// plays the deck; its steady speed becomes the tempo (for the BPM,
+    /// sync and the clock). Switched off, the deck carries on as it was.
+    pub fn set_timecode(&mut self, speed: Option<f64>) {
+        match (speed, self.timecode) {
+            (Some(v), _) => {
+                self.playing = self.track.is_some() && v.abs() > 0.02;
+                if (0.5..=1.5).contains(&v) {
+                    self.tempo += (v - 1.0 - self.tempo) * 0.1;
+                }
+            }
+            (None, Some(last)) => {
+                self.playing = self.track.is_some() && last > 0.5;
+                self.tempo = self.tempo.clamp(-0.5, 0.5);
+            }
+            (None, None) => {}
+        }
+        self.timecode = speed;
+    }
+
     /// The track, played: speed, loops, key lock, scratching.
     fn render_source(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
         let track = Arc::clone(track);
         let base = track.sample_rate as f64 / self.out_sr;
-        let normal = (1.0 + self.tempo) * (1.0 + self.bend);
+        // The record decides the speed, or the tempo fader and pitch bend.
+        let steady = (1.0 + self.tempo) * (1.0 + self.bend);
+        let normal = self.timecode.unwrap_or(steady);
         let frames = out.len() / 2;
         let spin = self.spin_speed(frames);
         let speed = normal * spin;
@@ -1024,7 +1050,7 @@ impl Deck {
         self.met.begin(self.grid.map(|g| (g.first_beat * tsr, g.beat_len() * tsr)));
         if self.playing {
             // The track under a slip action runs on at normal speed.
-            let d = frames as f64 * base * normal;
+            let d = frames as f64 * base * steady;
             if let Some(g) = &mut self.slip_ghost {
                 g.advance(d, end);
             }

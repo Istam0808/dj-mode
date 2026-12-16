@@ -3811,3 +3811,68 @@ button.danger {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Timecode vinyl */
+.timecode-row {
+  display: grid;
+  grid-template-columns: 14px 104px 1fr 52px 96px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.timecode-row select {
+  min-width: 0;
+}
+
+.timecode-live {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.timecode-level {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.timecode-level span {
+  display: block;
+  height: 100%;
+  background: var(--dim);
+}
+
+.timecode-level span.on {
+  background: var(--green);
+}
+
+.modal:has(.timecode-settings) {
+  width: min(600px, calc(100vw - 40px));
+}
+
+.pitch.dvs .pitch-fader,
+.pitch.dvs .bend {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.dvs-badge {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.dvs-badge.on {
+  border-color: color-mix(in srgb, var(--green) 60%, var(--line));
+  color: var(--green);
+}

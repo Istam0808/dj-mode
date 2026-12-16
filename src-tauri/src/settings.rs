@@ -11,6 +11,7 @@ pub struct Settings {
     pub audio: AudioConfig,
     pub record: crate::recorder::RecordSettings,
     pub automix: crate::automix::Settings,
+    pub timecode: dj_engine::TimecodeConfig,
 }
 
 const FILE: &str = "settings.json";

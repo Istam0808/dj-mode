@@ -166,23 +166,35 @@ function PitchColumn({ deck }: { deck: number }) {
   const tempo = useStore((s) => s.status?.decks[deck]?.tempo ?? 0);
   const range = useStore((s) => s.deckUi[deck].pitchRange);
   const setDeckUi = useStore((s) => s.setDeckUi);
+  // Timecode vinyl: the record sets the tempo.
+  const dvs = useStore((s) => s.status?.decks[deck]?.timecode != null);
+  const signal = useStore((s) => (s.status?.decks[deck]?.timecodeLevel ?? 0) > 0.01);
   const bend = (v: number) => ({
     onPointerDown: () => api.deck(deck, { type: "setBend", value: v }),
     onPointerUp: () => api.deck(deck, { type: "setBend", value: 0 }),
     onPointerLeave: (e: React.PointerEvent) => e.buttons && api.deck(deck, { type: "setBend", value: 0 }),
   });
   return (
-    <div className="pitch">
-      <button
-        className="tiny"
-        title="Диапазон питча"
-        onClick={() => {
-          const i = PITCH_RANGES.indexOf(range);
-          setDeckUi(deck, { pitchRange: PITCH_RANGES[(i + 1) % PITCH_RANGES.length] });
-        }}
-      >
-        ±{Math.round(range * 100)}
-      </button>
+    <div className={`pitch ${dvs ? "dvs" : ""}`}>
+      {dvs ? (
+        <div
+          className={`dvs-badge ${signal ? "on" : ""}`}
+          title={signal ? "Деку играет пластинка (таймкод): темп и направление — с неё" : "Таймкод включён, но сигнала нет: игла поднята или вертушка стоит"}
+        >
+          DVS
+        </div>
+      ) : (
+        <button
+          className="tiny"
+          title="Диапазон питча"
+          onClick={() => {
+            const i = PITCH_RANGES.indexOf(range);
+            setDeckUi(deck, { pitchRange: PITCH_RANGES[(i + 1) % PITCH_RANGES.length] });
+          }}
+        >
+          ±{Math.round(range * 100)}
+        </button>
+      )}
       <Fader
         className="pitch-fader"
         value={Math.max(-range, Math.min(range, tempo))}

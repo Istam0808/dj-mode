@@ -281,6 +281,10 @@ impl Core {
     }
 
     fn render_block(&mut self, n: usize) {
+        for (deck, s) in self.decks.iter_mut().zip(&self.shared.decks) {
+            let v = s.timecode.get();
+            deck.set_timecode((!v.is_nan()).then_some(v));
+        }
         for i in 0..self.decks.len() {
             if self.decks[i].sync {
                 self.sync_deck(i, false);
@@ -806,6 +810,49 @@ mod tests {
         assert!(out[f] > 0.3, "sampler with A: {}", out[f]);
         assert!((out[f + 2] - 0.3).abs() < 1e-3, "not with B");
         assert_eq!(c.shared.snapshot().headphone_peak, [0.0, 0.0], "no headphones out");
+    }
+
+    #[test]
+    fn a_timecode_record_drives_the_deck() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        let mut out = vec![0.0; 2 * 480];
+        let run = |c: &mut Core, out: &mut Vec<f32>, blocks: usize| {
+            for _ in 0..blocks {
+                c.process(out);
+            }
+        };
+        let tc = |c: &Core, v: f64| c.shared.decks[0].timecode.set(v);
+        tc(&c, 1.0);
+        run(&mut c, &mut out, 100); // 1 s
+        assert!(c.decks[0].playing, "the record plays the deck");
+        let p1 = c.decks[0].pos_secs();
+        assert!((p1 - 1.0).abs() < 0.01, "{p1}");
+        assert!(c.decks[0].tempo.abs() < 1e-6);
+        tc(&c, 1.06);
+        run(&mut c, &mut out, 100);
+        assert!((c.decks[0].pos_secs() - p1 - 1.06).abs() < 0.01);
+        assert!((c.decks[0].tempo - 0.06).abs() < 0.001, "the tempo follows: {}", c.decks[0].tempo);
+        let p2 = c.decks[0].pos_secs();
+        tc(&c, -1.0);
+        run(&mut c, &mut out, 50);
+        assert!((p2 - c.decks[0].pos_secs() - 0.5).abs() < 0.01, "backwards");
+        assert!((c.decks[0].tempo - 0.06).abs() < 0.001, "a scratch keeps the tempo");
+        tc(&c, 0.0);
+        run(&mut c, &mut out, 10);
+        let p3 = c.decks[0].pos_secs();
+        run(&mut c, &mut out, 10);
+        assert!(!c.decks[0].playing && c.decks[0].pos_secs() == p3, "the record stands");
+        assert!(out.iter().all(|v| v.abs() < 1e-6), "silent");
+        // Timecode off: the deck carries on at the record's last speed.
+        tc(&c, 1.06);
+        run(&mut c, &mut out, 5);
+        tc(&c, f64::NAN);
+        run(&mut c, &mut out, 100);
+        assert!(c.decks[0].playing);
+        let snap = c.shared.snapshot();
+        assert_eq!(snap.decks[0].timecode, None);
+        assert!((snap.decks[0].tempo - 0.06).abs() < 0.001);
     }
 
     #[test]

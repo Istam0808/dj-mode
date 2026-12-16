@@ -10,6 +10,10 @@ import type {
   ScriptError,
   SyncSettings,
   SyncView,
+  TimecodeConfig,
+  TimecodeDeck,
+  TimecodeInfo,
+  TimecodeStatus,
   UserPad,
   ImportFound,
   ImportPreview,
@@ -168,6 +172,18 @@ export const api = {
   },
   midiWatch(on: boolean) {
     return invoke<void>("midi_watch", { on });
+  },
+  timecodeDevices() {
+    return invoke<DeviceInfo[]>("timecode_devices");
+  },
+  timecodeStatus() {
+    return invoke<TimecodeStatus>("timecode_status");
+  },
+  timecodeApply(config: TimecodeConfig) {
+    return invoke<TimecodeInfo | null>("timecode_apply", { config });
+  },
+  timecodeCalibrate(deck: number) {
+    return invoke<TimecodeDeck>("timecode_calibrate", { deck });
   },
   syncGet() {
     return invoke<SyncView>("sync_get");

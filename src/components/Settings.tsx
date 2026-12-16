@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
-import type { AudioConfig, DeviceInfo, RecordFormat, RecordQuality, RecordSettings, Routing, StreamInfo } from "../lib/types";
+import type { AudioConfig, DeviceInfo, RecordFormat, RecordQuality, RecordSettings, Routing, StreamInfo, TimecodeConfig, TimecodeDeck, TimecodeStatus } from "../lib/types";
 
 const FORMAT_LABELS: Record<RecordFormat, string> = {
   flac: "FLAC — без потерь, вдвое меньше",
@@ -149,6 +149,8 @@ export function Settings() {
         )}
         {error && <p className="error">{error}</p>}
 
+        <TimecodeSection />
+
         <RecordSection />
 
         <footer>
@@ -267,5 +269,145 @@ function RecordSection() {
       )}
       {recording && <small>Изменения подействуют со следующей записи.</small>}
     </section>
+  );
+}
+
+/** The record's speed as the deck shows its pitch. */
+function speedText(s: number) {
+  if (Math.abs(s) < 0.02) return "стоит";
+  if (s < 0) return `назад ${Math.abs(s).toFixed(2)}×`;
+  const p = (s - 1) * 100;
+  return `${p >= 0 ? "+" : "−"}${Math.abs(p).toFixed(1)}%`;
+}
+
+/** Tones of common control records at 33⅓ rpm. */
+const TONES: { hz: number; label: string }[] = [
+  { hz: 1000, label: "1 кГц — Serato, Rekordbox" },
+  { hz: 2000, label: "2 кГц — Traktor" },
+  { hz: 1300, label: "1,3 кГц — MixVibes" },
+];
+
+/** Timecode vinyl: applied as soon as something changes. */
+function TimecodeSection() {
+  const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const [view, setView] = useState<TimecodeStatus | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  useEffect(() => {
+    api.timecodeDevices().then(setDevices, console.warn);
+    api.timecodeStatus().then(setView, console.warn);
+  }, []);
+  if (!view) return null;
+  const config = view.config;
+  const device = devices.find((d) => d.name === config.device) ?? devices.find((d) => d.isDefault);
+  const pairs = Math.floor((device?.maxChannels ?? 2) / 2);
+  const apply = async (next: TimecodeConfig) => {
+    setView({ ...view, config: next, error: null });
+    setNote(null);
+    try {
+      const info = await api.timecodeApply(next);
+      setView({ config: next, info, error: null });
+    } catch (e) {
+      setView({ config: next, info: null, error: String(e) });
+    }
+  };
+  const setDeck = (i: number, patch: Partial<TimecodeDeck>) => apply({ ...config, decks: config.decks.map((d, j) => (j === i ? { ...d, ...patch } : d)) });
+  const calibrate = async (i: number) => {
+    setBusy(i);
+    setNote(null);
+    try {
+      const d = await api.timecodeCalibrate(i);
+      setView({ ...view, config: { ...config, decks: config.decks.map((x, j) => (j === i ? d : x)) } });
+      setNote({ text: `Дека ${i === 0 ? "A" : "B"}: тон ${d.tone.toFixed(1)} Гц при 33⅓${d.reverse ? ", каналы наоборот — учтено" : ""}`, bad: false });
+    } catch (e) {
+      setNote({ text: String(e), bad: true });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <section className="record-settings timecode-settings">
+      <h3>Таймкод (DVS)</h3>
+      <label>
+        Вход
+        <select value={config.device ?? ""} onChange={(e) => apply({ ...config, device: e.target.value || null })}>
+          <option value="">Системный по умолчанию</option>
+          {devices.map((d) => (
+            <option key={d.name} value={d.name}>
+              {d.name} ({d.maxChannels} кан.)
+            </option>
+          ))}
+        </select>
+      </label>
+      {config.decks.map((d, i) => (
+        <TimecodeRow key={i} deck={i} d={d} pairs={pairs} busy={busy} onChange={(p) => setDeck(i, p)} onCalibrate={() => calibrate(i)} />
+      ))}
+      {pairs === 0 && <p className="error">У этого входа один канал, а таймкоду нужна стерео-пара: выберите звуковую карту с входами для вертушек.</p>}
+      {view.info && (
+        <p className="stream-info">
+          Слушаю: {view.info.device} · {(view.info.sampleRate / 1000).toFixed(1)} kHz · {view.info.channels} кан.
+        </p>
+      )}
+      {view.error && <p className="error">{view.error}</p>}
+      {note && <p className={note.bad ? "error" : "stream-info"}>{note.text}</p>}
+      <small className="hint">
+        Пластинка играет деку: скорость и направление берутся с неё, кнопки Play и темп не нужны. Игла в другом месте пластинки ничего не меняет
+        (относительный режим). Если скорость не та — запустите пластинку на 0 % и нажмите «Калибровать».
+      </small>
+    </section>
+  );
+}
+
+function TimecodeRow({
+  deck,
+  d,
+  pairs,
+  busy,
+  onChange,
+  onCalibrate,
+}: {
+  deck: number;
+  d: TimecodeDeck;
+  pairs: number;
+  busy: number | null;
+  onChange(p: Partial<TimecodeDeck>): void;
+  onCalibrate(): void;
+}) {
+  const speed = useStore((s) => s.status?.decks[deck]?.timecode ?? null);
+  const level = useStore((s) => s.status?.decks[deck]?.timecodeLevel ?? 0);
+  const preset = TONES.find((t) => t.hz === d.tone);
+  return (
+    <div className="timecode-row">
+      <b style={{ color: deck === 0 ? "var(--deck-a, #3ec5ff)" : "var(--deck-b, #ff9f3e)" }}>{deck === 0 ? "A" : "B"}</b>
+      <select value={d.input ?? ""} onChange={(e) => onChange({ input: e.target.value === "" ? null : Number(e.target.value) })} title="Входы, к которым подключена вертушка">
+        <option value="">Выкл</option>
+        {Array.from({ length: pairs }, (_, p) => (
+          <option key={p} value={p * 2}>
+            Входы {p * 2 + 1}–{p * 2 + 2}
+          </option>
+        ))}
+      </select>
+      <select value={preset ? d.tone : "own"} onChange={(e) => e.target.value !== "own" && onChange({ tone: Number(e.target.value), reverse: false })} title="Пластинка">
+        {TONES.map((t) => (
+          <option key={t.hz} value={t.hz}>
+            {t.label}
+          </option>
+        ))}
+        {!preset && <option value="own">Своя: {d.tone.toFixed(1)} Гц</option>}
+      </select>
+      <select value={d.rpm45 ? "45" : "33"} onChange={(e) => onChange({ rpm45: e.target.value === "45" })} title="Скорость вертушки">
+        <option value="33">33</option>
+        <option value="45">45</option>
+      </select>
+      <span className="timecode-live" title="Уровень сигнала с пластинки и её скорость">
+        <span className="timecode-level">
+          <span style={{ width: `${Math.min(100, Math.sqrt(level) * 100)}%` }} className={level > 0.01 ? "on" : ""} />
+        </span>
+        {d.input === null || speed === null ? "" : level > 0.01 ? speedText(speed) : "нет сигнала"}
+      </span>
+      <button className="small" disabled={d.input === null || busy !== null} onClick={onCalibrate} title="Пластинка должна играть вперёд на 0 %">
+        {busy === deck ? "Слушаю…" : "Калибровать"}
+      </button>
+    </div>
   );
 }

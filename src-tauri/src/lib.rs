@@ -15,6 +15,7 @@ mod recorder;
 mod sampler;
 mod settings;
 mod tags;
+mod timecode;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -69,6 +70,8 @@ pub struct AppState {
     pub midi: control::midi::Midi,
     pub clock: control::clock::Clock,
     pub osc: control::osc::Osc,
+    /// Timecode vinyl input, while some deck follows a record.
+    pub timecode: Mutex<Option<dj_engine::TimecodeInput>>,
     /// When the app started (a clock for timeouts).
     pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
@@ -139,6 +142,7 @@ pub fn run() {
                 midi: control::midi::Midi::default(),
                 clock: control::clock::Clock::new(sync.clock),
                 osc: control::osc::Osc::new(sync.osc),
+                timecode: Mutex::new(None),
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
@@ -147,6 +151,7 @@ pub fn run() {
             sampler::activate(app.handle());
             control::midi::start(app.handle().clone());
             control::clock::start(app.handle().clone());
+            timecode::start(&app.state::<AppState>());
             control::osc::start(app.handle().clone());
 
             // Pick up files added or removed while the app was closed.
@@ -217,6 +222,10 @@ pub fn run() {
             control::sync_get,
             control::sync_set,
             control::clock_start,
+            timecode::timecode_devices,
+            timecode::timecode_status,
+            timecode::timecode_apply,
+            timecode::timecode_calibrate,
             import::import_sources,
             import::import_preview,
             import::import_library,
