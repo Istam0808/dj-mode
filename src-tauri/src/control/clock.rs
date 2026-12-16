@@ -31,6 +31,8 @@ pub enum Leader {
     Auto,
     A,
     B,
+    C,
+    D,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,10 +168,15 @@ pub fn deck_beat(d: &DeckSnapshot) -> Option<(f64, f64)> {
 /// (fader × crossfader side); `last`: the one it followed so far.
 pub fn pick_leader(decks: &[DeckSnapshot], gains: &[f64], leader: Leader, last: Option<usize>) -> Option<usize> {
     let ok = |i: usize| decks.get(i).and_then(deck_beat).is_some();
-    match leader {
-        Leader::A => return ok(0).then_some(0),
-        Leader::B => return ok(1).then_some(1),
-        Leader::Auto => {}
+    let fixed = match leader {
+        Leader::Auto => None,
+        Leader::A => Some(0),
+        Leader::B => Some(1),
+        Leader::C => Some(2),
+        Leader::D => Some(3),
+    };
+    if let Some(d) = fixed {
+        return ok(d).then_some(d);
     }
     let playing: Vec<usize> = (0..decks.len()).filter(|&i| ok(i) && decks[i].playing).collect();
     // The first of equally loud decks.

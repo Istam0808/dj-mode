@@ -66,9 +66,9 @@ function LiveText({ get, className }: { get: (now: number) => string; className?
 
 function DeckHeader({ deck }: { deck: number }) {
   const info = useStore((s) => s.decks[deck]);
-  const other = useStore((s) => s.decks[1 - deck]);
+  const other = useStore((s) => s.decks[deck ^ 1]);
   const pitch = usePitch(deck);
-  const otherPitch = usePitch(1 - deck);
+  const otherPitch = usePitch(deck ^ 1);
   const tempo = pitch.tempo;
   const bpm = info.bpm;
   // The key you actually hear, after key shift and (without key lock) tempo.
@@ -807,7 +807,7 @@ export function Deck({ deck }: { deck: number }) {
   const dropTarget = useStore((s) => s.drag != null);
   return (
     <section
-      className={`deck deck-${deck === 0 ? "left" : "right"} ${dropTarget ? "drop-ready" : ""}`}
+      className={`deck deck-${deck % 2 === 0 ? "left" : "right"} ${dropTarget ? "drop-ready" : ""}`}
       data-deck={deck}
       style={{ "--deck": DECK_COLORS[deck] } as React.CSSProperties}
     >

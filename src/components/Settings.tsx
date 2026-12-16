@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store";
 import type { AudioConfig, DeviceInfo, RecordFormat, RecordQuality, RecordSettings, Routing, StreamInfo, TimecodeConfig, TimecodeDeck, TimecodeStatus } from "../lib/types";
 
 const FORMAT_LABELS: Record<RecordFormat, string> = {
@@ -29,7 +29,7 @@ const ROUTINGS: { id: Routing; label: string; hint: string }[] = [
   {
     id: "externalMixer",
     label: "Внешний микшер",
-    hint: "Дека A на выходах 1–2, дека B на 3–4 — до фейдеров и кроссфейдера: сводите на своём микшере, наушники — тоже на нём. EQ и эффекты дек работают. Сэмплер без своей деки — на 1–2. Запись микса пишет микс программы.",
+    hint: "Дека A на выходах 1–2, дека B на 3–4, C на 5–6, D на 7–8 (сколько выходов есть у карты) — до фейдеров и кроссфейдера: сводите на своём микшере, наушники — тоже на нём. EQ и эффекты дек работают. Сэмплер без своей деки — на 1–2. Запись микса пишет микс программы.",
   },
 ];
 
@@ -63,8 +63,9 @@ export function Settings() {
     setBusy(true);
     setError(null);
     try {
-      setStream(await api.audioApply(config));
-      useStore.setState({ externalMixer: config.routing === "externalMixer" });
+      const stream = await api.audioApply(config);
+      setStream(stream);
+      useStore.setState({ externalMixer: externalOutputs({ config, stream }) });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -378,7 +379,7 @@ function TimecodeRow({
   const preset = TONES.find((t) => t.hz === d.tone);
   return (
     <div className="timecode-row">
-      <b style={{ color: deck === 0 ? "var(--deck-a, #3ec5ff)" : "var(--deck-b, #ff9f3e)" }}>{deck === 0 ? "A" : "B"}</b>
+      <b style={{ color: DECK_COLORS[deck] }}>{DECK_NAMES[deck]}</b>
       <select value={d.input ?? ""} onChange={(e) => onChange({ input: e.target.value === "" ? null : Number(e.target.value) })} title="Входы, к которым подключена вертушка">
         <option value="">Выкл</option>
         {Array.from({ length: pairs }, (_, p) => (

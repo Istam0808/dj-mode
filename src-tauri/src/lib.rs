@@ -29,7 +29,7 @@ use dj_engine::{AudioConfig, Engine, Track};
 use tauri::{Emitter, Manager};
 
 /// Decks shown in the UI.
-pub const UI_DECKS: usize = 2;
+pub const UI_DECKS: usize = 4;
 
 /// What the app knows about the track on a deck (the engine knows the rest).
 #[derive(Default)]

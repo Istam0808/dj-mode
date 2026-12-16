@@ -246,17 +246,7 @@ impl Runtime {
         all
     }
 
-    /// How loud each deck is in the mix: its fader and its crossfader side.
-    fn gains(&self) -> Vec<f64> {
-        let m = &self.world.mirror;
-        let x = m.crossfader as f64;
-        (0..UI_DECKS)
-            .map(|d| {
-                let side = if d == 0 { (1.0 - x).min(1.0) } else { (1.0 + x).min(1.0) };
-                m.decks[d].volume as f64 * side.max(0.0)
-            })
-            .collect()
-    }
+
 
     /// A message from a device: run what is mapped to it.
     pub fn midi_in(&mut self, device: &str, m: &midi::Msg) -> Vec<Effect> {
@@ -459,7 +449,9 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             rt.lights = lights.clone();
         }
         let leds = rt.midi_leds();
-        let gains = rt.gains();
+        // How loud each deck is in the mix, as the engine has it (fader,
+        // crossfader side and curve).
+        let gains: Vec<f64> = snap.decks.iter().take(UI_DECKS).map(|d| d.out_gain as f64).collect();
         if n.is_multiple_of(300) {
             rt.osc_sent.clear();
         }

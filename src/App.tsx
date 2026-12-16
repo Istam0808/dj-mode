@@ -38,7 +38,7 @@ function useOsDrop() {
         for (const p of paths) {
           if (!AUDIO_RE.test(p)) api.addFolder(p).catch(() => undefined);
         }
-        if (audio && deck == null) useStore.getState().notify("Перетащите файл на деку A или B, или на пэд сэмплера");
+        if (audio && deck == null) useStore.getState().notify("Перетащите файл на деку или на пэд сэмплера");
       })
       .then((u) => {
         if (cancelled) u();
@@ -49,6 +49,20 @@ function useOsDrop() {
       unlisten?.();
     };
   }, []);
+}
+
+/** Two decks either side of the mixer, or four: A over C, B over D. */
+function Decks() {
+  const four = useStore((s) => s.fourDecks);
+  return (
+    <main className={`decks ${four ? "four" : ""}`}>
+      <Deck deck={0} />
+      {four && <Deck deck={2} />}
+      <Mixer />
+      <Deck deck={1} />
+      {four && <Deck deck={3} />}
+    </main>
+  );
 }
 
 export default function App() {
@@ -75,11 +89,7 @@ export default function App() {
     <div className="app" onContextMenu={(e) => e.preventDefault()}>
       <TopBar />
       <WaveformStrip />
-      <main className="decks">
-        <Deck deck={0} />
-        <Mixer />
-        <Deck deck={1} />
-      </main>
+      <Decks />
       <div className="bottom">
         <Browser />
         <Sampler />

@@ -499,7 +499,7 @@ export interface MidiIncoming {
   down: boolean;
 }
 
-export type ClockLeader = "auto" | "a" | "b";
+export type ClockLeader = "auto" | "a" | "b" | "c" | "d";
 
 export interface ClockSettings {
   enabled: boolean;

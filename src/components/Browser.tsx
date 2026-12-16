@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, livePosition, shownDecks, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
 import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
@@ -137,6 +137,7 @@ export function Browser() {
   const sort = useStore((s) => s.sort);
   const selected = useStore((s) => s.selected);
   const selection = useStore((s) => s.selection);
+  const fourDecks = useStore((s) => s.fourDecks);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const picked = useMemo(() => new Set(selection), [selection]);
@@ -436,7 +437,7 @@ export function Browser() {
                     <span className="td c-genre">{t.genre}</span>
                     <span className="td c-load">
                       {!r.missing &&
-                        [0, 1].map((d) => (
+                        shownDecks(fourDecks).map((d) => (
                           <button
                             key={d}
                             className="load-btn"
@@ -611,7 +612,7 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
   const count = paths.length > 1 ? String(paths.length) : undefined;
   const side = st.lists.find((l) => l.kind === "sidelist");
   return [
-    ...[0, 1].map((d) => ({
+    ...shownDecks(st.fourDecks).map((d) => ({
       label: `На деку ${DECK_NAMES[d]}`,
       disabled: !one,
       onClick: () => one && st.loadTrack(d, one),
@@ -698,15 +699,16 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
 /** Tracks currently shown in the browser, in order (for keyboard navigation). */
 export let visibleTracks: LibraryTrack[] = [];
 
-/** Load into deck A unless it is playing, then B. */
+/** Load into the first deck on screen that is not playing: A, B, then C, D. */
 export function loadToFreeDeck(path: string) {
   const ds = live.status?.decks ?? [];
-  const deck = !ds[0]?.playing ? 0 : !ds[1]?.playing ? 1 : -1;
-  if (deck < 0) {
-    useStore.getState().notify("Обе деки играют — поставьте одну на паузу");
+  const st = useStore.getState();
+  const deck = shownDecks(st.fourDecks).find((d) => !ds[d]?.playing);
+  if (deck === undefined) {
+    st.notify(st.fourDecks ? "Все деки играют — поставьте одну на паузу" : "Обе деки играют — поставьте одну на паузу");
     return;
   }
-  useStore.getState().loadTrack(deck, path);
+  st.loadTrack(deck, path);
 }
 
 export function DragGhost() {

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { describeKey, learnKey } from "../lib/keyboard";
-import { useStore } from "../lib/store";
+import { DECK_NAMES, useStore } from "../lib/store";
 import type { KeyBinding } from "../lib/types";
 import { ScriptDocs, ScriptField } from "./ScriptField";
 
@@ -147,8 +147,11 @@ function KeyEdit({ index, start, keys, onDone }: { index: number | null; start: 
       <div className="key-edit-row">
         <span>Дека</span>
         <select value={draft.deck ?? ""} onChange={(e) => setDraft({ ...draft, deck: e.target.value === "" ? null : Number(e.target.value) })}>
-          <option value={0}>A</option>
-          <option value={1}>B</option>
+          {DECK_NAMES.map((n, d) => (
+            <option key={d} value={d}>
+              {n}
+            </option>
+          ))}
           <option value="">Общая (весь микс)</option>
         </select>
       </div>

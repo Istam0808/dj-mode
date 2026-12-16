@@ -1,5 +1,5 @@
 import { useCanvas } from "../lib/hooks";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, shownDecks, useStore } from "../lib/store";
 import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
 
 /** Scrolling waveform of one deck, playhead in the middle, beat grid behind. */
@@ -127,10 +127,12 @@ function ScrollingWave({ deck }: { deck: number }) {
 }
 
 export function WaveformStrip() {
+  const four = useStore((s) => s.fourDecks);
   return (
-    <div className="wave-strip" title="Колесо мыши — масштаб">
-      <ScrollingWave deck={0} />
-      <ScrollingWave deck={1} />
+    <div className={`wave-strip ${four ? "four" : ""}`} title="Колесо мыши — масштаб">
+      {shownDecks(four).map((d) => (
+        <ScrollingWave key={d} deck={d} />
+      ))}
     </div>
   );
 }

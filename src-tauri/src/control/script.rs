@@ -504,6 +504,8 @@ impl Parser {
         let d = match self.peek() {
             Some(Tok::Word(w)) if w == "A" => DeckRef::Fixed(0),
             Some(Tok::Word(w)) if w == "B" => DeckRef::Fixed(1),
+            Some(Tok::Word(w)) if w == "C" => DeckRef::Fixed(2),
+            Some(Tok::Word(w)) if w == "D" => DeckRef::Fixed(3),
             Some(Tok::Word(w)) if w == "other" => DeckRef::Other,
             _ => return DeckRef::This,
         };
@@ -736,7 +738,7 @@ impl Parser {
 }
 
 fn is_reserved(w: &str) -> bool {
-    KEYWORDS.contains(&w) || w == "A" || w == "B" || w == "other" || query(w).is_some() || verb(w).is_some()
+    KEYWORDS.contains(&w) || matches!(w, "A" | "B" | "C" | "D" | "other") || query(w).is_some() || verb(w).is_some()
 }
 
 /// Read a script.

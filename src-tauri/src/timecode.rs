@@ -8,8 +8,7 @@ use crate::{settings, AppState};
 
 type CmdResult<T> = Result<T, String>;
 
-/// Decks the window shows.
-const DECKS: usize = 2;
+use crate::UI_DECKS as DECKS;
 const CALIBRATE_SECS: f64 = 2.0;
 
 #[derive(Serialize)]

@@ -6,8 +6,10 @@ import { api } from "./api";
 import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
+  AudioStatus,
   AutomixState,
   ColorFx,
+  XfAssign,
   ControlShown,
   KeyBinding,
   MidiDevice,
@@ -28,9 +30,29 @@ import type {
   TrackMeta,
 } from "./types";
 
-export const DECKS = 2;
-export const DECK_COLORS = ["#35c8ff", "#ff9f2e"];
-export const DECK_NAMES = ["A", "B"];
+export const DECKS = 4;
+export const DECK_COLORS = ["#35c8ff", "#ff9f2e", "#4ee6b0", "#ff6fa8"];
+export const DECK_NAMES = ["A", "B", "C", "D"];
+
+/** Outputs going to a hardware mixer, 0 when the decks are mixed here. */
+export function externalOutputs(s: AudioStatus): number {
+  return s.config.routing === "externalMixer" ? (s.stream?.channels ?? 2) : 0;
+}
+
+/** Which outputs each deck goes to on a hardware mixer, as far as there are. */
+export function externalPairs(outputs: number, decks: number[]): string {
+  return decks
+    .filter((d) => d * 2 + 2 <= outputs)
+    .map((d) => `${DECK_NAMES[d]} → ${d * 2 + 1}–${d * 2 + 2}`)
+    .join(", ");
+}
+
+/** The decks on screen: A and B, or all four. */
+export function shownDecks(four: boolean): number[] {
+  return four ? [0, 1, 2, 3] : [0, 1];
+}
+
+const FOUR_KEY = "djmode.fourDecks";
 
 /** Latest engine status and when it arrived, for smooth interpolation. */
 export const live = {
@@ -98,6 +120,8 @@ export interface Channel {
   colorFx: ColorFx;
   /** Of the filter, 0 … 1. */
   resonance: number;
+  /** Crossfader side. */
+  xf: XfAssign;
 }
 
 export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler" | "user";
@@ -218,8 +242,8 @@ interface State {
   settingsOpen: boolean;
   helpOpen: boolean;
   midiOpen: boolean;
-  /** Decks go out separately to a hardware mixer. */
-  externalMixer: boolean;
+  /** Decks go out separately to a hardware mixer: the card's outputs, 0 when not. */
+  externalMixer: number;
   midiDevices: MidiDevice[];
   toast: string | null;
 
@@ -238,6 +262,9 @@ interface State {
   setSamplerUi(patch: Partial<SamplerUi>): void;
 
   setChannel(deck: number, patch: Partial<Channel>): void;
+  /** Two decks on screen or four. */
+  fourDecks: boolean;
+  setFourDecks(on: boolean): void;
   setDeckUi(deck: number, patch: Partial<DeckUi>): void;
   setCrossfader(x: number): void;
   setCurve(c: CrossfaderCurve): void;
@@ -250,7 +277,8 @@ interface State {
 export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
-  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2 })),
+  channels: Array.from({ length: DECKS }, (_, i) => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2, xf: (i % 2 === 0 ? "left" : "right") as XfAssign })),
+  fourDecks: localStorage.getItem(FOUR_KEY) === "1",
   masterFx: defaultSlots(DEFAULT_MASTER_FX),
   masterFxOpen: false,
   fxPresets: [],
@@ -313,7 +341,7 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   helpOpen: false,
   midiOpen: false,
-  externalMixer: false,
+  externalMixer: 0,
   midiDevices: [],
   keys: [],
   userPads: [],
@@ -341,11 +369,22 @@ export const useStore = create<State>()((set, get) => ({
     if (patch.filter !== undefined) api.deck(deck, { type: "setFilter", value: next.filter });
     if (patch.colorFx !== undefined) api.deck(deck, { type: "setColorFx", value: next.colorFx });
     if (patch.resonance !== undefined) api.deck(deck, { type: "setFilterResonance", value: next.resonance });
+    if (patch.xf !== undefined) api.deck(deck, { type: "setXfAssign", value: next.xf });
     if (patch.eq) {
       next.eq.forEach((v, band) => {
         if (v !== prev.eq[band]) api.deck(deck, { type: "setEq", value: { band, value: v } });
       });
     }
+  },
+  setFourDecks(on) {
+    // A hidden deck would play on with nothing to stop it.
+    const playing = on ? [] : [2, 3].filter((d) => live.status?.decks[d]?.playing);
+    if (playing.length) {
+      get().notify(`Дека ${playing.map((d) => DECK_NAMES[d]).join(" и ")} играет — остановите, чтобы оставить две деки`);
+      return;
+    }
+    localStorage.setItem(FOUR_KEY, on ? "1" : "0");
+    set({ fourDecks: on });
   },
   setDeckUi(deck, patch) {
     set({ deckUi: get().deckUi.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
@@ -616,7 +655,7 @@ export async function startBridge() {
   api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
   api
     .audioStatus()
-    .then((s) => useStore.setState({ externalMixer: s.config.routing === "externalMixer" }))
+    .then((s) => useStore.setState({ externalMixer: externalOutputs(s) }))
     .catch(console.warn);
 
   // The engine starts with its own defaults: send ours.

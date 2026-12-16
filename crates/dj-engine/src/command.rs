@@ -202,9 +202,12 @@ pub enum Routing {
 
 impl Routing {
     /// Output channels it needs.
+    /// Outputs to ask the card for. The external mixer takes a pair per
+    /// deck; a card with fewer gives the first decks theirs.
     pub fn channels(self) -> u16 {
         match self {
-            Routing::MasterHeadphones | Routing::ExternalMixer => 4,
+            Routing::MasterHeadphones => 4,
+            Routing::ExternalMixer => 2 * crate::MAX_DECKS as u16,
             _ => 2,
         }
     }

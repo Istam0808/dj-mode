@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
+import { DECK_NAMES, useStore } from "../lib/store";
 import { ScriptDocs, ScriptField } from "./ScriptField";
 
 /** Edit one pad of the "own" page (the same 8 pads on both decks). */
@@ -40,7 +40,7 @@ export function UserPadEditor({ index, deck, onClose }: { index: number; deck: n
             <ScriptField value={script} onChange={setScript} onValid={setValid} autoFocus />
           </div>
           <small>
-            Пэд работает на той деке, где нажат (сейчас — {deck === 0 ? "A" : "B"}); <code>other</code> — другая дека. Подсветка — по первому
+            Пэд работает на той деке, где нажат (сейчас — {DECK_NAMES[deck]}); <code>other</code> — другая дека. Подсветка — по первому
             действию: например, «if looping then loop_exit else loop» горит, пока идёт луп.
           </small>
           <button className="link" onClick={() => setDocs(!docs)}>

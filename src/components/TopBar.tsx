@@ -40,6 +40,22 @@ function Clock() {
   return <span className="clock">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>;
 }
 
+/** Two decks or four on screen. */
+function DecksSwitch() {
+  const four = useStore((s) => s.fourDecks);
+  const set = useStore((s) => s.setFourDecks);
+  return (
+    <div className="decks-switch" role="group" title="Сколько дек на экране">
+      <button className={!four ? "on" : ""} onClick={() => set(false)} aria-pressed={!four}>
+        2
+      </button>
+      <button className={four ? "on" : ""} onClick={() => set(true)} aria-pressed={four}>
+        4
+      </button>
+    </div>
+  );
+}
+
 export function TopBar() {
   const cpu = useStore((s) => s.status?.cpuLoad ?? 0);
   const running = useStore((s) => s.status?.running ?? false);
@@ -71,6 +87,7 @@ export function TopBar() {
           </span>
         </span>
         <RecButton />
+        <DecksSwitch />
         <Clock />
         <MidiButton />
         <button className="icon-btn" title="Клавиатура" onClick={() => useStore.setState({ helpOpen: true })}>

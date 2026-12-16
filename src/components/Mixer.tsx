@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { COLOR_FX, colorFxDef, MIX_FX } from "../lib/fx";
-import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
-import type { CrossfaderCurve } from "../lib/types";
+import { DECK_COLORS, DECK_NAMES, externalPairs, live, shownDecks, useStore } from "../lib/store";
+import type { CrossfaderCurve, XfAssign } from "../lib/types";
 import { Fader } from "./Fader";
 import { FxRack, MASTER_COLOR } from "./FxRack";
 import { Knob } from "./Knob";
@@ -30,7 +30,7 @@ function ColorFxPick({ deck }: { deck: number }) {
         {colorFxDef(current).label} ▾
       </button>
       {open && (
-        <div className={`color-menu color-menu-${deck === 0 ? "left" : "right"}`} role="menu">
+        <div className={`color-menu color-menu-${deck % 2 === 0 ? "left" : "right"}`} role="menu">
           {COLOR_FX.map((c) => (
             <button
               key={c.id}
@@ -151,11 +151,49 @@ function MasterFxPanel() {
   );
 }
 
-function Channel({ deck }: { deck: number }) {
+/** The decks on one side of the crossfader. */
+function XfLabel({ side, four }: { side: "left" | "right"; four: boolean }) {
+  const channels = useStore((s) => s.channels);
+  const decks = shownDecks(four).filter((d) => channels[d].xf === side);
+  return (
+    <span className="xf-label">
+      {decks.length === 0 && "—"}
+      {decks.map((d) => (
+        <span key={d} style={{ color: DECK_COLORS[d] }}>
+          {DECK_NAMES[d]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const XF_SIDES: { id: XfAssign; label: string; title: string }[] = [
+  { id: "left", label: "◀", title: "левая сторона кроссфейдера" },
+  { id: "thru", label: "—", title: "мимо кроссфейдера: слышно всегда" },
+  { id: "right", label: "▶", title: "правая сторона кроссфейдера" },
+];
+
+/** Which side of the crossfader the channel is on. */
+function XfPick({ deck }: { deck: number }) {
+  const xf = useStore((s) => s.channels[deck].xf);
+  const setChannel = useStore((s) => s.setChannel);
+  return (
+    <div className="xf-pick" role="group" title="Сторона кроссфейдера">
+      {XF_SIDES.map((x) => (
+        <button key={x.id} className={xf === x.id ? "on" : ""} onClick={() => setChannel(deck, { xf: x.id })} title={`Дека ${DECK_NAMES[deck]}: ${x.title}`} aria-pressed={xf === x.id}>
+          {x.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Channel({ deck, four }: { deck: number; four: boolean }) {
   const ch = useStore((s) => s.channels[deck]);
   const setChannel = useStore((s) => s.setChannel);
   const pfl = useStore((s) => s.status?.decks[deck]?.pfl ?? false);
   const color = DECK_COLORS[deck];
+  const knob = four ? 30 : undefined;
   const eq = (band: number, label: string) => (
     <Knob
       label={label}
@@ -164,6 +202,7 @@ function Channel({ deck }: { deck: number }) {
       max={1}
       defaultValue={0}
       bipolar
+      size={knob}
       color={ch.eq[band] <= -0.99 ? "#ff4d5e" : color}
       onChange={(v) => {
         const next = [...ch.eq] as [number, number, number];
@@ -174,8 +213,9 @@ function Channel({ deck }: { deck: number }) {
     />
   );
   return (
-    <div className={`channel channel-${deck === 0 ? "left" : "right"}`} style={{ "--deck": color } as React.CSSProperties}>
+    <div className={`channel channel-${deck % 2 === 0 ? "left" : "right"}`} style={{ "--deck": color } as React.CSSProperties}>
       <div className="channel-name">{DECK_NAMES[deck]}</div>
+      {(four || ch.xf !== (deck % 2 === 0 ? "left" : "right")) && <XfPick deck={deck} />}
       <div className="channel-knobs">
         <Knob
           label="GAIN"
@@ -184,6 +224,7 @@ function Channel({ deck }: { deck: number }) {
           max={12}
           defaultValue={0}
           bipolar
+          size={knob}
           color={color}
           onChange={(v) => setChannel(deck, { gainDb: v })}
           title={`Gain ${ch.gainDb.toFixed(1)} dB`}
@@ -198,6 +239,7 @@ function Channel({ deck }: { deck: number }) {
           max={1}
           defaultValue={0}
           bipolar
+          size={knob}
           color="#b06bff"
           onChange={(v) => setChannel(deck, { filter: Math.abs(v) < 0.02 ? 0 : v })}
           title={`${colorFxDef(ch.colorFx).help}. В центре — выключено, двойной клик — в центр`}
@@ -242,12 +284,15 @@ export function Mixer() {
   const fxOpen = useStore((s) => s.masterFxOpen);
   const fxOn = useStore((s) => s.status?.masterFxOn?.some(Boolean) ?? false);
   const external = useStore((s) => s.externalMixer);
+  const four = useStore((s) => s.fourDecks);
   const st = useStore.getState();
+  // Four decks: C A · master · B D, the outer channels for the lower decks.
   return (
-    <section className={`mixer ${external ? "external" : ""}`}>
+    <section className={`mixer ${external ? "external" : ""} ${four ? "four" : ""}`}>
       <MasterFxPanel />
       <div className="mixer-top">
-        <Channel deck={0} />
+        {four && <Channel deck={2} four />}
+        <Channel deck={0} four={four} />
         <div className="master">
           <div className="channel-name">MASTER</div>
           <VuMeter className="master-vu" read={() => live.status?.masterPeak ?? null} stereo />
@@ -284,17 +329,17 @@ export function Mixer() {
             FX
           </button>
         </div>
-        <Channel deck={1} />
+        <Channel deck={1} four={four} />
+        {four && <Channel deck={3} four />}
       </div>
-      {external && (
+      {external > 0 && (
         <div className="external-note" title="Настройки звука → Схема подключения. Фейдеры и кроссфейдер здесь влияют только на запись микса">
-          Внешний микшер: A → выходы 1–2, B → 3–4
+          Внешний микшер: {externalPairs(external, shownDecks(four))}
+          {four && external < 8 && ` · ${external < 6 ? "C и D" : "D"} не звучат: у карты ${external} выходов`}
         </div>
       )}
       <div className="crossfader-row">
-        <span className="xf-label" style={{ color: DECK_COLORS[0] }}>
-          A
-        </span>
+        <XfLabel side="left" four={four} />
         <Fader
           orientation="horizontal"
           className="crossfader"
@@ -306,9 +351,7 @@ export function Mixer() {
           onChange={st.setCrossfader}
           title="Кроссфейдер (двойной клик — в центр)"
         />
-        <span className="xf-label" style={{ color: DECK_COLORS[1] }}>
-          B
-        </span>
+        <XfLabel side="right" four={four} />
         <MixFxPick />
         {(() => {
           // One button cycles the curves, to leave the crossfader its length.

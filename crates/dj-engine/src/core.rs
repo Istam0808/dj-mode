@@ -480,7 +480,8 @@ impl Core {
                     o[1] = 0.5 * (hl + hr);
                 }
                 Routing::ExternalMixer => {
-                    // Deck A (and a sampler of its own) on 1-2, deck B on 3-4.
+                    // Deck A (and a sampler of its own) on 1-2, deck B on 3-4,
+                    // C on 5-6, D on 7-8, as far as the card has outputs.
                     for (d, pair) in o.chunks_exact_mut(2).enumerate().take(self.decks.len()) {
                         let b = &self.deck_bufs[d];
                         let (mut l, mut r) = (b[f * 2], b[f * 2 + 1]);
@@ -810,6 +811,21 @@ mod tests {
         assert!(out[f] > 0.3, "sampler with A: {}", out[f]);
         assert!((out[f + 2] - 0.3).abs() < 1e-3, "not with B");
         assert_eq!(c.shared.snapshot().headphone_peak, [0.0, 0.0], "no headphones out");
+
+        // An 8-output card: decks C and D get 5-6 and 7-8.
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 8);
+        c.set_routing(Routing::ExternalMixer);
+        let d = Arc::new(Track::new(48000, vec![0.2f32; 48000 * 2 * 5]));
+        tx.push(Command::Deck(3, DeckCmd::Load(d))).ok();
+        tx.push(Command::Deck(3, DeckCmd::Play)).ok();
+        let mut out = vec![0.0; 8 * 2048];
+        for _ in 0..3 {
+            c.process(&mut out);
+        }
+        let f = 2000 * 8;
+        assert!((out[f + 6] - 0.2).abs() < 1e-3 && (out[f + 7] - 0.2).abs() < 1e-3, "D on 7-8: {}", out[f + 6]);
+        assert_eq!(out[f..f + 6], [0.0; 6], "nothing else");
     }
 
     #[test]

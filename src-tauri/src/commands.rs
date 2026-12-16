@@ -550,7 +550,7 @@ mod tests {
     fn routing_names_match_the_window() {
         let c: AudioConfig = serde_json::from_str(r#"{"device":"DJ-Card 4","routing":"externalMixer"}"#).unwrap();
         assert_eq!(c.routing, dj_engine::Routing::ExternalMixer);
-        assert_eq!(c.routing.channels(), 4);
+        assert_eq!(c.routing.channels(), 8);
         assert_eq!(serde_json::to_value(dj_engine::Routing::MasterHeadphones).unwrap(), "masterHeadphones");
     }
 

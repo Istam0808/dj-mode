@@ -294,7 +294,8 @@ fn index(args: &[Arg]) -> usize {
 fn resolve(r: DeckRef, deck: usize) -> Option<usize> {
     let d = match r {
         DeckRef::This => deck,
-        DeckRef::Other => (deck + 1) % DECKS,
+        // The deck across: A and B, C and D.
+        DeckRef::Other => deck ^ 1,
         DeckRef::Fixed(i) => i,
     };
     (d < DECKS).then_some(d)
@@ -829,6 +830,16 @@ pub fn position(w: &World, s: &Stmt, deck: usize) -> Option<f64> {
 mod tests {
     use super::super::script::parse;
     use super::*;
+
+    #[test]
+    fn four_decks_and_the_deck_across() {
+        assert_eq!([0, 1, 2, 3].map(|d| resolve(DeckRef::Other, d)), [Some(1), Some(0), Some(3), Some(2)]);
+        assert_eq!(resolve(DeckRef::Fixed(3), 0), Some(3));
+        let s = crate::control::script::parse("C play; D sync; other pfl").unwrap();
+        let Stmt::Seq(list) = s else { panic!() };
+        let decks: Vec<DeckRef> = list.iter().map(|s| if let Stmt::Call(c) = s { c.deck } else { panic!() }).collect();
+        assert_eq!(decks, [DeckRef::Fixed(2), DeckRef::Fixed(3), DeckRef::Other]);
+    }
 
     #[test]
     fn positions() {

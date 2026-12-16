@@ -88,8 +88,15 @@ fn deck_of(s: &str) -> Option<usize> {
     match s.to_ascii_lowercase().as_str() {
         "a" | "1" | "mix" | "m" => Some(0),
         "b" | "2" => Some(1),
+        "c" | "3" => Some(2),
+        "d" | "4" => Some(3),
         _ => None,
     }
+}
+
+/// Address part of a deck: a, b, c, d.
+pub fn deck_name(d: usize) -> char {
+    (b'a' + d as u8) as char
 }
 
 /// Encoder-like actions take a value as steps.
@@ -164,7 +171,7 @@ pub struct DeckInfo {
 pub fn info_messages(decks: &[DeckInfo]) -> Vec<(String, OscType)> {
     let mut out = Vec::new();
     for (d, i) in decks.iter().enumerate() {
-        let p = format!("/dj/{}", if d == 0 { "a" } else { "b" });
+        let p = format!("/dj/{}", deck_name(d));
         let remaining = (i.duration - i.position).max(0.0);
         out.push((format!("{p}/title"), OscType::String(i.title.clone())));
         out.push((format!("{p}/artist"), OscType::String(i.artist.clone())));
@@ -350,7 +357,9 @@ mod tests {
         assert!(command("/dj/a/jog", &[f(0.0)]).is_none());
         let r = command("/dj/run", &[OscType::String("A sync; B play".into()), OscType::String("b".into())]).unwrap();
         assert_eq!((r.script.as_str(), r.deck, r.act), ("A sync; B play", 1, Act::Tap));
-        assert!(command("/dj/c/play", &[]).is_none(), "no deck C");
+        assert_eq!(command("/dj/c/play", &[]).unwrap().deck, 2);
+        assert_eq!(command("/dj/4/play", &[]).unwrap().deck, 3);
+        assert!(command("/dj/e/play", &[]).is_none(), "no deck E");
         assert!(command("/dj/a/fly", &[]).is_none(), "no such action");
         assert!(command("/dj/a/hotcue/99", &[]).is_none(), "bad argument");
         assert!(command("/other/a/play", &[]).is_none());

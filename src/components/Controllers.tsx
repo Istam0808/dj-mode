@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
-import { useStore } from "../lib/store";
+import { DECK_NAMES, useStore } from "../lib/store";
 import type { MidiIncoming, MidiKind, MidiMap, MidiMode, SyncSettings, SyncView } from "../lib/types";
 import { ScriptDocs, ScriptField } from "./ScriptField";
 
@@ -297,8 +297,11 @@ function MapRow({
           ))}
         </select>
         <select value={m.deck ?? ""} onChange={(e) => onChange({ deck: e.target.value === "" ? null : Number(e.target.value) })} title="Для какой деки скрипт">
-          <option value={0}>Дека A</option>
-          <option value={1}>Дека B</option>
+          {DECK_NAMES.map((n, d) => (
+            <option key={d} value={d}>
+              Дека {n}
+            </option>
+          ))}
           <option value="">Общая</option>
         </select>
         <input className="text-input label" value={m.label} maxLength={60} placeholder="Название" onChange={(e) => onChange({ label: e.target.value })} />
@@ -372,7 +375,7 @@ function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty
     }
   };
   const c = view.clock;
-  const deckName = c.deck === null ? "нет деки с сеткой" : `ведёт дека ${c.deck === 0 ? "A" : "B"}`;
+  const deckName = c.deck === null ? "нет деки с сеткой" : `ведёт дека ${DECK_NAMES[c.deck]}`;
 
   return (
     <>
@@ -399,8 +402,11 @@ function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty
           <span>Ведущая дека</span>
           <select value={clock.leader} onChange={(e) => setClock({ leader: e.target.value as SyncSettings["clock"]["leader"] })}>
             <option value="auto">Авто — та, что звучит</option>
-            <option value="a">A</option>
-            <option value="b">B</option>
+            {DECK_NAMES.map((n) => (
+              <option key={n} value={n.toLowerCase()}>
+                {n}
+              </option>
+            ))}
           </select>
           <span>Куда</span>
           <div className="sync-outputs">
