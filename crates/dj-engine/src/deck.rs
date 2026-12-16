@@ -1334,6 +1334,9 @@ impl Deck {
         s.bpm.set(self.grid.map(|g| g.bpm).unwrap_or(f64::NAN));
         s.first_beat.set(self.grid.map(|g| g.first_beat).unwrap_or(0.0));
         s.pfl.store(self.pfl, Relaxed);
+        for (a, k) in s.eq.iter().zip(self.eq_knobs) {
+            a.store(k.to_bits(), Relaxed);
+        }
         s.peak[0].raise(peak.0);
         s.peak[1].raise(peak.1);
     }

@@ -123,6 +123,45 @@ export interface TrackMeta {
   bitrate: number | null;
 }
 
+export type AutomixMode = "smart" | "fade" | "cut";
+
+export interface AutomixSettings {
+  mode: AutomixMode;
+  /** Length of a fade, seconds. */
+  fadeSecs: number;
+  /** Length of a smart mix, beats. */
+  beats: number;
+}
+
+export interface AutomixState {
+  on: boolean;
+  settings: AutomixSettings;
+  /** Deck being played from. */
+  deck: number | null;
+  mixing: boolean;
+  /** Position in the current track where the next mix starts. */
+  mixAt: number | null;
+}
+
+export interface TransitionSide {
+  path: string;
+  duration: number;
+  grid: [number, number] | null;
+  waveformRate: number | null;
+  /** Set by hand: mix out of the outgoing track, mix in of the incoming one. */
+  point: number | null;
+  /** Where Automix would put it. */
+  auto: number;
+}
+
+export interface TransitionInfo {
+  from: TransitionSide;
+  to: TransitionSide;
+  mode: AutomixMode;
+  /** Seconds of the outgoing track. */
+  len: number;
+}
+
 /** Tags to write: a field left out stays as it is, "" clears it. */
 export interface TagEdit {
   title?: string;
@@ -185,7 +224,7 @@ export interface LibraryTrack {
 export interface ListView {
   id: number;
   name: string;
-  kind: "sidelist" | "playlist" | "filter";
+  kind: "sidelist" | "automix" | "playlist" | "filter";
   count: number;
   /** A filter's rule (JSON, see filters.ts). */
   rule: string | null;

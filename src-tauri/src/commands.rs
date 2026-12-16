@@ -261,10 +261,21 @@ struct DeckLoading {
 /// `deck-loading`, `deck-loaded` (playable), `deck-analyzed` (grid, key,
 /// waveform ready), or `deck-error`.
 #[tauri::command]
-pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: String) -> CmdResult<()> {
+pub fn load_track(app: AppHandle, deck: usize, path: String) -> CmdResult<()> {
+    start_load(&app, deck, path)
+}
+
+/// Start loading `path` on `deck` (see `load_track`).
+pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResult<()> {
     check_deck(deck)?;
+    let state = app.state::<AppState>();
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
-    state.decks.lock().unwrap()[deck].generation = generation;
+    {
+        let mut decks = state.decks.lock().unwrap();
+        decks[deck].generation = generation;
+        decks[deck].failed = None;
+    }
+    let app = app.clone();
 
     thread::Builder::new()
         .name(format!("load-deck-{deck}"))
@@ -280,6 +291,7 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
                 // Another track was loaded meanwhile; nothing to report.
                 Err(DecodeError::Cancelled) => return,
                 Err(e) => {
+                    st.decks.lock().unwrap()[deck].failed = Some(path.clone());
                     let _ = app.emit("deck-error", DeckError { deck, path, message: e.to_string() });
                     return;
                 }

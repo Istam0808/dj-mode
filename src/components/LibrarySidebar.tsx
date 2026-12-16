@@ -48,6 +48,7 @@ export function LibrarySidebar() {
   const library = useStore((s) => s.library);
   const source = useStore((s) => s.source);
   const lists = useStore((s) => s.lists);
+  const automixOn = useStore((s) => !!s.automix?.on);
   const days = useStore((s) => s.historyDays);
   const scanning = useStore((s) => s.scanning);
   const dragging = useStore((s) => s.drag != null);
@@ -103,9 +104,19 @@ export function LibrarySidebar() {
 
   const listMenu = (e: React.MouseEvent, l: ListView) => {
     e.preventDefault();
-    const side = l.kind === "sidelist";
+    // The Sidelist and the Automix queue cannot be renamed or deleted.
+    const side = l.kind === "sidelist" || l.kind === "automix";
+    const auto = useStore.getState().lists.find((x) => x.kind === "automix");
     const items: MenuItem[] = [
-      ...(side
+      ...(l.kind === "automix"
+        ? [
+            {
+              label: useStore.getState().automix?.on ? "Остановить Automix" : "Запустить Automix",
+              disabled: !l.count && !useStore.getState().automix?.on,
+              onClick: () => (useStore.getState().automix?.on ? api.automixStop() : api.automixStart()).catch(fail),
+            },
+          ]
+        : l.kind === "sidelist"
         ? [
             {
               label: "Убрать сыгранные",
@@ -122,6 +133,20 @@ export function LibrarySidebar() {
             },
           ]
         : [{ label: "Переименовать", onClick: () => setEditing(l.id) }]),
+      ...(l.kind !== "automix" && auto
+        ? [
+            {
+              label: "Отправить в Automix",
+              disabled: !l.count,
+              onClick: async () => {
+                const paths = await api.listPaths(l.id).catch(fail);
+                if (!paths) return;
+                const n = await api.automixAdd(paths, false).catch(fail);
+                if (typeof n === "number") useStore.getState().notify(n ? `Automix: +${n}` : "Уже в Automix");
+              },
+            },
+          ]
+        : []),
       { label: "Перемешать", disabled: l.count < 2, onClick: () => api.listShuffle(l.id).catch(fail) },
       {
         label: "Экспорт в M3U…",
@@ -223,12 +248,19 @@ export function LibrarySidebar() {
             data-list={l.id}
             className={`folder list-item ${l.kind} ${same(source, { kind: "list", id: l.id }) ? "on" : ""}`}
             onClick={() => openSource({ kind: "list", id: l.id })}
-            onDoubleClick={() => l.kind !== "sidelist" && setEditing(l.id)}
+            onDoubleClick={() => l.kind === "playlist" && setEditing(l.id)}
             onContextMenu={(e) => listMenu(e, l)}
-            title={l.kind === "sidelist" ? "Треки на потом. Сюда попадают и загруженные, но не сыгранные" : l.name}
+            title={
+              l.kind === "sidelist"
+                ? "Треки на потом. Сюда попадают и загруженные, но не сыгранные"
+                : l.kind === "automix"
+                  ? "Очередь Automix: играет сверху вниз, сыгранные уходят из очереди"
+                  : l.name
+            }
           >
-            <span className="folder-icon">{l.kind === "sidelist" ? "◧" : "≡"}</span>
+            <span className="folder-icon">{l.kind === "sidelist" ? "◧" : l.kind === "automix" ? "⇄" : "≡"}</span>
             <span className="list-name">{l.name}</span>
+            {l.kind === "automix" && automixOn && <span className="live-dot" title="Automix играет" />}
             <span className="count">{l.count || ""}</span>
           </button>
         ),

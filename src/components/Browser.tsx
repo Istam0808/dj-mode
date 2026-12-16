@@ -4,11 +4,12 @@ import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
-import { DECK_COLORS, DECK_NAMES, live, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
-import type { LibraryTrack, ListView } from "../lib/types";
+import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
+import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
 import { TagEditor } from "./TagEditor";
+import { TransitionEditor } from "./TransitionEditor";
 import { LibrarySidebar } from "./LibrarySidebar";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -148,6 +149,7 @@ export function Browser() {
   const quick = useStore((s) => s.quick);
   const decks = useStore((s) => s.decks);
   const listId = source.kind === "list" ? source.id : null;
+  const isAutomix = listId != null && lists.find((l) => l.id === listId)?.kind === "automix";
   const ordered = source.kind !== "all" && source.kind !== "folder";
   const sessionStart = Date.now() / 1000 - SESSION_SECS;
   // What "compatible" is measured against: the playing deck, else a loaded one.
@@ -245,7 +247,13 @@ export function Browser() {
     // In the order shown.
     const set = new Set(paths);
     const inOrder = tracks.filter((x) => set.has(x.path)).map((x) => x.path);
-    setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(inOrder, listId) });
+    // In the Automix queue: the track this one is mixed from.
+    let from: string | null = null;
+    if (isAutomix && items && inOrder.length === 1) {
+      const i = items.findIndex((x) => x.path === t.path);
+      from = i > 0 ? items[i - 1].path : playingPath();
+    }
+    setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(inOrder, listId, isAutomix ? from : undefined) });
   };
 
   const startDrag = (e: React.PointerEvent, t: LibraryTrack) => {
@@ -332,6 +340,7 @@ export function Browser() {
           <QuickChips hasRef={!!(refBpm || refKey)} />
           <span className="tracks-count">{tracksLabel(rows.length)}</span>
         </div>
+        {isAutomix && <AutomixBar queued={rows.length} />}
         <div className="tracks-head">
           {ordered && (
             <button
@@ -367,6 +376,8 @@ export function Browser() {
                 </>
               ) : search.trim() ? (
                 <p>Ничего не найдено</p>
+              ) : isAutomix ? (
+                <p className="hint">Перетащите сюда треки или выберите «В Automix» в меню трека — они сыграют сверху вниз</p>
               ) : source.kind === "list" ? (
                 <p className="hint">Перетащите сюда треки или выберите «Добавить в плейлист» в меню трека</p>
               ) : source.kind === "smart" && source.id === "compatible" && !(refBpm && refKey) ? (
@@ -448,6 +459,9 @@ export function Browser() {
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
       {editing?.kind === "tags" && <TagEditor paths={editing.paths} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "poi" && <PoiEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
+      {editing?.kind === "transition" && (
+        <TransitionEditor from={editing.from} to={editing.to} onClose={() => useStore.setState({ editing: null })} />
+      )}
     </section>
   );
 }
@@ -489,6 +503,88 @@ function QuickChips({ hasRef }: { hasRef: boolean }) {
   );
 }
 
+/** Put files in the Automix queue and say how it went. */
+function automixAdd(paths: string[], next: boolean) {
+  const st = useStore.getState();
+  api.automixAdd(paths, next).then(
+    (n) => st.notify(next ? `Automix: следующим — ${paths.length > 1 ? tracksLabel(paths.length) : "трек"}` : n ? `Automix: +${n}` : "Уже в Automix"),
+    (e) => st.notify(String(e)),
+  );
+}
+
+const MODE_NAMES: Record<AutomixMode, string> = { smart: "Сведение", fade: "Плавно", cut: "Подряд" };
+
+/** Automix controls above its queue. */
+function AutomixBar({ queued }: { queued: number }) {
+  const am = useStore((s) => s.automix);
+  const fail = (e: unknown) => useStore.getState().notify(String(e));
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (!am?.on) return;
+    const t = window.setInterval(() => setNow(performance.now()), 500);
+    return () => window.clearInterval(t);
+  }, [am?.on]);
+  if (!am) return null;
+  const s = am.settings;
+  const set = (patch: Partial<AutomixSettings>) => api.automixSettings({ ...s, ...patch }).then(() => useStore.setState({ automix: { ...am, settings: { ...s, ...patch } } }), fail);
+
+  let status = "Выключен";
+  if (am.on) {
+    if (am.mixing) status = "Сведение…";
+    else if (am.deck != null && am.mixAt != null) {
+      const d = live.status?.decks[am.deck];
+      const left = d && d.playing ? (am.mixAt - livePosition(am.deck, now || performance.now())) / (1 + d.tempo) : null;
+      status =
+        left == null
+          ? `Дека ${DECK_NAMES[am.deck]} на паузе`
+          : queued
+            ? `Дека ${DECK_NAMES[am.deck]} · переход через ${formatTime(Math.max(0, left))}`
+            : `Дека ${DECK_NAMES[am.deck]} · последний трек`;
+    } else status = "Загружаю…";
+  }
+  return (
+    <div className="automix-bar">
+      <button
+        className={`small ${am.on ? "" : "primary"}`}
+        disabled={!am.on && !queued}
+        onClick={() => (am.on ? api.automixStop() : api.automixStart()).catch(fail)}
+        title={am.on ? "Остановить: деки доиграют как есть" : "Играть очередь сверху вниз"}
+      >
+        {am.on ? "■ Стоп" : "▶ Automix"}
+      </button>
+      <select value={s.mode} onChange={(e) => set({ mode: e.target.value as AutomixMode })} title="Как трек переходит в следующий">
+        {(Object.keys(MODE_NAMES) as AutomixMode[]).map((m) => (
+          <option key={m} value={m}>
+            {MODE_NAMES[m]}
+          </option>
+        ))}
+      </select>
+      {s.mode === "smart" && (
+        <select value={s.beats} onChange={(e) => set({ beats: Number(e.target.value) })} title="Длина сведения">
+          {[8, 16, 32, 64].map((b) => (
+            <option key={b} value={b}>
+              {b} долей
+            </option>
+          ))}
+        </select>
+      )}
+      {s.mode === "fade" && (
+        <select value={s.fadeSecs} onChange={(e) => set({ fadeSecs: Number(e.target.value) })} title="Длина перехода">
+          {[2, 4, 8, 12, 16, 24].map((v) => (
+            <option key={v} value={v}>
+              {v} с
+            </option>
+          ))}
+        </select>
+      )}
+      <button className="small" disabled={!am.on || am.mixing || !queued} onClick={() => api.automixSkip().catch(fail)} title="Начать переход сейчас">
+        Следующий ⏭
+      </button>
+      <span className={`automix-status ${am.on ? "on" : ""}`}>{status}</span>
+    </div>
+  );
+}
+
 /** Add files to a playlist and say how it went. */
 function addToList(id: number, paths: string[]) {
   const st = useStore.getState();
@@ -499,8 +595,16 @@ function addToList(id: number, paths: string[]) {
   );
 }
 
-/** What can be done with the selected tracks (`paths`, in order). */
-function trackMenu(paths: string[], listId: number | null): MenuItem[] {
+/** The file on the deck Automix plays from, or on a playing deck. */
+function playingPath(): string | null {
+  const s = useStore.getState();
+  const deck = s.automix?.deck ?? s.status?.decks.findIndex((d) => d.playing) ?? -1;
+  return (deck != null && deck >= 0 && s.decks[deck]?.meta?.path) || null;
+}
+
+/** What can be done with the selected tracks (`paths`, in order). In the
+ * Automix queue, `from` is the track the one picked is mixed from. */
+function trackMenu(paths: string[], listId: number | null, from?: string | null): MenuItem[] {
   const one = paths.length === 1 ? paths[0] : null;
   const st = useStore.getState();
   const fail = (e: unknown) => st.notify(String(e));
@@ -512,6 +616,24 @@ function trackMenu(paths: string[], listId: number | null): MenuItem[] {
       disabled: !one,
       onClick: () => one && st.loadTrack(d, one),
     })),
+    ...(from !== undefined
+      ? [
+          {
+            label: "Переход сюда…",
+            separator: true,
+            disabled: !one || !from,
+            onClick: () => one && from && useStore.setState({ editing: { kind: "transition", from, to: one } }),
+          },
+        ]
+      : [
+          {
+            label: "В Automix",
+            hint: count,
+            separator: true,
+            onClick: () => automixAdd(paths, false),
+          },
+          { label: "Играть следующим", hint: count, onClick: () => automixAdd(paths, true) },
+        ]),
     {
       label: "В Sidelist",
       hint: count,

@@ -213,6 +213,7 @@ pub fn poi_set(state: State<AppState>, path: String, poi: Poi) -> CmdResult<()> 
     let duration = state.db.track(&path).map(|t| t.duration).unwrap_or(0.0);
     let poi = poi.cleaned(duration);
     cues::save_poi(&state.paths.data, p, &poi);
+    state.automix.lock().unwrap().forget(&path);
     let decks: Vec<(usize, u64)> = {
         let decks = state.decks.lock().unwrap();
         decks

@@ -66,6 +66,8 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX history_played ON history(played);
     INSERT INTO lists (name, kind, pos) VALUES ('Sidelist', 'sidelist', 0);",
+    // 3: the Automix queue.
+    "INSERT INTO lists (name, kind, pos) VALUES ('Automix', 'automix', 0);",
 ];
 
 /// A playlist as the sidebar shows it.
@@ -74,7 +76,7 @@ const MIGRATIONS: &[&str] = &[
 pub struct ListView {
     pub id: i64,
     pub name: String,
-    /// "sidelist", "playlist" or "filter".
+    /// "sidelist", "automix", "playlist" or "filter".
     pub kind: String,
     pub count: u32,
     /// A filter's rule (JSON, read by the browser).
@@ -354,7 +356,7 @@ impl Db {
         self.run("lists", |c| {
             c.prepare(
                 "SELECT l.id, l.name, l.kind, (SELECT COUNT(*) FROM list_items i WHERE i.list = l.id), l.rule
-                 FROM lists l ORDER BY l.kind != 'sidelist', l.pos, l.id",
+                 FROM lists l ORDER BY l.kind != 'automix', l.kind != 'sidelist', l.pos, l.id",
             )?
             .query_map([], |r| {
                 Ok(ListView { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, count: r.get(3)?, rule: r.get(4)? })
@@ -367,6 +369,22 @@ impl Db {
     pub fn sidelist(&self) -> Option<i64> {
         self.run("sidelist", |c| c.query_row("SELECT id FROM lists WHERE kind = 'sidelist'", [], |r| r.get(0)).optional())
             .flatten()
+    }
+
+    /// The Automix queue.
+    pub fn automix_list(&self) -> Option<i64> {
+        self.run("automix", |c| c.query_row("SELECT id FROM lists WHERE kind = 'automix'", [], |r| r.get(0)).optional())
+            .flatten()
+    }
+
+    /// Put files first in a list (those already in it move up).
+    pub fn list_put_first(&self, id: i64, paths: &[String]) -> usize {
+        let anchor = self.list_paths(id).into_iter().find(|p| !paths.contains(p));
+        let n = self.list_add(id, paths);
+        if let Some(a) = anchor {
+            self.list_move(id, paths, Some(&a));
+        }
+        n
     }
 
     pub fn create_list(&self, name: &str) -> Option<i64> {
@@ -399,13 +417,15 @@ impl Db {
 
     /// Rename a playlist (not the Sidelist).
     pub fn rename_list(&self, id: i64, name: &str) -> bool {
-        self.run("rename list", |c| c.execute("UPDATE lists SET name = ?2 WHERE id = ?1 AND kind != 'sidelist'", params![id, name]))
+        self.run("rename list", |c| {
+            c.execute("UPDATE lists SET name = ?2 WHERE id = ?1 AND kind NOT IN ('sidelist', 'automix')", params![id, name])
+        })
             .is_some_and(|n| n > 0)
     }
 
     /// Delete a playlist (not the Sidelist) and its items.
     pub fn delete_list(&self, id: i64) -> bool {
-        self.run("delete list", |c| c.execute("DELETE FROM lists WHERE id = ?1 AND kind != 'sidelist'", [id]))
+        self.run("delete list", |c| c.execute("DELETE FROM lists WHERE id = ?1 AND kind NOT IN ('sidelist', 'automix')", [id]))
             .is_some_and(|n| n > 0)
     }
 
@@ -439,7 +459,7 @@ impl Db {
         self.run("add to list", |c| {
             let tx = c.transaction()?;
             let kind: Option<String> = tx.query_row("SELECT kind FROM lists WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-            if !matches!(kind.as_deref(), Some("playlist" | "sidelist")) {
+            if !matches!(kind.as_deref(), Some("playlist" | "sidelist" | "automix")) {
                 return Ok(0);
             }
             let mut have: HashSet<String> = list_paths(&tx, id)?.into_iter().collect();
@@ -694,14 +714,20 @@ pub(crate) mod tests {
         assert_eq!(s, ["/a", "/b", "/c"]);
 
         let lists = db.lists();
-        assert_eq!(lists[0].kind, "sidelist", "the Sidelist comes first");
-        assert_eq!((lists[1].name.as_str(), lists[1].count), ("Warm-up", 3));
+        assert_eq!(lists[0].kind, "automix", "the Automix queue comes first");
+        assert_eq!(lists[1].kind, "sidelist", "then the Sidelist");
+        let auto = db.automix_list().unwrap();
+        db.list_add(auto, &["/m/a.mp3".into(), "/m/b.mp3".into()]);
+        assert_eq!(db.list_put_first(auto, &["/m/c.mp3".into(), "/m/b.mp3".into()]), 1);
+        assert_eq!(db.list_paths(auto), ["/m/b.mp3", "/m/c.mp3", "/m/a.mp3"].map(String::from), "next up, in queue order");
+        assert!(!db.delete_list(auto) && !db.rename_list(auto, "x"), "the queue stays");
+        assert_eq!((lists[2].name.as_str(), lists[2].count), ("Warm-up", 3));
         assert!(!db.rename_list(side, "x") && !db.delete_list(side), "the Sidelist stays");
         assert!(db.rename_list(id, "Peak"));
         assert_eq!(db.list_name(id).as_deref(), Some("Peak"));
         assert!(db.delete_list(id));
         assert!(db.list_paths(id).is_empty(), "items go with the list");
-        assert_eq!(db.lists().len(), 1);
+        assert_eq!(db.lists().len(), 2);
 
         let f = db.create_filter("House", r#"{"match":"all","conditions":[]}"#).unwrap();
         assert_eq!(db.list_add(f, &p(&["/a"])), 0, "a filter holds no files");

@@ -6,6 +6,7 @@ import { api } from "./api";
 import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
+  AutomixState,
   ColorFx,
   CrossfaderCurve,
   DeckAnalyzedEvent,
@@ -196,7 +197,12 @@ interface State {
   historyDays: HistoryDay[];
   quick: QuickFilters;
   /** The tag or point editor, when open. */
-  editing: { kind: "tags"; paths: string[] } | { kind: "poi"; path: string } | null;
+  editing:
+    | { kind: "tags"; paths: string[] }
+    | { kind: "poi"; path: string }
+    | { kind: "transition"; from: string; to: string }
+    | null;
+  automix: AutomixState | null;
   sort: { key: SortKey; desc: boolean };
   /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
@@ -283,6 +289,7 @@ export const useStore = create<State>()((set, get) => ({
   historyDays: [],
   quick: { bpm: false, key: false, fresh: false },
   editing: null,
+  automix: null,
   sort: { key: "artist", desc: false },
   selected: null,
   selection: [],
@@ -509,6 +516,20 @@ export async function startBridge() {
     const s = useStore.getState();
     if (s.source.kind === "list" && s.source.id === e.payload) s.refreshSource();
   });
+  await listen<AutomixState>("automix", (e) => useStore.setState({ automix: e.payload }));
+  // Automix moves the crossfader and the bass: show it without sending it back.
+  await listen<{ crossfader: number | null; bass: [number, number] | null }>("automix-mixer", (e) => {
+    const s = useStore.getState();
+    const { crossfader, bass } = e.payload;
+    if (crossfader != null) useStore.setState({ crossfader });
+    if (bass) {
+      const [deck, v] = bass;
+      useStore.setState({
+        channels: s.channels.map((c, i) => (i === deck ? { ...c, eq: [v, c.eq[1], c.eq[2]] as [number, number, number] } : c)),
+      });
+    }
+  });
+  await listen<string>("automix-skipped", (e) => useStore.getState().notify(`Automix пропустил: ${e.payload}`));
   await listen("history-changed", async () => {
     useStore.setState({ historyDays: await api.historyDays() });
     const s = useStore.getState();
@@ -518,6 +539,7 @@ export async function startBridge() {
   useStore.setState({ library: await api.library() });
   api.lists().then((lists) => useStore.setState({ lists }), console.warn);
   api.historyDays().then((historyDays) => useStore.setState({ historyDays }), console.warn);
+  api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
 
   // The engine starts with its own defaults: send ours.
   const s = useStore.getState();

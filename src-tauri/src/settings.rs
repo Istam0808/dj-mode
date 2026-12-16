@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub audio: AudioConfig,
     pub record: crate::recorder::RecordSettings,
+    pub automix: crate::automix::Settings,
 }
 
 const FILE: &str = "settings.json";

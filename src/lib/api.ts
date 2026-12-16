@@ -4,6 +4,8 @@ import type { FxPreset } from "./fx";
 import type {
   AudioConfig,
   AudioStatus,
+  AutomixSettings,
+  AutomixState,
   DeckAction,
   DeviceInfo,
   HistoryDay,
@@ -22,6 +24,7 @@ import type {
   StreamInfo,
   TagEdit,
   TagResult,
+  TransitionInfo,
   Trigger,
 } from "./types";
 
@@ -91,6 +94,31 @@ export const api = {
   },
   async trackWaveform(path: string): Promise<Uint8Array> {
     return new Uint8Array(await invoke<ArrayBuffer>("track_waveform", { path }));
+  },
+  automixGet() {
+    return invoke<AutomixState>("automix_get");
+  },
+  automixStart() {
+    return invoke<void>("automix_start");
+  },
+  automixStop() {
+    return invoke<void>("automix_stop");
+  },
+  automixSkip() {
+    return invoke<void>("automix_skip");
+  },
+  automixSettings(settings: AutomixSettings) {
+    return invoke<void>("automix_settings", { settings });
+  },
+  /** Put files in the Automix queue: at the end, or `next` to play. */
+  automixAdd(paths: string[], next: boolean) {
+    return invoke<number>("automix_add", { paths, next });
+  },
+  transitionGet(from: string, to: string) {
+    return invoke<TransitionInfo>("transition_get", { from, to });
+  },
+  transitionSet(from: string, mixOut: number | null, to: string, mixIn: number | null) {
+    return invoke<void>("transition_set", { from, mixOut, to, mixIn });
   },
   reveal(path: string) {
     return invoke<void>("reveal_file", { path });

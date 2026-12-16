@@ -1,6 +1,7 @@
 //! DJ Mode desktop app: wires the audio engine to the web UI.
 
 mod analyze;
+mod automix;
 mod cache;
 mod commands;
 mod cues;
@@ -40,6 +41,8 @@ pub struct DeckSlot {
     pub waveform: Option<Arc<Waveform>>,
     /// Cue points changed: save them once the engine has applied it.
     pub cues_dirty: Option<Instant>,
+    /// The file whose last load on this deck failed.
+    pub failed: Option<String>,
 }
 
 pub struct Paths {
@@ -57,6 +60,9 @@ pub struct AppState {
     pub analyzing: Mutex<Option<Arc<AtomicBool>>>,
     /// Play history: what each deck has been heard playing.
     pub watch: Mutex<Vec<lists::DeckWatch>>,
+    pub automix: Mutex<automix::Runtime>,
+    /// When the app started (a clock for timeouts).
+    pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
     /// The recording under way, if any.
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
@@ -95,6 +101,8 @@ pub fn run() {
             std::fs::create_dir_all(&cache)?;
 
             let settings = settings::load(&data);
+            let mut automix = automix::Runtime::default();
+            automix.automix.settings = settings.automix.cleaned();
             let db = db::Db::open(&data);
             let sampler = sampler::SamplerState::load(&data);
             let folders = db.folders();
@@ -117,6 +125,8 @@ pub fn run() {
                 db,
                 analyzing: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
+                automix: Mutex::new(automix),
+                started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
                 paths: Paths { data, cache },
@@ -135,6 +145,7 @@ pub fn run() {
                 save_changed_cues(&st, &snapshot.decks);
                 recorder::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
+                automix::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
             Ok(())
@@ -163,6 +174,14 @@ pub fn run() {
             lists::filter_create,
             lists::filter_update,
             tags::tags_write,
+            automix::automix_get,
+            automix::automix_start,
+            automix::automix_stop,
+            automix::automix_skip,
+            automix::automix_settings,
+            automix::automix_add,
+            automix::transition_get,
+            automix::transition_set,
             tags::poi_get,
             tags::poi_set,
             tags::track_waveform,

@@ -29,7 +29,7 @@ fn changed(app: &AppHandle, st: &AppState) {
     let _ = app.emit("lists-changed", st.db.lists());
 }
 
-fn items_changed(app: &AppHandle, st: &AppState, id: i64) {
+pub(crate) fn items_changed(app: &AppHandle, st: &AppState, id: i64) {
     let _ = app.emit("list-items-changed", id);
     changed(app, st);
 }

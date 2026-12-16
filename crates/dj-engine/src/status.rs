@@ -75,6 +75,8 @@ pub(crate) struct DeckStatus {
     pub bpm: AtomicF64,
     pub first_beat: AtomicF64,
     pub pfl: AtomicBool,
+    /// EQ knobs (low, mid, high), f32 bits.
+    pub eq: [AtomicU32; 3],
     pub peak: [PeakMeter; 2],
 }
 
@@ -108,6 +110,7 @@ impl Default for DeckStatus {
             bpm: AtomicF64::new(f64::NAN),
             first_beat: AtomicF64::new(0.0),
             pfl: AtomicBool::new(false),
+            eq: std::array::from_fn(|_| AtomicU32::new(0)),
             peak: Default::default(),
         }
     }
@@ -231,6 +234,8 @@ pub struct DeckSnapshot {
     pub bpm: Option<f64>,
     pub first_beat: f64,
     pub pfl: bool,
+    /// EQ knobs: low, mid, high (-1 kill … 0 … +1).
+    pub eq: [f32; 3],
     pub peak: [f32; 2],
 }
 
@@ -303,6 +308,7 @@ impl Shared {
                     bpm: opt(d.bpm.get()),
                     first_beat: d.first_beat.get(),
                     pfl: d.pfl.load(Relaxed),
+                    eq: std::array::from_fn(|b| f32::from_bits(d.eq[b].load(Relaxed))),
                     peak: [d.peak[0].take(), d.peak[1].take()],
                 }
             })
