@@ -28,6 +28,23 @@ pub enum ColorFx {
     /// Flanger played by hand: the knob sets the delay. Left: hollow
     /// (negative feedback), right: metallic.
     Jet,
+    /// Loop roll: the further the knob, the shorter the loop (1 … 1/16
+    /// beat); back at centre the track goes on as if never rolled. Run by
+    /// the deck.
+    Roll,
+    /// Key up to the right, down to the left, up to an octave, at the same
+    /// tempo. Run by the deck.
+    Pitch,
+}
+
+/// Roll size for a knob turned `a` (0 … 1) with [`ColorFx::Roll`].
+pub(crate) fn roll_size(a: f32) -> Option<f64> {
+    const SIZES: [f64; 5] = [1.0, 0.5, 0.25, 0.125, 0.0625];
+    if a.is_nan() || a < 0.05 {
+        return None;
+    }
+    let i = ((a - 0.05) / 0.95 * SIZES.len() as f32).floor() as usize;
+    Some(SIZES[i.min(SIZES.len() - 1)])
 }
 
 /// Below this the knob is at centre.
@@ -96,6 +113,10 @@ impl Color {
             *self = Color::new(sr);
             self.kind = kind;
         }
+    }
+
+    pub fn kind(&self) -> ColorFx {
+        self.kind
     }
 
     pub fn set_resonance(&mut self, r: f32) {
@@ -176,7 +197,7 @@ impl Color {
                     self.jet.run(out, a0, a1, side, sr);
                 }
             }
-            ColorFx::Echo | ColorFx::Space => {}
+            ColorFx::Echo | ColorFx::Space | ColorFx::Roll | ColorFx::Pitch => {}
         }
         // Echo and space run while chosen, and after, until their tails die.
         let kind = self.kind;

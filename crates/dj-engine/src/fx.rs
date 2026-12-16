@@ -320,7 +320,7 @@ impl Units {
             gate: Cut { g: 1.0 },
             ping: PingPong::new(sr),
             wah: Wah::default(),
-            pan: Pan::default(),
+            pan: Pan,
             sr,
         }
     }
@@ -336,7 +336,7 @@ impl Units {
             6 => self.gate = Cut { g: 1.0 },
             7 => self.ping.reset(),
             8 => self.wah = Wah::default(),
-            _ => self.pan = Pan::default(),
+            _ => self.pan = Pan,
         }
     }
 
@@ -760,7 +760,6 @@ impl Wah {
 
 // ------------------------------------------------------------------- pan --
 
-#[derive(Default)]
 struct Pan;
 
 impl Pan {

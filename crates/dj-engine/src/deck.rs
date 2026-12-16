@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use crate::command::{DeckCmd, XfAssign};
-use crate::color::Color;
+use crate::color::{roll_size, Color, ColorFx};
 use crate::dsp::{db_to_gain, eq_knob_gain, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
 use crate::fx::{Beat, FxKind, FxRack, FX_SLOTS};
@@ -154,6 +154,12 @@ pub(crate) struct Deck {
     eq: IsolatorEq,
     /// What the filter knob does.
     color: Color,
+    /// Roll the Mix FX asks for, and the roll the knob or the Mix FX has
+    /// running (so it can be ended).
+    mix_roll: Option<f64>,
+    fx_roll: Option<f64>,
+    /// Semitones the Mix FX pitches the deck by, on top of its key.
+    mix_pitch: f64,
     fx: FxRack,
     spin: Option<Spin>,
     met: Metronome,
@@ -210,6 +216,9 @@ impl Deck {
             xf,
             eq: IsolatorEq::new(sr),
             color: Color::new(sr),
+            mix_roll: None,
+            fx_roll: None,
+            mix_pitch: 0.0,
             fx: FxRack::new(sr),
             spin: None,
             met: Metronome::new(sr),
@@ -394,6 +403,47 @@ impl Deck {
         if held {
             self.jump(anchor);
         }
+    }
+
+    /// Start, resize or end the roll the filter knob (Color FX Roll) and
+    /// the Mix FX ask for; the shorter wins.
+    fn sync_fx_roll(&mut self) {
+        let knob = if self.color.kind() == ColorFx::Roll { roll_size(self.filter.abs()) } else { None };
+        let want = match (knob, self.mix_roll) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match want {
+            // (Also if something else ended it while still asked for.)
+            Some(b) if self.fx_roll != Some(b) || self.momentary.is_none() => {
+                self.start_roll(b);
+                self.fx_roll = Some(b);
+            }
+            None if self.fx_roll.is_some() => {
+                if matches!(self.momentary, Some(Momentary::Roll(_))) {
+                    self.end_roll();
+                }
+                self.fx_roll = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// From the mixer, each block: what the Mix FX does to this deck's
+    /// transport.
+    pub fn set_mix_transport(&mut self, roll: Option<f64>, semitones: f64) {
+        self.mix_pitch = semitones;
+        if roll != self.mix_roll || (roll.is_some() && self.momentary.is_none() && self.track.is_some()) {
+            self.mix_roll = roll;
+            self.sync_fx_roll();
+        }
+    }
+
+    /// Key shift as heard: the deck's own, plus the filter knob (Color FX
+    /// Pitch) and the Mix FX.
+    pub(crate) fn heard_shift(&self) -> f64 {
+        let knob = if self.color.kind() == ColorFx::Pitch && self.filter.abs() >= 0.01 { self.filter as f64 * 12.0 } else { 0.0 };
+        (self.key_shift + knob + self.mix_pitch).clamp(-24.0, 24.0)
     }
 
     fn start_slice(&mut self, index: usize, beats: f64) {
@@ -905,8 +955,14 @@ impl Deck {
                     self.eq_knobs[band] = k.clamp(-1.0, 1.0);
                 }
             }
-            DeckCmd::SetFilter(k) => self.filter = k.clamp(-1.0, 1.0),
-            DeckCmd::SetColorFx(c) => self.color.set_kind(c),
+            DeckCmd::SetFilter(k) => {
+                self.filter = k.clamp(-1.0, 1.0);
+                self.sync_fx_roll();
+            }
+            DeckCmd::SetColorFx(c) => {
+                self.color.set_kind(c);
+                self.sync_fx_roll();
+            }
             DeckCmd::SetFilterResonance(r) => self.color.set_resonance(r),
             DeckCmd::SetPfl(on) => self.pfl = on,
             DeckCmd::SetXfAssign(x) => self.xf = x,
@@ -951,7 +1007,8 @@ impl Deck {
             }
         }
 
-        let stretch = (self.key_lock || self.key_shift != 0.0)
+        let shift_semis = self.heard_shift();
+        let stretch = (self.key_lock || shift_semis != 0.0)
             && self.playing
             && !self.scratching
             && self.spin.is_none()
@@ -964,7 +1021,7 @@ impl Deck {
                 self.kl.seek(&track, self.pos, base, speed, lp);
                 self.kl_seek = false;
             }
-            let shift = 2f64.powf(self.key_shift / 12.0);
+            let shift = 2f64.powf(shift_semis / 12.0);
             let transpose = if self.key_lock { shift } else { shift * speed };
             self.kl.set_transpose(transpose as f32);
             let v = speed * base;
@@ -1091,7 +1148,7 @@ impl Deck {
         unwrapped
     }
 
-    fn active_loop(&self) -> Option<(f64, f64)> {
+    pub(crate) fn active_loop(&self) -> Option<(f64, f64)> {
         match (self.loop_active, self.loop_in, self.loop_out) {
             (true, Some(a), Some(b)) if b > a => Some((a, b)),
             _ => None,
@@ -1617,6 +1674,38 @@ mod tests {
         assert!(close(d.pos_secs(), t), "{} vs {t}", d.pos_secs());
         assert!(d.active_loop().is_none());
         assert!(d.loop_in.is_none(), "the roll must not leave a loop behind");
+    }
+
+    #[test]
+    fn filter_knob_rolls_and_lets_go_on_time() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetColorFx(ColorFx::Roll));
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        let mut t = 2.0 + run(&mut d, 0.2);
+        d.handle(DeckCmd::SetFilter(0.3)); // second step: half a beat, 250 ms
+        t += run(&mut d, 0.3);
+        assert_eq!(d.fx_roll, Some(0.5));
+        let (a, b) = d.active_loop().unwrap();
+        assert!(close((b - a) / SR, 0.25), "{}", (b - a) / SR);
+        d.handle(DeckCmd::SetFilter(-1.0)); // either side; all the way: 1/16
+        t += run(&mut d, 0.2);
+        assert_eq!(d.fx_roll, Some(0.0625));
+        d.handle(DeckCmd::SetFilter(0.0));
+        assert!(close(d.pos_secs(), t), "back on time: {} vs {t}", d.pos_secs());
+        assert!(d.active_loop().is_none() && d.fx_roll.is_none());
+    }
+
+    #[test]
+    fn filter_knob_pitches_without_changing_tempo() {
+        let mut d = deck_with(10.0, sine(440.0));
+        d.handle(DeckCmd::SetColorFx(ColorFx::Pitch));
+        d.handle(DeckCmd::SetFilter(-1.0));
+        d.handle(DeckCmd::Play);
+        let out = capture(&mut d, 2.0);
+        let f = frequency(&out[out.len() / 2..]);
+        assert!((f - 220.0).abs() < 5.0, "an octave down: {f} Hz");
+        assert!((d.pos_secs() - 2.0).abs() < 0.01, "{}", d.pos_secs());
     }
 
     #[test]

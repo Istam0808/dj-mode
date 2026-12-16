@@ -55,7 +55,7 @@ export interface EngineSnapshot {
 }
 
 /** What a deck's filter knob does. */
-export type ColorFx = "filter" | "echo" | "space" | "noise" | "crush" | "jet";
+export type ColorFx = "filter" | "echo" | "space" | "noise" | "crush" | "jet" | "roll" | "pitch";
 
 export interface SamplerSnapshot {
   loaded: boolean[];

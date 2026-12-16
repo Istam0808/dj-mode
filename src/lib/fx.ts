@@ -117,6 +117,8 @@ export const COLOR_FX: { id: ColorFx; label: string; help: string }[] = [
   { id: "noise", label: "NOISE", help: "Шум поверх трека: влево — низкий гул, вправо — шипение" },
   { id: "crush", label: "CRUSH", help: "Биткрашер: чем дальше ручка, тем грубее звук; влево — темнее, вправо — тоньше" },
   { id: "jet", label: "JET", help: "Фланжер вручную: поворот ручки — «самолёт»; влево — полый звук, вправо — металлический" },
+  { id: "roll", label: "ROLL", help: "Луп-ролл: чем дальше ручка (в любую сторону), тем короче луп — от доли до 1/16; в центре трек идёт дальше, как будто ролла не было" },
+  { id: "pitch", label: "PITCH", help: "Тональность без смены темпа: влево ниже, вправо выше, до октавы" },
 ];
 
 export const colorFxDef = (id: ColorFx) => COLOR_FX.find((c) => c.id === id) ?? COLOR_FX[0];
@@ -129,6 +131,8 @@ export const MIX_FX: { id: ColorFx; label: string; help: string }[] = [
   { id: "noise", label: "NOISE", help: "Уходящую деку накрывает шипение" },
   { id: "crush", label: "CRUSH", help: "Уходящая дека крошится в биткрашере" },
   { id: "jet", label: "JET", help: "Уходящая дека улетает «самолётом»" },
+  { id: "roll", label: "ROLL", help: "Уходящая дека заикается всё более короткими лупами; вернёте кроссфейдер — играет дальше вовремя" },
+  { id: "pitch", label: "PITCH", help: "Уходящая дека уезжает вниз по тональности, до октавы; темп не меняется" },
 ];
 
 /** Text under a knob: the step's name or length in beats, or the param's name. */

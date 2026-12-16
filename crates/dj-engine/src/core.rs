@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::color::{Color, ColorFx};
+use crate::color::{roll_size, Color, ColorFx};
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
 use crate::deck::Deck;
 use crate::dsp::Limiter;
@@ -297,6 +297,19 @@ impl Core {
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.deck_bufs[i][..n * 2];
+            // Mix FX: the further the crossfader is from the deck's side,
+            // the more of it.
+            let away = match deck.xf {
+                XfAssign::Thru => None,
+                XfAssign::Left => Some(self.crossfader.max(0.0)),
+                XfAssign::Right => Some((-self.crossfader).max(0.0)),
+            };
+            let a = away.unwrap_or(0.0);
+            match self.mix_fx {
+                Some(ColorFx::Roll) => deck.set_mix_transport(roll_size(a), 0.0),
+                Some(ColorFx::Pitch) => deck.set_mix_transport(None, -12.0 * a as f64),
+                _ => deck.set_mix_transport(None, 0.0),
+            }
             deck.render(buf);
             let (mut pl, mut pr) = self.peaks[i];
             for f in buf.chunks_exact(2) {
@@ -315,14 +328,8 @@ impl Core {
                 any_pfl = true;
                 mix_ramped(phones, buf, 1.0, 1.0);
             }
-            // Mix FX: the further the crossfader is from the deck's side,
-            // the more of it. After the fader, so echoes ring on after the
+            // Sound Mix FX go after the fader, so echoes ring on after the
             // deck is faded out.
-            let away = match deck.xf {
-                XfAssign::Thru => None,
-                XfAssign::Left => Some(self.crossfader.max(0.0)),
-                XfAssign::Right => Some((-self.crossfader).max(0.0)),
-            };
             let unit = &mut self.mix_units[i];
             match away {
                 Some(a) if self.mix_fx.is_some() || unit.busy() => {
@@ -622,6 +629,31 @@ mod tests {
             c.process(&mut tail);
         }
         assert!(tail.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn mix_fx_roll_and_pitch_follow_the_crossfader() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Mixer(MixerCmd::MixFx(Some(ColorFx::Roll)))).ok();
+        let mut out = vec![0.0; 4800];
+        c.process(&mut out);
+        assert!(c.decks[0].active_loop().is_none(), "nothing at A's side");
+        tx.push(Command::Mixer(MixerCmd::Crossfader(0.9))).ok();
+        c.process(&mut out);
+        assert!(c.decks[0].active_loop().is_some(), "A rolls as it is faded out");
+        tx.push(Command::Mixer(MixerCmd::Crossfader(-1.0))).ok();
+        c.process(&mut out);
+        assert!(c.decks[0].active_loop().is_none(), "and lets go when it comes back");
+
+        tx.push(Command::Mixer(MixerCmd::MixFx(Some(ColorFx::Pitch)))).ok();
+        tx.push(Command::Mixer(MixerCmd::Crossfader(0.5))).ok();
+        c.process(&mut out);
+        assert_eq!(c.decks[0].heard_shift(), -6.0, "half way over: half an octave down");
+        tx.push(Command::Mixer(MixerCmd::MixFx(None))).ok();
+        c.process(&mut out);
+        assert_eq!(c.decks[0].heard_shift(), 0.0);
     }
 
     #[test]
