@@ -119,7 +119,43 @@ export interface TrackMeta {
   duration: number;
   bpm: number | null;
   key: string | null;
+  comment: string;
   bitrate: number | null;
+}
+
+/** Tags to write: a field left out stays as it is, "" clears it. */
+export interface TagEdit {
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  comment?: string;
+  year?: string;
+  bpm?: string;
+  key?: string;
+}
+
+export interface TagResult {
+  written: number;
+  /** "file name: reason" for each file left as it was. */
+  failed: string[];
+}
+
+/** Every point the DJ can place on a track (seconds). */
+export interface Poi {
+  cue: number | null;
+  hotCues: (number | null)[];
+  savedLoops: ([number, number] | null)[];
+  mixIn: number | null;
+  mixOut: number | null;
+}
+
+export interface PoiInfo {
+  poi: Poi;
+  duration: number;
+  /** BPM and first beat. */
+  grid: [number, number] | null;
+  waveformRate: number | null;
 }
 
 export interface LibraryTrack {

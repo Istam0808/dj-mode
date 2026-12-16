@@ -11,6 +11,7 @@ mod presets;
 mod recorder;
 mod sampler;
 mod settings;
+mod tags;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -161,6 +162,10 @@ pub fn run() {
             lists::list_rename,
             lists::filter_create,
             lists::filter_update,
+            tags::tags_write,
+            tags::poi_get,
+            tags::poi_set,
+            tags::track_waveform,
             lists::list_delete,
             lists::list_paths,
             lists::list_add,

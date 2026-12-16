@@ -114,6 +114,7 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
                                 bpm: m.bpm,
                                 key: m.key,
                                 camelot: None,
+                                comment: m.comment,
                                 folder: folder.to_string(),
                                 added,
                                 ..LibraryTrack::default()
@@ -124,6 +125,9 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
                             if let Some(g) = crate::cues::load_grid(data_dir, p) {
                                 t.bpm = Some(g.bpm);
                             }
+                            if let Some(k) = crate::cues::load_key(data_dir, p) {
+                                (t.key, t.camelot) = key_fields(&k);
+                            }
                             t
                         })
                         .collect::<Vec<_>>()
@@ -132,6 +136,23 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
+}
+
+/// Key name and Camelot code for a key as the DJ wrote it; text that is not
+/// a key is kept as it is, without a Camelot code.
+pub fn key_fields(text: &str) -> (Option<String>, Option<String>) {
+    match dj_engine::analysis::key::Key::parse(text) {
+        Some(k) => (Some(k.name()), Some(k.camelot())),
+        None => (Some(text.trim().to_string()).filter(|s| !s.is_empty()), None),
+    }
+}
+
+/// The key to show for a track: the one the DJ set, else the detected one.
+pub fn track_key(data_dir: &Path, path: &Path, a: &dj_engine::analysis::Analysis) -> (Option<String>, Option<String>) {
+    match crate::cues::load_key(data_dir, path) {
+        Some(k) => key_fields(&k),
+        None => (a.key.map(|k| k.name()), a.key.map(|k| k.camelot())),
+    }
 }
 
 pub fn apply_analysis(t: &mut LibraryTrack, a: &dj_engine::analysis::Analysis) {

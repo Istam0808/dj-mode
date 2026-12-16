@@ -121,3 +121,34 @@ export function formatBytes(b: number): string {
   if (b >= 1e6) return `${Math.round(b / 1e6)} МБ`;
   return `${Math.round(b / 1e3)} КБ`;
 }
+
+/** A point in a track to the millisecond: "1:23.456". */
+export function formatPoint(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) secs = 0;
+  const ms = Math.round(secs * 1000);
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  return `${m}:${String(s).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`;
+}
+
+/** Seconds from "1:23.456", "1:23", "83.4" or "83,4"; null if not a time. */
+export function parseTime(text: string): number | null {
+  const t = text.trim().replace(",", ".");
+  const m = /^(?:(\d+):)?(\d+(?:\.\d*)?)$/.exec(t);
+  if (!m) return null;
+  const secs = Number(m[2]);
+  if (m[1] != null && secs >= 60) return null;
+  return (m[1] ? Number(m[1]) * 60 : 0) + secs;
+}
+
+/** Russian plural: plural(2, "трек", "трека", "треков") → "трека". */
+export function plural(n: number, one: string, few: string, many: string): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+/** "1 трек", "3 трека", "12 треков". */
+export const tracksLabel = (n: number) => `${n} ${plural(n, "трек", "трека", "треков")}`;

@@ -209,6 +209,22 @@ impl Db {
         .flatten()
     }
 
+    /// Store what the DJ edited on a track (tags, rating, colour); the row's
+    /// folder, dates and play counts stay.
+    pub fn update_track(&self, t: &LibraryTrack) -> Option<LibraryTrack> {
+        let n = self.run("update track", |c| {
+            c.execute(
+                "UPDATE tracks SET title = ?2, artist = ?3, album = ?4, genre = ?5, year = ?6, bpm = ?7, key = ?8,
+                    camelot = ?9, comment = ?10, rating = ?11, color = ?12 WHERE path = ?1",
+                params![t.path, t.title, t.artist, t.album, t.genre, t.year, t.bpm, t.key, t.camelot, t.comment, t.rating, t.color],
+            )
+        })?;
+        if n == 0 {
+            return None;
+        }
+        self.track(&t.path)
+    }
+
     pub fn add_folder(&self, folder: &str) {
         self.run("add folder", |c| {
             c.execute(
@@ -250,8 +266,8 @@ impl Db {
                     del.execute([p])?;
                 }
                 let mut up = tx.prepare(
-                    "INSERT INTO tracks (path, title, artist, album, genre, year, duration, bpm, key, camelot, folder, added, analyzed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    "INSERT INTO tracks (path, title, artist, album, genre, year, duration, bpm, key, camelot, folder, added, analyzed, comment)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(path) DO UPDATE SET
                         title = excluded.title, artist = excluded.artist, album = excluded.album,
                         genre = excluded.genre, year = excluded.year, duration = excluded.duration,
@@ -261,7 +277,7 @@ impl Db {
                 for t in fresh {
                     up.execute(params![
                         t.path, t.title, t.artist, t.album, t.genre, t.year, t.duration, t.bpm, t.key, t.camelot,
-                        folder, t.added, t.analyzed
+                        folder, t.added, t.analyzed, t.comment
                     ])?;
                 }
             }
@@ -616,6 +632,30 @@ pub(crate) mod tests {
         db.remove_folder("/m");
         assert_eq!(db.folders(), ["/x"]);
         assert_eq!(db.library().tracks.len(), 1);
+    }
+
+    #[test]
+    fn edits_change_tags_but_not_counts() {
+        let db = memory();
+        let mut t = track("/m/a.mp3", "/m");
+        t.comment = "from the file".into();
+        db.merge_folder("/m", &[t.clone()]);
+        db.log_play("/m/a.mp3", 100, 0);
+        t.title = "New".into();
+        t.rating = 4;
+        t.color = Some("#ff4d5e".into());
+        t.comment = "warm up".into();
+        t.plays = 99;
+        let back = db.update_track(&t).unwrap();
+        assert_eq!((back.title.as_str(), back.rating, back.color.as_deref(), back.comment.as_str()), ("New", 4, Some("#ff4d5e"), "warm up"));
+        assert_eq!(back.plays, 1, "play counts are not edited");
+        // A rescan keeps what the DJ wrote.
+        let mut fresh = track("/m/a.mp3", "/m");
+        fresh.comment = "from the file".into();
+        db.merge_folder("/m", &[fresh]);
+        let t = db.track("/m/a.mp3").unwrap();
+        assert_eq!((t.rating, t.comment.as_str()), (4, "warm up"));
+        assert!(db.update_track(&track("/m/none.mp3", "/m")).is_none());
     }
 
     #[test]

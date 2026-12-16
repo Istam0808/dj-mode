@@ -195,6 +195,8 @@ interface State {
   lists: ListView[];
   historyDays: HistoryDay[];
   quick: QuickFilters;
+  /** The tag or point editor, when open. */
+  editing: { kind: "tags"; paths: string[] } | { kind: "poi"; path: string } | null;
   sort: { key: SortKey; desc: boolean };
   /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
@@ -280,6 +282,7 @@ export const useStore = create<State>()((set, get) => ({
   lists: [],
   historyDays: [],
   quick: { bpm: false, key: false, fresh: false },
+  editing: null,
   sort: { key: "artist", desc: false },
   selected: null,
   selection: [],
@@ -468,8 +471,15 @@ export async function startBridge() {
       flush = 0;
       const s = useStore.getState();
       const tracks = s.library.tracks.map((x) => updates.get(x.path) ?? x);
+      // A deck holding an edited track shows the new tags and key.
+      const decks = s.decks.map((d) => {
+        const t = d.meta && updates.get(d.meta.path);
+        if (!t || !d.meta) return d;
+        const meta = { ...d.meta, title: t.title, artist: t.artist, album: t.album, genre: t.genre, year: t.year };
+        return { ...d, meta, key: t.key ?? d.key, camelot: t.camelot ?? d.camelot };
+      });
       updates.clear();
-      useStore.setState({ library: { ...s.library, tracks } });
+      useStore.setState({ library: { ...s.library, tracks }, decks });
     }, 250);
   });
 

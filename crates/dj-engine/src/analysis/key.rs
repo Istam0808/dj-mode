@@ -29,6 +29,44 @@ impl Key {
         let n = if self.minor { (8 + 7 * (r - 9)).rem_euclid(12) } else { (8 + 7 * r).rem_euclid(12) };
         format!("{}{}", if n == 0 { 12 } else { n }, if self.minor { "A" } else { "B" })
     }
+
+    /// A key as DJs and tag writers spell it: "Am", "F#m", "Gb", "A minor",
+    /// Camelot "8A" / "08A", or Open Key "1d" / "6m".
+    pub fn parse(text: &str) -> Option<Key> {
+        let s = text.trim();
+        let digits = s.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 {
+            let n: i32 = s[..digits].parse().ok().filter(|n| (1..=12).contains(n))?;
+            let (n, minor) = match s[digits..].trim().to_ascii_lowercase().as_str() {
+                "a" => (n, true),
+                "b" => (n, false),
+                // Open Key: 1d is C major (Camelot 8B), 1m is A minor (8A).
+                "m" => ((n + 6) % 12 + 1, true),
+                "d" => ((n + 6) % 12 + 1, false),
+                _ => return None,
+            };
+            // Back from the wheel: 7 is its own inverse mod 12.
+            let root = if minor { 9 + 7 * (n - 8) } else { 7 * (n - 8) };
+            return Some(Key { root: root.rem_euclid(12) as u8, minor });
+        }
+        let mut chars = s.chars();
+        let letter = chars.next()?.to_ascii_uppercase();
+        let mut root = NAMES.iter().position(|n| n.len() == 1 && n.starts_with(letter))? as i32;
+        let mut rest = chars.as_str();
+        if let Some(r) = rest.strip_prefix(['#', '♯']) {
+            root += 1;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix(['b', '♭']) {
+            root -= 1;
+            rest = r;
+        }
+        let minor = match rest.trim().to_ascii_lowercase().as_str() {
+            "" | "maj" | "major" | "dur" => false,
+            "m" | "min" | "minor" | "moll" => true,
+            _ => return None,
+        };
+        Some(Key { root: root.rem_euclid(12) as u8, minor })
+    }
 }
 
 pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
@@ -120,6 +158,34 @@ fn pearson(a: &[f64; 12], b: &[f64; 12]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_read_in_every_common_spelling() {
+        let k = |s: &str| Key::parse(s).map(|k| (k.name(), k.camelot()));
+        let am = Some(("Am".to_string(), "8A".to_string()));
+        for s in ["Am", "am", " A minor ", "Amin", "8A", "08a", "1m"] {
+            assert_eq!(k(s), am, "{s}");
+        }
+        assert_eq!(k("F#m"), Some(("F#m".into(), "11A".into())));
+        assert_eq!(k("Gb"), Some(("F#".into(), "2B".into())));
+        assert_eq!(k("Bbm"), Some(("A#m".into(), "3A".into())));
+        assert_eq!(k("C"), Some(("C".into(), "8B".into())));
+        assert_eq!(k("1d"), Some(("C".into(), "8B".into())));
+        assert_eq!(k("10B"), Some(("D".into(), "10B".into())));
+        assert_eq!(k("12a"), Some(("C#m".into(), "12A".into())));
+        assert_eq!(k("Cb"), Some(("B".into(), "1B".into())));
+        for bad in ["", "H", "13A", "0B", "8C", "Am7", "x"] {
+            assert_eq!(k(bad), None, "{bad}");
+        }
+        // Every key survives the trip through its Camelot code.
+        for root in 0..12 {
+            for minor in [false, true] {
+                let key = Key { root, minor };
+                assert_eq!(Key::parse(&key.camelot()), Some(key));
+                assert_eq!(Key::parse(&key.name()), Some(key));
+            }
+        }
+    }
 
     fn chord(freqs: &[f64], secs: f64, sr: u32) -> Vec<f32> {
         let n = (secs * sr as f64) as usize;

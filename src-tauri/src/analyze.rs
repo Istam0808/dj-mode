@@ -143,8 +143,8 @@ fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) 
         },
     };
     let bpm = cues::load_grid(&st.paths.data, p).map(|g| g.bpm).or(analysis.grid.map(|g| g.bpm));
-    let key = analysis.key;
-    if let Some(t) = st.db.set_analysis(path, bpm, key.map(|k| k.name()), key.map(|k| k.camelot())) {
+    let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
+    if let Some(t) = st.db.set_analysis(path, bpm, key, camelot) {
         let _ = app.emit("library-track-updated", t);
     }
     Ok(())

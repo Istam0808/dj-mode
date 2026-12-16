@@ -334,14 +334,15 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             });
             st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue });
 
+            let (key, camelot) = crate::library::track_key(&st.paths.data, &p, &analysis);
             let event = DeckAnalyzed {
                 deck,
                 track_id,
                 bpm: grid.map(|g| g.bpm),
                 first_beat: grid.map(|g| g.first_beat),
                 grid_edited: edited.is_some(),
-                key: analysis.key.map(|k| k.name()),
-                camelot: analysis.key.map(|k| k.camelot()),
+                key: key.clone(),
+                camelot: camelot.clone(),
                 waveform_rate: waveform.rate,
                 loudness_db: analysis.loudness_db,
             };
@@ -355,8 +356,7 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
 
             // Keep the browser's BPM / key columns in step.
             let bpm = grid.map(|g| g.bpm);
-            let key = analysis.key;
-            if let Some(t) = st.db.set_analysis(&path, bpm, key.map(|k| k.name()), key.map(|k| k.camelot())) {
+            if let Some(t) = st.db.set_analysis(&path, bpm, key, camelot) {
                 let _ = app.emit("library-track-updated", t);
             }
         })
@@ -376,7 +376,7 @@ struct DeckGrid {
 
 /// Put `grid` on the deck (if it still holds `track_id`), remember it for the
 /// track (`edited`) or forget the hand-set one, and tell the UI.
-fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: Option<Beatgrid>, edited: bool) -> CmdResult<()> {
+pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: Option<Beatgrid>, edited: bool) -> CmdResult<()> {
     let path = {
         let decks = st.decks.lock().unwrap();
         let slot = &decks[deck];

@@ -11,6 +11,8 @@ import type {
   ListView,
   MixerAction,
   Play,
+  Poi,
+  PoiInfo,
   RecordFormat,
   RecordSettings,
   RecordSource,
@@ -18,6 +20,8 @@ import type {
   SamplerAction,
   SamplerView,
   StreamInfo,
+  TagEdit,
+  TagResult,
   Trigger,
 } from "./types";
 
@@ -75,6 +79,18 @@ export const api = {
   },
   analyzeStop() {
     return invoke<void>("library_analyze_stop");
+  },
+  tagsWrite(paths: string[], edit: TagEdit, fromName: boolean, rating?: number, color?: string) {
+    return invoke<TagResult>("tags_write", { paths, edit, fromName, rating: rating ?? null, color: color ?? null });
+  },
+  poiGet(path: string) {
+    return invoke<PoiInfo>("poi_get", { path });
+  },
+  poiSet(path: string, poi: Poi) {
+    return invoke<void>("poi_set", { path, poi });
+  },
+  async trackWaveform(path: string): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<ArrayBuffer>("track_waveform", { path }));
   },
   reveal(path: string) {
     return invoke<void>("reveal_file", { path });

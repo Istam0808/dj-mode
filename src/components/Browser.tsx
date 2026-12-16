@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
-import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
+import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
 import { DECK_COLORS, DECK_NAMES, live, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
 import type { LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { PoiEditor } from "./PoiEditor";
+import { TagEditor } from "./TagEditor";
 import { LibrarySidebar } from "./LibrarySidebar";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -125,6 +127,7 @@ function sourceRows(library: LibraryTrack[], items: SourceItem[] | null, source:
 }
 
 export function Browser() {
+  const editing = useStore((s) => s.editing);
   const library = useStore((s) => s.library);
   const search = useStore((s) => s.search);
   const source = useStore((s) => s.source);
@@ -327,7 +330,7 @@ export function Browser() {
             }}
           />
           <QuickChips hasRef={!!(refBpm || refKey)} />
-          <span className="tracks-count">{rows.length} треков</span>
+          <span className="tracks-count">{tracksLabel(rows.length)}</span>
         </div>
         <div className="tracks-head">
           {ordered && (
@@ -391,6 +394,7 @@ export function Browser() {
                   played && source.kind !== "history" && "played",
                   r.missing && "missing",
                   dropBefore === t.path && "drop-before",
+                  t.color && "colored",
                 ]
                   .filter(Boolean)
                   .join(" ");
@@ -399,14 +403,18 @@ export function Browser() {
                     key={`${t.path}#${r.pos}`}
                     data-row={t.path}
                     className={cls}
-                    style={{ top: i * ROW, height: ROW }}
+                    style={{ top: i * ROW, height: ROW, ...(t.color ? ({ "--row-color": t.color } as React.CSSProperties) : {}) }}
                     onPointerDown={(e) => {
                       if (e.button === 0) pick(e, t);
                       startDrag(e, t);
                     }}
                     onContextMenu={(e) => openMenu(e, t)}
                     onDoubleClick={() => !r.missing && loadToFreeDeck(t.path)}
-                    title={r.missing ? `Нет в библиотеке: ${t.path}` : played ? `${t.path}\nУже звучал сегодня` : t.path}
+                    title={
+                      r.missing
+                        ? `Нет в библиотеке: ${t.path}`
+                        : [t.path, t.rating ? "★".repeat(t.rating) : "", t.comment, played ? "Уже звучал сегодня" : ""].filter(Boolean).join("\n")
+                    }
                   >
                     {ordered && <span className="td c-pos">{r.played != null ? clock(r.played) : r.pos + 1}</span>}
                     <span className="td c-title">{t.title}</span>
@@ -438,6 +446,8 @@ export function Browser() {
         </div>
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+      {editing?.kind === "tags" && <TagEditor paths={editing.paths} onClose={() => useStore.setState({ editing: null })} />}
+      {editing?.kind === "poi" && <PoiEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
     </section>
   );
 }
@@ -539,9 +549,19 @@ function trackMenu(paths: string[], listId: number | null): MenuItem[] {
         ]
       : []),
     {
-      label: "Анализировать",
+      label: "Теги…",
       hint: count,
       separator: true,
+      onClick: () => useStore.setState({ editing: { kind: "tags", paths } }),
+    },
+    {
+      label: "Точки трека…",
+      disabled: !one,
+      onClick: () => one && useStore.setState({ editing: { kind: "poi", path: one } }),
+    },
+    {
+      label: "Анализировать",
+      hint: count,
       disabled: !!st.analyze?.running,
       onClick: () => api.analyze(paths).catch(fail),
     },
@@ -573,7 +593,7 @@ export function DragGhost() {
   return (
     <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 8 }}>
       {drag.paths.length > 1
-        ? `${drag.paths.length} треков`
+        ? tracksLabel(drag.paths.length)
         : `${drag.track.artist ? `${drag.track.artist} — ` : ""}${drag.track.title}`}
     </div>
   );

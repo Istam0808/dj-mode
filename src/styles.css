@@ -2365,6 +2365,187 @@ button.folder {
   font-size: 12px;
 }
 
+.tag-file {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: -6px;
+}
+
+.tag-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1fr;
+  gap: 10px 12px;
+}
+
+.tag-grid label.wide {
+  grid-column: span 2;
+}
+
+.tag-grid label em {
+  font-style: normal;
+  color: var(--dim);
+}
+
+.text-input.changed {
+  border-color: var(--yellow);
+}
+
+.text-input.bad {
+  border-color: var(--red);
+}
+
+.text-input:disabled {
+  opacity: 0.5;
+}
+
+.tag-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tag-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tag-label + .swatches {
+  margin-right: 0;
+}
+
+.stars {
+  display: flex;
+  margin-right: 14px;
+}
+
+.stars button {
+  border: none;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 2px;
+  color: var(--line);
+}
+
+.stars button.on {
+  color: var(--yellow);
+}
+
+.swatches {
+  display: flex;
+  gap: 5px;
+}
+
+.swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+}
+
+.swatch.none {
+  border-color: var(--line);
+  background: linear-gradient(135deg, transparent 45%, var(--dim) 45%, var(--dim) 55%, transparent 55%);
+}
+
+.swatch.on {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.error.pre {
+  white-space: pre-line;
+}
+
+.poi-wave {
+  width: 100%;
+  height: 110px;
+  border-radius: 6px;
+  cursor: crosshair;
+  display: block;
+}
+
+.poi-help {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: -6px;
+}
+
+.poi-cols {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr 1fr;
+  gap: 16px;
+}
+
+.poi-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+}
+
+.poi-row.on {
+  border-color: var(--dim);
+  background: var(--raised);
+}
+
+.poi-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid;
+  flex: none;
+}
+
+.poi-name {
+  width: 46px;
+  font-size: 12px;
+}
+
+.poi-time {
+  width: 86px;
+  height: 26px;
+  font-family: var(--font-num);
+  font-size: 12px;
+}
+
+.poi-len {
+  width: 78px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+select.poi-len {
+  height: 26px;
+}
+
+.poi-note {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.4;
+}
+
+.tr.colored::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--row-color);
+}
+
 .rename-box {
   height: 28px;
   min-height: 28px;
