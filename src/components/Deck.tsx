@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import {
@@ -14,6 +14,7 @@ import {
   shiftedKey,
 } from "../lib/format";
 import { useAnimationFrame } from "../lib/hooks";
+import { currentSlice, JUMP_PADS, LOOP_SIZES, PAD_PAGES, padDown, padUp, SLICE_STEPS } from "../lib/pads";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
 import { JogWheel } from "./JogWheel";
@@ -185,38 +186,97 @@ function PitchColumn({ deck }: { deck: number }) {
   );
 }
 
-const PAD_PAGES: { id: PadPage; label: string; title: string }[] = [
-  { id: "cues", label: "HOT CUE", title: "Пэды: хот-кью" },
-  { id: "roll", label: "ROLL", title: "Пэды: луп-ролл (играет, пока пэд зажат)" },
-];
+/** Press and release handlers for one pad: acts on pointer down, releases on
+ *  pointer up (also when the pointer leaves the window). */
+function padHandlers(deck: number, page: PadPage, i: number) {
+  return {
+    onPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+      if (e.button !== 0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      padDown(deck, page, i, e.shiftKey);
+    },
+    onPointerUp() {
+      padUp(deck, page, i);
+    },
+    onPointerCancel() {
+      padUp(deck, page, i);
+    },
+  };
+}
 
 function Pads({ deck }: { deck: number }) {
   const page = useStore((s) => s.deckUi[deck].padPage);
+  const sliceBeats = useStore((s) => s.deckUi[deck].sliceBeats);
   const setDeckUi = useStore((s) => s.setDeckUi);
+  const [menu, setMenu] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const idx = PAD_PAGES.findIndex((p) => p.id === page);
+  const info = PAD_PAGES[idx];
+  const go = (d: number) => setDeckUi(deck, { padPage: PAD_PAGES[(idx + d + PAD_PAGES.length) % PAD_PAGES.length].id });
+
+  // Close the page menu on any click outside it.
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setMenu(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [menu]);
+
   return (
-    <div className="pad-block">
-      <div className="pad-tabs" role="tablist">
-        {PAD_PAGES.map((p) => (
+    <div className="pad-block" ref={box}>
+      <div className="pad-head">
+        <button className="pad-nav" onClick={() => go(-1)} title="Предыдущая страница пэдов" aria-label="Предыдущая страница пэдов">
+          ‹
+        </button>
+        <button className="pad-page" onClick={() => setMenu(!menu)} title={info.help} aria-haspopup="menu" aria-expanded={menu}>
+          {info.label} ▾
+        </button>
+        <button className="pad-nav" onClick={() => go(1)} title="Следующая страница пэдов" aria-label="Следующая страница пэдов">
+          ›
+        </button>
+        {page === "slicer" && (
           <button
-            key={p.id}
-            role="tab"
-            aria-selected={page === p.id}
-            className={`pad-tab ${page === p.id ? "on" : ""}`}
-            onClick={() => setDeckUi(deck, { padPage: p.id })}
-            title={p.title}
+            className="pad-param"
+            onClick={() => setDeckUi(deck, { sliceBeats: SLICE_STEPS[(SLICE_STEPS.indexOf(sliceBeats) + 1) % SLICE_STEPS.length] })}
+            title="Длина шага слайсера (в долях)"
           >
-            {p.label}
+            STEP {beatsLabel(sliceBeats)}
           </button>
-        ))}
+        )}
       </div>
-      {page === "roll" ? <RollPads deck={deck} /> : <HotCues deck={deck} />}
+      {menu && (
+        <div className="pad-menu" role="menu">
+          {PAD_PAGES.map((p) => (
+            <button
+              key={p.id}
+              role="menuitemradio"
+              aria-checked={p.id === page}
+              className={p.id === page ? "on" : ""}
+              onClick={() => {
+                setDeckUi(deck, { padPage: p.id });
+                setMenu(false);
+              }}
+              title={p.help}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {page === "cues" && <HotCues deck={deck} />}
+      {page === "roll" && <RollPads deck={deck} />}
+      {page === "loop" && <LoopPads deck={deck} />}
+      {page === "saved" && <SavedLoopPads deck={deck} />}
+      {page === "jump" && <JumpPads deck={deck} />}
+      {page === "slicer" && <SlicerPads deck={deck} />}
     </div>
   );
 }
 
 function HotCues({ deck }: { deck: number }) {
   const cues = useStore(useShallow((s) => s.status?.decks[deck]?.hotCues ?? []));
-  const release = (i: number) => api.deck(deck, { type: "hotCueRelease", value: i });
   return (
     <div className="pads">
       {Array.from({ length: 8 }, (_, i) => {
@@ -226,13 +286,7 @@ function HotCues({ deck }: { deck: number }) {
             key={i}
             className={`pad ${set ? "set" : ""}`}
             style={set ? ({ "--pad": HOT_CUE_COLORS[i] } as React.CSSProperties) : undefined}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              api.deck(deck, { type: e.shiftKey ? "hotCueDelete" : "hotCue", value: i });
-            }}
-            onPointerUp={() => release(i)}
-            onPointerCancel={() => release(i)}
+            {...padHandlers(deck, "cues", i)}
             onContextMenu={(e) => {
               e.preventDefault();
               api.deck(deck, { type: "hotCueDelete", value: i });
@@ -253,34 +307,123 @@ function HotCues({ deck }: { deck: number }) {
 
 function RollPads({ deck }: { deck: number }) {
   const roll = useStore((s) => s.status?.decks[deck]?.roll ?? null);
-  const held = useRef<number | null>(null);
-  const end = (e: React.PointerEvent) => {
-    if (held.current !== e.pointerId) return;
-    held.current = null;
-    api.deck(deck, { type: "loopRollEnd" });
-  };
   return (
     <div className="pads">
-      {ROLL_SIZES.map((b) => {
+      {ROLL_SIZES.map((b, i) => {
         const on = roll != null && (Math.abs(roll - b) < 1e-9 || Math.abs(roll - b * 0.75) < 1e-9);
         return (
           <button
             key={b}
-            className={`pad roll ${on ? "on" : ""}`}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              held.current = e.pointerId;
-              api.deck(deck, { type: "loopRoll", value: e.shiftKey ? b * 0.75 : b });
-            }}
-            onPointerUp={end}
-            onPointerCancel={end}
+            className={`pad beats ${on ? "on" : ""}`}
+            {...padHandlers(deck, "roll", i)}
             title={`Луп-ролл ${beatsLabel(b)} доли, пока держишь; потом трек идёт дальше с того места, где был бы (Shift — ¾)`}
           >
             {beatsLabel(b)}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** Length of the deck's loop in beats, if it is running. */
+function useActiveLoopBeats(deck: number) {
+  return useStore((s) => {
+    const d = s.status?.decks[deck];
+    if (!d?.loop?.active) return null;
+    return (d.loop.end - d.loop.start) / (60 / (d.bpm ?? 120));
+  });
+}
+
+function LoopPads({ deck }: { deck: number }) {
+  const beats = useActiveLoopBeats(deck);
+  return (
+    <div className="pads">
+      {LOOP_SIZES.map((b, i) => (
+        <button
+          key={b}
+          className={`pad beats ${beats != null && Math.abs(beats - b) < 1e-3 ? "on" : ""}`}
+          {...padHandlers(deck, "loop", i)}
+          title={`Луп ${beatsLabel(b)} доли (повторный клик — выключить)`}
+        >
+          {beatsLabel(b)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SavedLoopPads({ deck }: { deck: number }) {
+  // Flat numbers, so the pads only re-render when something changes.
+  const f = useStore(
+    useShallow((st) => {
+      const d = st.status?.decks[deck];
+      const out: number[] = [];
+      for (let i = 0; i < 8; i++) out.push(d?.savedLoops[i]?.start ?? NaN, d?.savedLoops[i]?.end ?? NaN);
+      out.push(d?.loop?.active ? d.loop.start : NaN, d?.loop?.active ? d.loop.end : NaN, d?.bpm ?? 120);
+      return out;
+    }),
+  );
+  const beat = 60 / f[18];
+  return (
+    <div className="pads">
+      {Array.from({ length: 8 }, (_, i) => {
+        const l = Number.isNaN(f[i * 2]) ? null : { start: f[i * 2], end: f[i * 2 + 1] };
+        const on = !!l && Math.abs(f[16] - l.start) < 1e-3 && Math.abs(f[17] - l.end) < 1e-3;
+        return (
+          <button
+            key={i}
+            className={`pad beats ${l ? "set saved" : ""} ${on ? "on" : ""}`}
+            {...padHandlers(deck, "saved", i)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              api.deck(deck, { type: "savedLoopDelete", value: i });
+            }}
+            title={
+              l
+                ? `Луп ${i + 1}: ${beatsLabel(Math.round(((l.end - l.start) / beat) * 1000) / 1000)} доли с ${formatTime(l.start, true)}. Клик — взвести, Shift — прыгнуть, правый клик — удалить`
+                : `Сохранить текущий луп в слот ${i + 1} (если лупа нет — новый на 4 доли)`
+            }
+          >
+            {l ? beatsLabel(Math.round(((l.end - l.start) / beat) * 1000) / 1000) : "+"}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function JumpPads({ deck }: { deck: number }) {
+  return (
+    <div className="pads">
+      {JUMP_PADS.map((b, i) => (
+        <button key={b} className="pad beats" {...padHandlers(deck, "jump", i)} title={`Прыжок ${b < 0 ? "назад" : "вперёд"} на ${Math.abs(b)} доли`}>
+          {b < 0 ? `◀ ${-b}` : `${b} ▶`}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SlicerPads({ deck }: { deck: number }) {
+  const step = useStore((s) => s.deckUi[deck].sliceBeats);
+  const current = useStore((s) => {
+    const d = s.status?.decks[deck];
+    return d?.loaded ? currentSlice(d, step) : -1;
+  });
+  const held = useStore((s) => s.status?.decks[deck]?.slice ?? null);
+  return (
+    <div className="pads">
+      {Array.from({ length: 8 }, (_, i) => (
+        <button
+          key={i}
+          className={`pad slice ${current === i ? "current" : ""} ${held === i ? "on" : ""}`}
+          {...padHandlers(deck, "slicer", i)}
+          title={`Шаг ${i + 1}: зациклить, пока держишь`}
+        >
+          {i + 1}
+        </button>
+      ))}
     </div>
   );
 }

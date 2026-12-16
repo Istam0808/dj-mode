@@ -12,7 +12,7 @@ use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSiz
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
-use crate::command::{Command, DeckCmd, MixerCmd, Routing};
+use crate::command::{Command, CueSet, DeckCmd, MixerCmd, Routing};
 use crate::core::Core;
 use crate::status::{EngineSnapshot, Shared};
 use crate::track::Track;
@@ -153,6 +153,11 @@ impl Engine {
 
     pub fn deck(&self, deck: usize, cmd: DeckCmd) -> bool {
         self.send(Command::Deck(deck, cmd))
+    }
+
+    /// Restore a track's stored cue points on a deck, if it still holds it.
+    pub fn restore_cues(&self, deck: usize, track_id: u64, cues: &CueSet) -> bool {
+        cues.points().all(|point| self.deck(deck, DeckCmd::RestoreCue { track_id, point }))
     }
 
     pub fn mixer(&self, cmd: MixerCmd) -> bool {

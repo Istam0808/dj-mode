@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{cache, library, settings, AppState, UI_DECKS};
+use crate::{cache, cues, library, settings, AppState, UI_DECKS};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -89,6 +89,10 @@ pub enum DeckAction {
     LoopDouble,
     LoopRoll(f64),
     LoopRollEnd,
+    Slice { index: usize, beats: f64 },
+    SavedLoop(usize),
+    SavedLoopJump(usize),
+    SavedLoopDelete(usize),
     BeatJump(f64),
     SetSlip(bool),
     ScratchTouch(bool),
@@ -130,6 +134,10 @@ impl From<DeckAction> for DeckCmd {
             A::LoopDouble => DeckCmd::LoopDouble,
             A::LoopRoll(b) => DeckCmd::LoopRoll(b),
             A::LoopRollEnd => DeckCmd::LoopRollEnd,
+            A::Slice { index, beats } => DeckCmd::Slice(index, beats),
+            A::SavedLoop(i) => DeckCmd::SavedLoop(i),
+            A::SavedLoopJump(i) => DeckCmd::SavedLoopJump(i),
+            A::SavedLoopDelete(i) => DeckCmd::SavedLoopDelete(i),
             A::BeatJump(b) => DeckCmd::BeatJump(b),
             A::SetSlip(on) => DeckCmd::SetSlip(on),
             A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
@@ -147,6 +155,17 @@ impl From<DeckAction> for DeckCmd {
 #[tauri::command]
 pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> CmdResult<()> {
     check_deck(deck)?;
+    let edits_cues = matches!(
+        action,
+        DeckAction::CueDown
+            | DeckAction::HotCue(_)
+            | DeckAction::HotCueDelete(_)
+            | DeckAction::SavedLoop(_)
+            | DeckAction::SavedLoopDelete(_)
+    );
+    if edits_cues {
+        state.decks.lock().unwrap()[deck].cues_dirty = Some(std::time::Instant::now());
+    }
     if state.engine.deck(deck, action.into()) {
         Ok(())
     } else {
@@ -246,9 +265,13 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             let track_id = track.id;
             let duration = track.duration();
             st.engine.deck(deck, DeckCmd::Load(track.clone()));
+            if let Some(c) = cues::load(&st.paths.data, &p) {
+                st.engine.restore_cues(deck, track_id, &c);
+            }
             {
                 let mut decks = st.decks.lock().unwrap();
                 let slot = &mut decks[deck];
+                slot.cues_dirty = None;
                 slot.track_id = track_id;
                 slot.meta = Some(meta.clone());
                 slot.analysis = None;
@@ -416,5 +439,10 @@ mod tests {
         assert!(matches!(cmd(r#"{"type":"loopRoll","value":0.25}"#), DeckCmd::LoopRoll(b) if b == 0.25));
         assert!(matches!(cmd(r#"{"type":"loopRollEnd"}"#), DeckCmd::LoopRollEnd));
         assert!(matches!(cmd(r#"{"type":"hotCueRelease","value":3}"#), DeckCmd::HotCueRelease(3)));
+        assert!(matches!(
+            cmd(r#"{"type":"slice","value":{"index":5,"beats":0.5}}"#),
+            DeckCmd::Slice(5, b) if b == 0.5
+        ));
+        assert!(matches!(cmd(r#"{"type":"savedLoopJump","value":2}"#), DeckCmd::SavedLoopJump(2)));
     }
 }

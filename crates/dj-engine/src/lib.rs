@@ -25,12 +25,16 @@ mod status;
 pub mod stretch;
 pub mod track;
 
-pub use command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
+pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, StreamInfo};
-pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot};
+pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SavedLoop};
 pub use track::{Beatgrid, Track};
 
 /// Number of decks the engine mixes. The UI currently shows two.
 pub const MAX_DECKS: usize = 4;
 /// Hot cue slots per deck.
 pub const HOT_CUES: usize = 8;
+/// Saved loop slots per deck.
+pub const SAVED_LOOPS: usize = 8;
+/// Slices the slicer divides a stretch of the track into.
+pub const SLICES: usize = 8;

@@ -78,7 +78,7 @@ export interface Channel {
   filter: number;
 }
 
-export type PadPage = "cues" | "roll";
+export type PadPage = "cues" | "roll" | "loop" | "saved" | "jump" | "slicer";
 
 export interface DeckUi {
   pitchRange: number;
@@ -86,6 +86,8 @@ export interface DeckUi {
   jumpBeats: number;
   vinyl: boolean;
   padPage: PadPage;
+  /** Slicer step, in beats. */
+  sliceBeats: number;
 }
 
 export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
@@ -134,7 +136,7 @@ export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1 })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,

@@ -24,8 +24,11 @@ export interface DeckSnapshot {
   slipPosition: number | null;
   /** Size of the loop roll being held, in beats. */
   roll: number | null;
+  /** Slicer pad being held. */
+  slice: number | null;
   cue: number;
   hotCues: (number | null)[];
+  savedLoops: ({ start: number; end: number } | null)[];
   loop: LoopSnapshot | null;
   bpm: number | null;
   firstBeat: number;
@@ -134,6 +137,8 @@ export type DeckAction =
   | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
   | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "scratchTouch" | "setPfl"; value: boolean }
   | { type: "hotCue" | "hotCueRelease" | "hotCueDelete"; value: number }
+  | { type: "savedLoop" | "savedLoopJump" | "savedLoopDelete"; value: number }
+  | { type: "slice"; value: { index: number; beats: number } }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 

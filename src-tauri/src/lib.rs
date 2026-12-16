@@ -2,6 +2,7 @@
 
 mod cache;
 mod commands;
+mod cues;
 mod library;
 mod settings;
 
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dj_engine::analysis::{Analysis, Waveform};
 use dj_engine::meta::TrackMeta;
@@ -28,6 +29,8 @@ pub struct DeckSlot {
     pub meta: Option<TrackMeta>,
     pub analysis: Option<Analysis>,
     pub waveform: Option<Arc<Waveform>>,
+    /// Cue points changed: save them once the engine has applied it.
+    pub cues_dirty: Option<Instant>,
 }
 
 pub struct Paths {
@@ -42,6 +45,26 @@ pub struct AppState {
     pub settings: Mutex<settings::Settings>,
     pub library: Mutex<library::Library>,
     pub paths: Paths,
+}
+
+/// Write the cue points of decks whose cues were edited a moment ago (the
+/// engine applies commands within a block, so 100 ms is plenty).
+fn save_changed_cues(st: &AppState, snaps: &[dj_engine::DeckSnapshot]) {
+    let mut todo = Vec::new();
+    {
+        let mut decks = st.decks.lock().unwrap();
+        for (slot, snap) in decks.iter_mut().zip(snaps) {
+            if slot.cues_dirty.is_some_and(|t| t.elapsed() >= Duration::from_millis(100)) {
+                slot.cues_dirty = None;
+                if let Some(meta) = slot.meta.as_ref().filter(|_| snap.loaded && snap.track_id == slot.track_id) {
+                    todo.push((PathBuf::from(&meta.path), cues::from_snapshot(snap)));
+                }
+            }
+        }
+    }
+    for (path, c) in todo {
+        cues::save(&st.paths.data, &path, &c);
+    }
 }
 
 pub fn run() {
@@ -84,8 +107,10 @@ pub fn run() {
             // Publish engine state to the UI ~60 times a second.
             let handle = app.handle().clone();
             thread::Builder::new().name("status".into()).spawn(move || loop {
-                let snapshot = handle.state::<AppState>().engine.snapshot();
+                let st = handle.state::<AppState>();
+                let snapshot = st.engine.snapshot();
                 let _ = handle.emit("engine-status", &snapshot);
+                save_changed_cues(&st, &snapshot.decks);
                 thread::sleep(Duration::from_millis(16));
             })?;
             Ok(())

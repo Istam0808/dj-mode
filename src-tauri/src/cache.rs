@@ -19,7 +19,7 @@ struct Entry {
 }
 
 /// FNV-1a, 64 bit: tiny and stable across versions and platforms.
-fn fnv1a(parts: &[&[u8]]) -> u64 {
+pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for p in parts {
         for b in *p {

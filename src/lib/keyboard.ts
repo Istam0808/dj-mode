@@ -1,8 +1,8 @@
 // Keyboard shortcuts. Uses physical key codes, so they work the same on
 // any keyboard layout (Russian included).
 import { api } from "./api";
-import { ROLL_SIZES } from "./format";
-import { live, useStore } from "./store";
+import { padDown, padUp } from "./pads";
+import { live, useStore, type PadPage } from "./store";
 import { loadToFreeDeck, visibleTracks } from "../components/Browser";
 
 interface Binding {
@@ -91,21 +91,19 @@ function bindings(): Binding[] {
         up: () => api.deck(deck, { type: "setBend", value: 0 }),
       },
     );
-    // Pads follow the deck's pad page: hot cues or loop rolls.
+    // Pads follow the deck's pad page.
     k.pads.forEach((code, i) => {
-      let rolling = false;
+      let pressed: PadPage | null = null;
       const press = (shift: boolean) => {
-        rolling = st().deckUi[deck].padPage === "roll";
-        if (rolling) api.deck(deck, { type: "loopRoll", value: ROLL_SIZES[i] * (shift ? 0.75 : 1) });
-        else api.deck(deck, { type: shift ? "hotCueDelete" : "hotCue", value: i });
+        pressed = st().deckUi[deck].padPage;
+        padDown(deck, pressed, i, shift);
       };
       const release = () => {
-        if (rolling) api.deck(deck, { type: "loopRollEnd" });
-        else api.deck(deck, { type: "hotCueRelease", value: i });
-        rolling = false;
+        if (pressed) padUp(deck, pressed, i);
+        pressed = null;
       };
-      list.push({ code, label: `Пэд ${i + 1}: хот-кью / луп-ролл`, group: g, down: () => press(false), up: release });
-      list.push({ code, shift: true, label: `Пэд ${i + 1}: удалить хот-кью / ролл ¾`, group: g, down: () => press(true), up: release });
+      list.push({ code, label: `Пэд ${i + 1} текущей страницы`, group: g, down: () => press(false), up: release });
+      list.push({ code, shift: true, label: `Пэд ${i + 1} с Shift (удалить хот-кью, ролл ¾…)`, group: g, down: () => press(true), up: release });
     });
   });
 

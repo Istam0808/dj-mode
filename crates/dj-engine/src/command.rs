@@ -5,10 +5,40 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::track::{Beatgrid, Track};
+use crate::{HOT_CUES, SAVED_LOOPS};
 
 pub enum Command {
     Deck(usize, DeckCmd),
     Mixer(MixerCmd),
+}
+
+/// A track's stored cue points, in seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CueSet {
+    pub cue: Option<f64>,
+    pub hot_cues: [Option<f64>; HOT_CUES],
+    pub saved_loops: [Option<(f64, f64)>; SAVED_LOOPS],
+}
+
+/// One stored cue point, in seconds (see `Engine::restore_cues`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CuePoint {
+    Cue(f64),
+    Hot(usize, f64),
+    Loop(usize, f64, f64),
+}
+
+impl CueSet {
+    pub fn points(&self) -> impl Iterator<Item = CuePoint> + '_ {
+        let cue = self.cue.map(CuePoint::Cue);
+        let hot = self.hot_cues.iter().enumerate().filter_map(|(i, h)| h.map(|t| CuePoint::Hot(i, t)));
+        let loops = self
+            .saved_loops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.map(|(a, b)| CuePoint::Loop(i, a, b)));
+        cue.into_iter().chain(hot).chain(loops)
+    }
 }
 
 /// Per-deck actions. Times are in seconds of the track; tempo values are
@@ -21,6 +51,8 @@ pub enum DeckCmd {
     /// `auto_cue` (seconds) becomes the cue point if the deck is still
     /// parked at the start.
     SetBeatgrid { track_id: u64, grid: Option<Beatgrid>, auto_cue: Option<f64> },
+    /// Restore a stored cue point, but only if the deck still holds `track_id`.
+    RestoreCue { track_id: u64, point: CuePoint },
     Play,
     Pause,
     TogglePlay,
@@ -57,7 +89,18 @@ pub enum DeckCmd {
     /// Loop of `n` beats while the pad is held; on release the track carries
     /// on where it would have been without the loop.
     LoopRoll(f64),
+    /// Release a loop roll or a slice pad.
     LoopRollEnd,
+    /// Slicer pad: the stretch of track around the playhead is cut into 8
+    /// slices of `beats`; slice `index` loops while held, in time with the
+    /// track, which carries on underneath. Release with `LoopRollEnd`.
+    Slice(usize, f64),
+    /// Saved loop slot: set it up as the current loop (it engages when the
+    /// playhead gets there), or save the current loop if the slot is empty.
+    SavedLoop(usize),
+    /// Saved loop slot: jump to it and loop.
+    SavedLoopJump(usize),
+    SavedLoopDelete(usize),
     BeatJump(f64),
     /// Slip mode: scratching, held hot cues and loops become temporary, and
     /// the track keeps running underneath.

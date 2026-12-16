@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use crate::{HOT_CUES, MAX_DECKS};
+use crate::{HOT_CUES, MAX_DECKS, SAVED_LOOPS};
 
 /// `f64` in an `AtomicU64`.
 #[derive(Default)]
@@ -59,6 +59,9 @@ pub(crate) struct DeckStatus {
     pub slip: AtomicBool,
     pub slip_position: AtomicF64,
     pub roll: AtomicF64,
+    pub slice: AtomicF64,
+    pub saved_in: [AtomicF64; SAVED_LOOPS],
+    pub saved_out: [AtomicF64; SAVED_LOOPS],
     pub cue: AtomicF64,
     pub hot_cues: [AtomicF64; HOT_CUES],
     pub loop_in: AtomicF64,
@@ -86,6 +89,9 @@ impl Default for DeckStatus {
             slip: AtomicBool::new(false),
             slip_position: AtomicF64::new(f64::NAN),
             roll: AtomicF64::new(f64::NAN),
+            slice: AtomicF64::new(f64::NAN),
+            saved_in: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
+            saved_out: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
             cue: AtomicF64::new(0.0),
             hot_cues: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
             loop_in: AtomicF64::new(f64::NAN),
@@ -138,6 +144,13 @@ pub struct LoopSnapshot {
     pub active: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLoop {
+    pub start: f64,
+    pub end: f64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSnapshot {
@@ -161,8 +174,11 @@ pub struct DeckSnapshot {
     pub slip_position: Option<f64>,
     /// Size of the loop roll being held, in beats.
     pub roll: Option<f64>,
+    /// Slicer pad being held.
+    pub slice: Option<usize>,
     pub cue: f64,
     pub hot_cues: Vec<Option<f64>>,
+    pub saved_loops: Vec<Option<SavedLoop>>,
     #[serde(rename = "loop")]
     pub loop_: Option<LoopSnapshot>,
     pub bpm: Option<f64>,
@@ -209,8 +225,15 @@ impl Shared {
                     slip: d.slip.load(Relaxed),
                     slip_position: opt(d.slip_position.get()),
                     roll: opt(d.roll.get()),
+                    slice: opt(d.slice.get()).map(|i| i as usize),
                     cue: d.cue.get(),
                     hot_cues: d.hot_cues.iter().map(|c| opt(c.get())).collect(),
+                    saved_loops: d
+                        .saved_in
+                        .iter()
+                        .zip(&d.saved_out)
+                        .map(|(a, b)| Some(SavedLoop { start: opt(a.get())?, end: opt(b.get())? }))
+                        .collect(),
                     loop_: if loop_in.is_nan() || loop_out.is_nan() {
                         None
                     } else {

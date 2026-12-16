@@ -502,46 +502,126 @@ canvas.vu {
 }
 
 .pad-block {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.pad-tabs {
+.pad-head {
   display: flex;
+  align-items: center;
   gap: 2px;
+  height: 18px;
 }
 
-.pad-tab {
-  flex: 1;
-  height: 16px;
+.pad-nav {
+  width: 16px;
+  height: 18px;
   border: none;
-  border-bottom: 2px solid transparent;
+  border-radius: 3px;
   background: none;
   color: var(--dim);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.pad-nav:hover,
+.pad-page:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.pad-page {
+  flex: 1;
+  min-width: 0;
+  height: 18px;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--deck, var(--text));
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.08em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.pad-tab:hover {
+.pad-param {
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel-2);
   color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
-.pad-tab.on {
+.pad-param:hover {
+  border-color: var(--dim);
+  color: var(--text);
+}
+
+.pad-menu {
+  position: absolute;
+  top: 20px;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.pad-menu button {
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.pad-menu button:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
+
+.pad-menu button.on {
   color: var(--deck, var(--text));
-  border-bottom-color: var(--deck, var(--text));
+  border-color: var(--deck, var(--text));
 }
 
-.pad.roll {
+.pad.beats {
   font-size: 11px;
   color: var(--muted);
 }
 
-.pad.roll.on {
+.pad.saved {
+  --pad: var(--deck);
+}
+
+.pad.on {
   background: color-mix(in srgb, var(--deck) 30%, var(--panel-2));
   border-color: var(--deck);
   color: var(--text);
+}
+
+/* Slicer: the step the track is in now. */
+.pad.slice.current {
+  border-color: color-mix(in srgb, var(--deck) 70%, var(--line));
+  color: var(--deck);
 }
 
 .loops {
