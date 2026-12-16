@@ -89,8 +89,13 @@ pub enum DeckCmd {
     /// Loop of `n` beats while the pad is held; on release the track carries
     /// on where it would have been without the loop.
     LoopRoll(f64),
-    /// Release a loop roll or a slice pad.
+    /// Release a loop roll, a slice pad or a held cue loop.
     LoopRollEnd,
+    /// Cue loop pad: jump to hot cue `index` (or set it at the playhead if
+    /// empty) and loop `beats` from it. With `hold`, the loop lasts while the
+    /// pad is held and the track then carries on where it would have been;
+    /// release with `LoopRollEnd`.
+    CueLoop { index: usize, beats: f64, hold: bool },
     /// Slicer pad: the stretch of track around the playhead is cut into 8
     /// slices of `beats`; slice `index` loops while held, in time with the
     /// track, which carries on underneath. Release with `LoopRollEnd`.

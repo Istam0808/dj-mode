@@ -82,7 +82,7 @@ export interface Channel {
   filter: number;
 }
 
-export type PadPage = "cues" | "roll" | "loop" | "saved" | "jump" | "slicer";
+export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer";
 
 export interface DeckUi {
   pitchRange: number;
@@ -92,6 +92,11 @@ export interface DeckUi {
   padPage: PadPage;
   /** Slicer step, in beats. */
   sliceBeats: number;
+  /** Cue loop length, in beats. */
+  cueLoopBeats: number;
+  /** Hot cue the Keycue pads play, and the key shift of its first pad. */
+  keycueCue: number;
+  keycueBase: number;
   /** Beat grid editor open in place of the pads. */
   gridEdit: boolean;
 }
@@ -142,7 +147,7 @@ export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, gridEdit: false })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,

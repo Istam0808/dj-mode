@@ -150,6 +150,7 @@ export type DeckAction =
   | { type: "hotCue" | "hotCueRelease" | "hotCueDelete"; value: number }
   | { type: "savedLoop" | "savedLoopJump" | "savedLoopDelete"; value: number }
   | { type: "slice"; value: { index: number; beats: number } }
+  | { type: "cueLoop"; value: { index: number; beats: number; hold: boolean } }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 

@@ -628,7 +628,7 @@ canvas.vu {
 }
 
 .pad-nav {
-  width: 16px;
+  width: 14px;
   height: 18px;
   border: none;
   border-radius: 3px;
@@ -654,7 +654,7 @@ canvas.vu {
   color: var(--deck, var(--text));
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -662,7 +662,7 @@ canvas.vu {
 
 .pad-param {
   height: 18px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 3px;
   background: var(--panel-2);

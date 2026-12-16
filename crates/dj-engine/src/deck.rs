@@ -61,6 +61,8 @@ enum Momentary {
     Roll(f64),
     /// Slicer: slice `index`, each `beats` long.
     Slice(usize, f64),
+    /// Cue loop held down.
+    CueLoop,
 }
 
 /// Length of the loop an empty saved-loop slot creates, in beats.
@@ -383,6 +385,32 @@ impl Deck {
         }
     }
 
+    fn cue_loop(&mut self, index: usize, beats: f64, hold: bool) {
+        if self.track.is_none() || index >= HOT_CUES || beats.is_nan() || beats <= 0.0 {
+            return;
+        }
+        // While held, the track keeps running from where it really is.
+        let at = if hold { self.hold_begin().0 } else { self.pos };
+        // A cue set right now is where the playhead is (or the beat nearest
+        // it): the loop engages from there without a jump.
+        let (cue, fresh) = match self.hot_cues[index] {
+            Some(c) => (c, false),
+            None => (self.quantized(at), true),
+        };
+        self.hot_cues[index] = Some(cue);
+        self.loop_in = Some(cue);
+        self.loop_out = Some(cue + self.to_frames(beats * self.beat_len()));
+        self.loop_active = true;
+        if hold {
+            self.momentary = Some(Momentary::CueLoop);
+        }
+        // Jump to a stored cue; to a new one only if the playhead is held
+        // somewhere else (another pad that loops while held).
+        if !fresh || self.pos != at {
+            self.jump(cue);
+        }
+    }
+
     fn end_roll(&mut self) {
         if self.momentary.take().is_none() {
             return;
@@ -441,6 +469,7 @@ impl Deck {
                 | DeckCmd::BeatJump(_)
                 | DeckCmd::SavedLoop(_)
                 | DeckCmd::SavedLoopJump(_)
+                | DeckCmd::CueLoop { hold: false, .. }
         ) {
             self.end_roll();
         }
@@ -654,6 +683,7 @@ impl Deck {
             }
             DeckCmd::LoopRoll(beats) => self.start_roll(beats),
             DeckCmd::LoopRollEnd => self.end_roll(),
+            DeckCmd::CueLoop { index, beats, hold } => self.cue_loop(index, beats, hold),
             DeckCmd::Slice(i, beats) => self.start_slice(i, beats),
             DeckCmd::SavedLoop(i) if i < SAVED_LOOPS => {
                 self.track.as_ref()?;
@@ -1047,7 +1077,7 @@ impl Deck {
         let (roll, slice) = match self.momentary {
             Some(Momentary::Roll(b)) => (b, f64::NAN),
             Some(Momentary::Slice(i, _)) => (f64::NAN, i as f64),
-            None => (f64::NAN, f64::NAN),
+            Some(Momentary::CueLoop) | None => (f64::NAN, f64::NAN),
         };
         s.roll.set(roll);
         s.slice.set(slice);
@@ -1550,6 +1580,59 @@ mod tests {
     }
 
     // ------------------------------------------- saved loops and slicer --
+
+    #[test]
+    fn cue_loop_sets_or_jumps_and_loops() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetQuantize(true));
+        // Empty pad: the cue goes on the nearest beat and loops from there.
+        d.handle(DeckCmd::Seek(1.1));
+        d.handle(DeckCmd::CueLoop { index: 0, beats: 1.0, hold: false });
+        assert!(close(d.pos_secs(), 1.1), "no jump for a new cue");
+        assert!(close(d.hot_cues[0].unwrap() / SR, 1.0));
+        d.handle(DeckCmd::Play);
+        run(&mut d, 1.0);
+        assert!((1.0..1.5).contains(&d.pos_secs()), "{}", d.pos_secs());
+        // Stored cue: jump back to it and loop a new size.
+        d.handle(DeckCmd::LoopExit);
+        d.handle(DeckCmd::Seek(4.0));
+        d.handle(DeckCmd::CueLoop { index: 0, beats: 2.0, hold: false });
+        assert!(close(d.pos_secs(), 1.0));
+        run(&mut d, 1.3);
+        assert!((1.0..2.0).contains(&d.pos_secs()), "{}", d.pos_secs());
+        assert_eq!(d.active_loop().map(|(a, b)| ((a / SR * 1000.0).round(), (b / SR * 1000.0).round())), Some((1000.0, 2000.0)));
+    }
+
+    #[test]
+    fn held_cue_loop_lets_the_track_run_on() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::HotCue(0));
+        d.handle(DeckCmd::Seek(5.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::CueLoop { index: 0, beats: 0.5, hold: true });
+        assert!(close(d.pos_secs(), 2.0));
+        let t = run(&mut d, 0.6);
+        assert!((2.0..2.25).contains(&d.pos_secs()), "{}", d.pos_secs());
+        d.handle(DeckCmd::LoopRollEnd);
+        assert!(close(d.pos_secs(), 5.0 + t), "{} vs {}", d.pos_secs(), 5.0 + t);
+        assert!(d.active_loop().is_none());
+    }
+
+    #[test]
+    fn cue_loop_in_slip_mode_comes_back() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::HotCue(0));
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(5.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::CueLoop { index: 0, beats: 1.0, hold: false });
+        assert!(close(d.pos_secs(), 2.0));
+        let t = run(&mut d, 0.7);
+        d.handle(DeckCmd::LoopExit);
+        assert!(close(d.pos_secs(), 5.0 + t), "{} vs {}", d.pos_secs(), 5.0 + t);
+    }
 
     #[test]
     fn saved_loops_save_arm_and_jump() {

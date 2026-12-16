@@ -90,6 +90,7 @@ pub enum DeckAction {
     LoopRoll(f64),
     LoopRollEnd,
     Slice { index: usize, beats: f64 },
+    CueLoop { index: usize, beats: f64, hold: bool },
     SavedLoop(usize),
     SavedLoopJump(usize),
     SavedLoopDelete(usize),
@@ -136,6 +137,7 @@ impl From<DeckAction> for DeckCmd {
             A::LoopRoll(b) => DeckCmd::LoopRoll(b),
             A::LoopRollEnd => DeckCmd::LoopRollEnd,
             A::Slice { index, beats } => DeckCmd::Slice(index, beats),
+            A::CueLoop { index, beats, hold } => DeckCmd::CueLoop { index, beats, hold },
             A::SavedLoop(i) => DeckCmd::SavedLoop(i),
             A::SavedLoopJump(i) => DeckCmd::SavedLoopJump(i),
             A::SavedLoopDelete(i) => DeckCmd::SavedLoopDelete(i),
@@ -162,6 +164,7 @@ pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> C
         DeckAction::CueDown
             | DeckAction::HotCue(_)
             | DeckAction::HotCueDelete(_)
+            | DeckAction::CueLoop { .. }
             | DeckAction::SavedLoop(_)
             | DeckAction::SavedLoopDelete(_)
     );
@@ -521,5 +524,9 @@ mod tests {
             DeckCmd::Slice(5, b) if b == 0.5
         ));
         assert!(matches!(cmd(r#"{"type":"savedLoopJump","value":2}"#), DeckCmd::SavedLoopJump(2)));
+        assert!(matches!(
+            cmd(r#"{"type":"cueLoop","value":{"index":1,"beats":4,"hold":true}}"#),
+            DeckCmd::CueLoop { index: 1, beats, hold: true } if beats == 4.0
+        ));
     }
 }
