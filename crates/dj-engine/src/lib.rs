@@ -13,6 +13,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod analysis;
+pub mod color;
 pub mod command;
 mod core;
 mod deck;
@@ -32,6 +33,7 @@ pub mod track;
 
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};
+pub use color::ColorFx;
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SavedLoop};

@@ -51,7 +51,11 @@ export interface EngineSnapshot {
   running: boolean;
   error: string | null;
   sampler: SamplerSnapshot;
+  masterFxOn: boolean[];
 }
+
+/** What a deck's filter knob does. */
+export type ColorFx = "filter" | "echo" | "space" | "noise" | "crush" | "jet";
 
 export interface SamplerSnapshot {
   loaded: boolean[];
@@ -197,12 +201,16 @@ export type DeckAction =
   | { type: "setFx"; value: { slot: number; kind: FxKind | null } }
   | { type: "setFxOn"; value: { slot: number; on: boolean } }
   | { type: "setFxParam"; value: { slot: number; index: number; value: number } }
+  | { type: "setColorFx"; value: ColorFx }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 
 export type MixerAction =
   | { type: "crossfader" | "masterVolume" | "headphoneVolume" | "headphoneMix"; value: number }
-  | { type: "crossfaderCurve"; value: CrossfaderCurve };
+  | { type: "crossfaderCurve"; value: CrossfaderCurve }
+  | { type: "masterFx"; value: { slot: number; kind: FxKind | null } }
+  | { type: "masterFxOn"; value: { slot: number; on: boolean } }
+  | { type: "masterFxParam"; value: { slot: number; index: number; value: number } };
 
 export type RecordFormat = "wav" | "flac";
 

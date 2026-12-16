@@ -2,6 +2,10 @@
 // keeps the same defaults and ranges.
 import { api } from "./api";
 import { beatsLabel } from "./format";
+import type { ColorFx } from "./types";
+
+/** A deck, or the master. */
+export type FxTarget = number | "master";
 
 export type FxKind = "echo" | "reverb" | "flanger" | "phaser" | "cut" | "crush" | "brake" | "backspin";
 
@@ -38,28 +42,62 @@ export const FX: FxDef[] = [
 
 export const fxDef = (kind: FxKind | null) => FX.find((f) => f.id === kind) ?? null;
 
+/** Effects a target can have: brake and backspin need a deck. */
+export const fxChoices = (target: FxTarget) =>
+  target === "master" ? FX.filter((f) => f.id !== "brake" && f.id !== "backspin") : FX;
+
 export interface FxSlotUi {
   kind: FxKind | null;
   params: [number, number];
 }
 
 export const DEFAULT_FX: FxKind[] = ["echo", "reverb", "flanger"];
+export const DEFAULT_MASTER_FX: FxKind[] = ["echo", "reverb", "cut"];
 
-export function defaultSlots(): FxSlotUi[] {
-  return DEFAULT_FX.map((kind) => ({ kind, params: [...fxDef(kind)!.defaults] as [number, number] }));
+export function defaultSlots(kinds = DEFAULT_FX): FxSlotUi[] {
+  return kinds.map((kind) => ({ kind, params: [...fxDef(kind)!.defaults] as [number, number] }));
 }
+
+export type FxAction =
+  | { type: "setFx"; value: { slot: number; kind: FxKind | null } }
+  | { type: "setFxOn"; value: { slot: number; on: boolean } }
+  | { type: "setFxParam"; value: { slot: number; index: number; value: number } };
+
+/** Send an FX change to a deck or to the master. */
+export function sendFx(target: FxTarget, a: FxAction) {
+  if (target !== "master") return api.deck(target, a);
+  switch (a.type) {
+    case "setFx":
+      return api.mixer({ type: "masterFx", value: a.value });
+    case "setFxOn":
+      return api.mixer({ type: "masterFxOn", value: a.value });
+    case "setFxParam":
+      return api.mixer({ type: "masterFxParam", value: a.value });
+  }
+}
+
+export const COLOR_FX: { id: ColorFx; label: string; help: string }[] = [
+  { id: "filter", label: "FILTER", help: "Фильтр: влево — убирает верха (ФНЧ), вправо — убирает низы (ФВЧ)" },
+  { id: "echo", label: "ECHO", help: "Даб-эхо на ¾ доли: чем дальше ручка, тем больше эха; влево — повторы темнее, вправо — тоньше. Хвост затухает сам" },
+  { id: "space", label: "SPACE", help: "Реверберация: чем дальше ручка, тем больше зала; влево — глуше, вправо — звонче. Хвост затухает сам" },
+  { id: "noise", label: "NOISE", help: "Шум поверх трека: влево — низкий гул, вправо — шипение" },
+  { id: "crush", label: "CRUSH", help: "Биткрашер: чем дальше ручка, тем грубее звук; влево — темнее, вправо — тоньше" },
+  { id: "jet", label: "JET", help: "Фланжер вручную: поворот ручки — «самолёт»; влево — полый звук, вправо — металлический" },
+];
+
+export const colorFxDef = (id: ColorFx) => COLOR_FX.find((c) => c.id === id) ?? COLOR_FX[0];
 
 /** Text under a knob: the step in beats, or the param's name. */
 export function paramText(p: FxParam, v: number) {
   return p.steps ? beatsLabel(v) : p.label;
 }
 
-/** Send a deck's whole FX setup to the engine (at start-up). */
-export function syncFx(deck: number, slots: FxSlotUi[]) {
+/** Send a deck's or the master's whole FX setup to the engine (at start-up). */
+export function syncFx(target: FxTarget, slots: FxSlotUi[]) {
   slots.forEach((s, slot) => {
-    api.deck(deck, { type: "setFx", value: { slot, kind: s.kind } });
+    sendFx(target, { type: "setFx", value: { slot, kind: s.kind } });
     s.params.forEach((value, index) => {
-      if (s.kind) api.deck(deck, { type: "setFxParam", value: { slot, index, value } });
+      if (s.kind) sendFx(target, { type: "setFxParam", value: { slot, index, value } });
     });
   });
 }

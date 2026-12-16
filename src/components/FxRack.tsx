@@ -1,24 +1,26 @@
-// Three effect slots for a deck: pick an effect, switch it on, turn its two
-// knobs.
+// Three effect slots for a deck or the master: pick an effect, switch it on,
+// turn its two knobs.
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
-import { FX, FX_SLOTS, fxDef, paramText, type FxKind, type FxParam, type FxSlotUi } from "../lib/fx";
+import { FX_SLOTS, fxChoices, fxDef, paramText, sendFx, type FxKind, type FxParam, type FxSlotUi, type FxTarget } from "../lib/fx";
 import { DECK_COLORS, useStore } from "../lib/store";
 import { Knob } from "./Knob";
 
-export function FxRack({ deck }: { deck: number }) {
+export const MASTER_COLOR = "#3ee08f";
+
+export function FxRack({ target }: { target: FxTarget }) {
   return (
     <div className="fx-rack">
       {Array.from({ length: FX_SLOTS }, (_, slot) => (
-        <FxSlot key={slot} deck={deck} slot={slot} />
+        <FxSlot key={slot} target={target} slot={slot} />
       ))}
     </div>
   );
 }
 
-function FxSlot({ deck, slot }: { deck: number; slot: number }) {
-  const s = useStore((st) => st.deckUi[deck].fx[slot]);
-  const on = useStore((st) => st.status?.decks[deck]?.fxOn[slot] ?? false);
+function FxSlot({ target, slot }: { target: FxTarget; slot: number }) {
+  const s = useStore((st) => (target === "master" ? st.masterFx : st.deckUi[target].fx)[slot]);
+  const on = useStore((st) => (target === "master" ? st.status?.masterFxOn?.[slot] : st.status?.decks[target]?.fxOn[slot]) ?? false);
+  const color = target === "master" ? MASTER_COLOR : DECK_COLORS[target];
   const [menu, setMenu] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const def = fxDef(s.kind);
@@ -33,12 +35,13 @@ function FxSlot({ deck, slot }: { deck: number; slot: number }) {
     return () => window.removeEventListener("pointerdown", close);
   }, [menu]);
 
-  /** Change a copy of the deck's FX setup and store it. */
+  /** Change a copy of the FX setup and store it. */
   const update = (f: (fx: FxSlotUi[]) => void) => {
     const st = useStore.getState();
-    const fx = st.deckUi[deck].fx.map((x) => ({ ...x, params: [...x.params] as [number, number] }));
+    const fx = (target === "master" ? st.masterFx : st.deckUi[target].fx).map((x) => ({ ...x, params: [...x.params] as [number, number] }));
     f(fx);
-    st.setDeckUi(deck, { fx });
+    if (target === "master") useStore.setState({ masterFx: fx });
+    else st.setDeckUi(target, { fx });
   };
 
   const choose = (kind: FxKind | null) => {
@@ -51,7 +54,7 @@ function FxSlot({ deck, slot }: { deck: number; slot: number }) {
       });
       fx[slot] = { kind, params: kind ? ([...fxDef(kind)!.defaults] as [number, number]) : [0, 0] };
     });
-    api.deck(deck, { type: "setFx", value: { slot, kind } });
+    sendFx(target, { type: "setFx", value: { slot, kind } });
   };
 
   const setParam = (index: number, value: number) => {
@@ -59,11 +62,11 @@ function FxSlot({ deck, slot }: { deck: number; slot: number }) {
     update((fx) => {
       fx[slot].params[index] = value;
     });
-    api.deck(deck, { type: "setFxParam", value: { slot, index, value } });
+    sendFx(target, { type: "setFxParam", value: { slot, index, value } });
   };
 
   return (
-    <div className={`fx-slot ${on ? "on" : ""}`} ref={box}>
+    <div className={`fx-slot ${on ? "on" : ""}`} ref={box} style={target === "master" ? ({ "--deck": color } as React.CSSProperties) : undefined}>
       <div className="fx-buttons">
         <button className="fx-name" onClick={() => setMenu(!menu)} title={def ? def.help : "Выбрать эффект"} aria-haspopup="menu" aria-expanded={menu}>
           {def?.label ?? "—"} ▾
@@ -71,7 +74,7 @@ function FxSlot({ deck, slot }: { deck: number; slot: number }) {
         <button
           className={`fx-on ${on ? "on" : ""}`}
           disabled={!def}
-          onClick={() => api.deck(deck, { type: "setFxOn", value: { slot, on: !on } })}
+          onClick={() => sendFx(target, { type: "setFxOn", value: { slot, on: !on } })}
           title={def ? `${on ? "Выключить" : "Включить"} ${def.label}` : undefined}
         >
           FX {slot + 1}
@@ -85,14 +88,14 @@ function FxSlot({ deck, slot }: { deck: number; slot: number }) {
               param={p}
               value={s.params[i]}
               defaultValue={def.defaults[i]}
-              color={DECK_COLORS[deck]}
+              color={color}
               onChange={(v) => setParam(i, v)}
             />
           ) : null,
         )}
       {menu && (
         <div className="fx-menu" role="menu">
-          {FX.map((f) => (
+          {fxChoices(target).map((f) => (
             <button key={f.id} role="menuitemradio" aria-checked={f.id === s.kind} className={f.id === s.kind ? "on" : ""} onClick={() => choose(f.id)} title={f.help}>
               {f.label}
             </button>

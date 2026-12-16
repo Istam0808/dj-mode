@@ -238,7 +238,7 @@ fn tri(phase: f32) -> f32 {
 
 /// Read a stereo ring buffer `delay` frames behind `w`, interpolating.
 #[inline]
-fn tap(buf: &[f32], w: usize, delay: f32, c: usize) -> f32 {
+pub(crate) fn tap(buf: &[f32], w: usize, delay: f32, c: usize) -> f32 {
     let cap = buf.len() / 2;
     let mut rp = w as f32 - delay;
     if rp < 0.0 {
@@ -417,13 +417,13 @@ impl Allpass {
     }
 }
 
-struct Reverb {
+pub(crate) struct Reverb {
     combs: [Vec<Comb>; 2],
     allpasses: [Vec<Allpass>; 2],
 }
 
 impl Reverb {
-    fn new(sr: f32) -> Self {
+    pub(crate) fn new(sr: f32) -> Self {
         let scale = |n: usize| ((n as f32 * sr / 44100.0) as usize).max(1);
         let side = |extra: usize| {
             (
@@ -436,7 +436,7 @@ impl Reverb {
         Reverb { combs: [cl, cr], allpasses: [al, ar] }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for c in self.combs.iter_mut().flatten() {
             c.buf.fill(0.0);
             c.store = 0.0;
@@ -454,16 +454,27 @@ impl Reverb {
         let mut peak = 0.0f32;
         for (i, frame) in out.chunks_exact_mut(2).enumerate() {
             let input = (frame[0] + frame[1]) * 0.015 * level(l0, l1, i, n);
-            for (c, x) in frame.iter_mut().enumerate() {
-                let mut y: f32 = self.combs[c].iter_mut().map(|cb| cb.run(input, fb, damp)).sum();
-                for a in &mut self.allpasses[c] {
-                    y = a.run(y);
-                }
+            let y = self.tick(input, fb, damp);
+            for (x, y) in frame.iter_mut().zip(y) {
                 *x += wet * y;
                 peak = peak.max(y.abs());
             }
         }
         peak
+    }
+
+    /// One frame: mono in, the stereo tail out.
+    #[inline]
+    pub(crate) fn tick(&mut self, input: f32, fb: f32, damp: f32) -> [f32; 2] {
+        let mut out = [0.0; 2];
+        for (c, o) in out.iter_mut().enumerate() {
+            let mut y: f32 = self.combs[c].iter_mut().map(|cb| cb.run(input, fb, damp)).sum();
+            for a in &mut self.allpasses[c] {
+                y = a.run(y);
+            }
+            *o = y;
+        }
+        out
     }
 }
 

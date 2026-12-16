@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::ColorFx;
 use crate::fx::FxKind;
 use crate::sampler::SamplerCmd;
 use crate::track::{Beatgrid, Track};
@@ -130,7 +131,9 @@ pub enum DeckCmd {
     SetGainDb(f32),
     /// EQ band 0 = low, 1 = mid, 2 = high; knob -1 (kill) … 0 … +1.
     SetEq(usize, f32),
+    /// The filter knob: -1 … 0 (off) … 1; what it does is the Color FX.
     SetFilter(f32),
+    SetColorFx(ColorFx),
     SetPfl(bool),
     SetXfAssign(XfAssign),
 }
@@ -144,6 +147,10 @@ pub enum MixerCmd {
     /// 0 = cue only, 1 = master only.
     HeadphoneMix(f32),
     Routing(Routing),
+    /// Master effects: three slots like a deck's, without brake and backspin.
+    MasterFx { slot: usize, kind: Option<FxKind> },
+    MasterFxOn { slot: usize, on: bool },
+    MasterFxParam { slot: usize, index: usize, value: f32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

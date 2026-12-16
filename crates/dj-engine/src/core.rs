@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
 use crate::deck::Deck;
 use crate::dsp::Limiter;
+use crate::fx::{Beat, FxKind, FxRack};
 use crate::sampler::{Sampler, Tempo};
 use crate::status::Shared;
 use crate::track::Track;
@@ -32,6 +33,11 @@ pub(crate) struct Core {
     limiter: Limiter,
     sampler: Sampler,
     sampler_buf: Vec<f32>,
+    master_fx: FxRack,
+    /// The master effects' beat: from the deck heard most, or running on
+    /// at the last tempo when no deck plays.
+    mfx_secs: f64,
+    mfx_pos: f64,
     /// Where the master goes while recording.
     rec: Option<rtrb::Producer<f32>>,
     sr: f64,
@@ -87,6 +93,9 @@ impl Core {
             limiter: Limiter::new(sr),
             sampler: Sampler::new(sr),
             sampler_buf: vec![0.0; BLOCK * 2],
+            master_fx: FxRack::new(sr),
+            mfx_secs: 0.5,
+            mfx_pos: 0.0,
             rec: None,
             sr,
             channels: 2,
@@ -104,6 +113,7 @@ impl Core {
         }
         self.limiter.set_sample_rate(sr);
         self.sampler.set_sample_rate(sr);
+        self.master_fx.set_sample_rate(sr);
         // A recording cannot change rate half way: end it (its writer
         // notices and closes the file).
         self.rec = None;
@@ -172,6 +182,14 @@ impl Core {
             MixerCmd::HeadphoneVolume(v) => self.phones_vol = v.clamp(0.0, 1.5),
             MixerCmd::HeadphoneMix(v) => self.phones_mix = v.clamp(0.0, 1.0),
             MixerCmd::Routing(r) => self.routing = r,
+            MixerCmd::MasterFx { slot, kind } if !kind.is_some_and(FxKind::transport) => self.master_fx.set_kind(slot, kind),
+            MixerCmd::MasterFxOn { slot, on } => {
+                if let Some(s) = self.master_fx.slots.get_mut(slot) {
+                    s.on = on;
+                }
+            }
+            MixerCmd::MasterFxParam { slot, index, value } => self.master_fx.set_param(slot, index, value),
+            MixerCmd::MasterFx { .. } => {}
         }
     }
 
@@ -282,6 +300,15 @@ impl Core {
         });
         any_pfl |= self.sampler.pfl;
 
+        // Master effects, on everything that goes out.
+        if let Some(t) = tempo {
+            self.mfx_secs = (1.0 / (t.step * self.sr)).clamp(0.2, 2.0);
+            self.mfx_pos = t.beat;
+        }
+        let step = 1.0 / (self.mfx_secs * self.sr);
+        self.master_fx.process(master, Beat { secs: self.mfx_secs, pos: self.mfx_pos, step });
+        self.mfx_pos += step * n as f64;
+
         // Master volume and limiter.
         let mv0 = self.master_vol_now;
         let mv1 = self.master_vol;
@@ -367,6 +394,7 @@ impl Core {
             self.shared.decks[i].out_gain.store(self.deck_gain[i].to_bits(), std::sync::atomic::Ordering::Relaxed);
             self.peaks[i] = (0.0, 0.0);
         }
+        self.shared.master_fx_on.store(self.master_fx.on_bits(), std::sync::atomic::Ordering::Relaxed);
         self.shared.recording.store(self.rec.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.sampler.publish(&self.shared);
         self.shared.limiter_gain.fetch_min(
@@ -482,6 +510,34 @@ mod tests {
         assert!(c.shared.snapshot().record_dropped > 0, "a full buffer counts lost frames");
         c.set_format(44100.0, 2);
         assert!(rrx.is_abandoned());
+    }
+
+    #[test]
+    fn master_effects_act_on_the_whole_mix() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let mut dry = vec![0.0; 48000];
+        c.process(&mut dry);
+
+        // Brake has no place on the master.
+        tx.push(Command::Mixer(MixerCmd::MasterFx { slot: 0, kind: Some(FxKind::Brake) })).ok();
+        c.process(&mut vec![0.0; 512]);
+        assert_eq!(c.master_fx.slots[0].kind, None);
+
+        // A full-depth gate on quarter beats cuts the mix in and out.
+        tx.push(Command::Mixer(MixerCmd::MasterFx { slot: 0, kind: Some(FxKind::Cut) })).ok();
+        tx.push(Command::Mixer(MixerCmd::MasterFxOn { slot: 0, on: true })).ok();
+        let mut out = vec![0.0; 48000 * 2];
+        c.process(&mut out);
+        assert_eq!(c.shared.snapshot().master_fx_on, [true, false, false]);
+        let quiet = out.chunks(480).filter(|w| w.iter().all(|x| x.abs() < 0.002)).count();
+        assert!(quiet > 30, "gated: {quiet} silent 5 ms windows");
+
+        tx.push(Command::Mixer(MixerCmd::MasterFxOn { slot: 0, on: false })).ok();
+        c.process(&mut out);
+        let quiet = out[4800..].chunks(480).filter(|w| w.iter().all(|x| x.abs() < 0.002)).count();
+        assert!(quiet < 3, "open again: {quiet}");
     }
 
     #[test]

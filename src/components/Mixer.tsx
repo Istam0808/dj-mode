@@ -1,9 +1,81 @@
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { COLOR_FX, colorFxDef } from "../lib/fx";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import type { CrossfaderCurve } from "../lib/types";
 import { Fader } from "./Fader";
+import { FxRack, MASTER_COLOR } from "./FxRack";
 import { Knob } from "./Knob";
 import { VuMeter } from "./VuMeter";
+
+/** Picks what the deck's filter knob does. */
+function ColorFxPick({ deck }: { deck: number }) {
+  const current = useStore((s) => s.channels[deck].colorFx);
+  const setChannel = useStore((s) => s.setChannel);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div className="color-fx" ref={box}>
+      <button className="color-fx-name" onClick={() => setOpen(!open)} title="Что делает ручка фильтра (Color FX)" aria-haspopup="menu" aria-expanded={open}>
+        <span>COLOR</span>
+        {colorFxDef(current).label} ▾
+      </button>
+      {open && (
+        <div className={`color-menu color-menu-${deck === 0 ? "left" : "right"}`} role="menu">
+          {COLOR_FX.map((c) => (
+            <button
+              key={c.id}
+              role="menuitemradio"
+              aria-checked={c.id === current}
+              className={c.id === current ? "on" : ""}
+              title={c.help}
+              onClick={() => {
+                setOpen(false);
+                setChannel(deck, { colorFx: c.id });
+              }}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The master effects, over the top of the mixer while open. */
+function MasterFxPanel() {
+  const open = useStore((s) => s.masterFxOpen);
+  useEffect(() => {
+    if (!open) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") useStore.setState({ masterFxOpen: false });
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [open]);
+  if (!open) return null;
+  return (
+    <div className="master-fx-panel" style={{ "--deck": MASTER_COLOR } as React.CSSProperties}>
+      <header>
+        <span>MASTER FX</span>
+        <small>на весь микс, в такт играющей деке</small>
+        <button className="icon-btn" onClick={() => useStore.setState({ masterFxOpen: false })} title="Свернуть (Esc). Включённые эффекты продолжат работать">
+          ×
+        </button>
+      </header>
+      <FxRack target="master" />
+    </div>
+  );
+}
 
 function Channel({ deck }: { deck: number }) {
   const ch = useStore((s) => s.channels[deck]);
@@ -46,7 +118,7 @@ function Channel({ deck }: { deck: number }) {
         {eq(1, "MID")}
         {eq(0, "LOW")}
         <Knob
-          label="FILTER"
+          label={colorFxDef(ch.colorFx).label}
           value={ch.filter}
           min={-1}
           max={1}
@@ -54,8 +126,9 @@ function Channel({ deck }: { deck: number }) {
           bipolar
           color="#b06bff"
           onChange={(v) => setChannel(deck, { filter: Math.abs(v) < 0.02 ? 0 : v })}
-          title="Фильтр: влево — ФНЧ, вправо — ФВЧ"
+          title={`${colorFxDef(ch.colorFx).help}. В центре — выключено, двойной клик — в центр`}
         />
+        <ColorFxPick deck={deck} />
       </div>
       <button
         className={`pfl ${pfl ? "on" : ""}`}
@@ -92,9 +165,12 @@ export function Mixer() {
   const phonesVol = useStore((s) => s.phonesVolume);
   const phonesMix = useStore((s) => s.phonesMix);
   const limiting = useStore((s) => (s.status?.limiterGain ?? 1) < 0.97);
+  const fxOpen = useStore((s) => s.masterFxOpen);
+  const fxOn = useStore((s) => s.status?.masterFxOn?.some(Boolean) ?? false);
   const st = useStore.getState();
   return (
     <section className="mixer">
+      <MasterFxPanel />
       <div className="mixer-top">
         <Channel deck={0} />
         <div className="master">
@@ -124,6 +200,14 @@ export function Mixer() {
             onChange={(v) => st.setPhones(phonesVol, v)}
             title="Наушники: влево — только CUE, вправо — только мастер"
           />
+          <button
+            className={`master-fx-btn ${fxOn ? "on" : ""} ${fxOpen ? "open" : ""}`}
+            onClick={() => useStore.setState({ masterFxOpen: !fxOpen })}
+            title={`Мастер-эффекты${fxOn ? " (сейчас включены)" : ""}: ${fxOpen ? "свернуть" : "показать"}`}
+            aria-expanded={fxOpen}
+          >
+            FX
+          </button>
         </div>
         <Channel deck={1} />
       </div>

@@ -9,7 +9,7 @@ use dj_engine::analysis::analyze;
 use dj_engine::decode::{decode_file_cancellable, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
-    AudioConfig, Beatgrid, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, XfAssign,
+    AudioConfig, Beatgrid, ColorFx, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, XfAssign,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -106,6 +106,7 @@ pub enum DeckAction {
     SetGainDb(f32),
     SetEq { band: usize, value: f32 },
     SetFilter(f32),
+    SetColorFx(ColorFx),
     SetPfl(bool),
     SetXfAssign(XfAssign),
 }
@@ -156,6 +157,7 @@ impl From<DeckAction> for DeckCmd {
             A::SetGainDb(g) => DeckCmd::SetGainDb(g),
             A::SetEq { band, value } => DeckCmd::SetEq(band, value),
             A::SetFilter(f) => DeckCmd::SetFilter(f),
+            A::SetColorFx(c) => DeckCmd::SetColorFx(c),
             A::SetPfl(on) => DeckCmd::SetPfl(on),
             A::SetXfAssign(x) => DeckCmd::SetXfAssign(x),
         }
@@ -192,6 +194,9 @@ pub enum MixerAction {
     MasterVolume(f32),
     HeadphoneVolume(f32),
     HeadphoneMix(f32),
+    MasterFx { slot: usize, kind: Option<FxKind> },
+    MasterFxOn { slot: usize, on: bool },
+    MasterFxParam { slot: usize, index: usize, value: f32 },
 }
 
 #[tauri::command]
@@ -202,6 +207,9 @@ pub fn mixer_action(state: State<AppState>, action: MixerAction) {
         MixerAction::MasterVolume(v) => MixerCmd::MasterVolume(v),
         MixerAction::HeadphoneVolume(v) => MixerCmd::HeadphoneVolume(v),
         MixerAction::HeadphoneMix(v) => MixerCmd::HeadphoneMix(v),
+        MixerAction::MasterFx { slot, kind } => MixerCmd::MasterFx { slot, kind },
+        MixerAction::MasterFxOn { slot, on } => MixerCmd::MasterFxOn { slot, on },
+        MixerAction::MasterFxParam { slot, index, value } => MixerCmd::MasterFxParam { slot, index, value },
     };
     state.engine.mixer(cmd);
 }

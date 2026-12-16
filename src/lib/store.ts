@@ -3,9 +3,10 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { defaultSlots, syncFx, type FxSlotUi } from "./fx";
+import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxSlotUi } from "./fx";
 import { formatBytes, formatDuration } from "./format";
 import type {
+  ColorFx,
   CrossfaderCurve,
   DeckAnalyzedEvent,
   DeckGridEvent,
@@ -85,6 +86,8 @@ export interface Channel {
   gainDb: number;
   eq: [number, number, number];
   filter: number;
+  /** What the filter knob does. */
+  colorFx: ColorFx;
 }
 
 export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler";
@@ -128,6 +131,8 @@ interface State {
   decks: DeckInfo[];
   channels: Channel[];
   deckUi: DeckUi[];
+  masterFx: FxSlotUi[];
+  masterFxOpen: boolean;
   crossfader: number;
   curve: CrossfaderCurve;
   masterVolume: number;
@@ -166,7 +171,9 @@ interface State {
 export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
-  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
+  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx })),
+  masterFx: defaultSlots(DEFAULT_MASTER_FX),
+  masterFxOpen: false,
   deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false, fx: defaultSlots() })),
   crossfader: 0,
   curve: "full",
@@ -205,6 +212,7 @@ export const useStore = create<State>()((set, get) => ({
     if (patch.volume !== undefined) api.deck(deck, { type: "setVolume", value: next.volume });
     if (patch.gainDb !== undefined) api.deck(deck, { type: "setGainDb", value: next.gainDb });
     if (patch.filter !== undefined) api.deck(deck, { type: "setFilter", value: next.filter });
+    if (patch.colorFx !== undefined) api.deck(deck, { type: "setColorFx", value: next.colorFx });
     if (patch.eq) {
       next.eq.forEach((v, band) => {
         if (v !== prev.eq[band]) api.deck(deck, { type: "setEq", value: { band, value: v } });
@@ -261,6 +269,7 @@ export async function startBridge() {
   if (started) return;
   started = true;
   useStore.getState().deckUi.forEach((ui, deck) => syncFx(deck, ui.fx));
+  syncFx("master", useStore.getState().masterFx);
 
   let frame = 0;
   await listen<EngineSnapshot>("engine-status", (e) => {

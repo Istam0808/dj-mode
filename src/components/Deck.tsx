@@ -775,7 +775,7 @@ export function Deck({ deck }: { deck: number }) {
           <Controls deck={deck} />
         </div>
       </div>
-      <FxRack deck={deck} />
+      <FxRack target={deck} />
       <Transport deck={deck} />
     </section>
   );

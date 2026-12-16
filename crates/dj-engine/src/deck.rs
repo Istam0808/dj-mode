@@ -5,7 +5,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
 use crate::command::{DeckCmd, XfAssign};
-use crate::dsp::{db_to_gain, eq_knob_gain, DjFilter, IsolatorEq};
+use crate::color::Color;
+use crate::dsp::{db_to_gain, eq_knob_gain, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
 use crate::fx::{Beat, FxKind, FxRack, FX_SLOTS};
 use crate::metronome::Metronome;
@@ -146,7 +147,8 @@ pub(crate) struct Deck {
     pub pfl: bool,
     pub xf: XfAssign,
     eq: IsolatorEq,
-    filt: DjFilter,
+    /// What the filter knob does.
+    color: Color,
     fx: FxRack,
     spin: Option<Spin>,
     met: Metronome,
@@ -202,7 +204,7 @@ impl Deck {
             pfl: false,
             xf,
             eq: IsolatorEq::new(sr),
-            filt: DjFilter::new(sr),
+            color: Color::new(sr),
             fx: FxRack::new(sr),
             spin: None,
             met: Metronome::new(sr),
@@ -225,7 +227,7 @@ impl Deck {
         self.xf_len = ((XFADE_SECS * sr) as usize).clamp(1, self.tail.len() / 2);
         self.scratch_smooth = 1.0 - (-1.0 / (SCRATCH_SMOOTH_SECS * sr)).exp();
         self.eq.set_sample_rate(sr);
-        self.filt.set_sample_rate(sr);
+        self.color.set_sample_rate(sr);
         self.fx.set_sample_rate(sr);
         self.met.set_sample_rate(sr);
     }
@@ -871,6 +873,7 @@ impl Deck {
                 }
             }
             DeckCmd::SetFilter(k) => self.filter = k.clamp(-1.0, 1.0),
+            DeckCmd::SetColorFx(c) => self.color.set_kind(c),
             DeckCmd::SetPfl(on) => self.pfl = on,
             DeckCmd::SetXfAssign(x) => self.xf = x,
         }
@@ -971,7 +974,7 @@ impl Deck {
             eq_knob_gain(self.eq_knobs[2]),
         ];
         self.eq.process(out, eq);
-        self.filt.process(out, self.filter);
+        self.color.process(out, self.filter, beat);
         self.fx.process(out, beat);
         self.met.mix(out);
     }
