@@ -93,6 +93,8 @@ export function handleControlUi(u: ControlUi) {
     case "loadFree":
       if (s.selected) loadToFreeDeck(s.selected);
       return;
+    case "loadPath":
+      return s.loadTrack(u.deck, u.path);
     case "fxParam":
       return fxParam(u.deck, u.index, u.value, u.by);
   }

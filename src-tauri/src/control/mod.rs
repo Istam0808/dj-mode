@@ -301,6 +301,22 @@ impl Runtime {
         self.leds.clear();
     }
 
+    /// Where a fader script stands for a deck (0…1), for the phone remote.
+    pub fn level(&mut self, src: &str, deck: usize) -> Option<f64> {
+        let stmt = self.parsed(src)?;
+        run::position(&self.world, &stmt, deck)
+    }
+
+    /// The "own" pads, for the phone remote.
+    pub fn user_pads(&self) -> &[UserPad] {
+        &self.pads
+    }
+
+    /// Their lights for a deck.
+    pub fn user_pad_lights(&mut self, deck: usize) -> Vec<Option<bool>> {
+        self.pads.clone().iter().map(|p| self.parsed(&p.script).and_then(|s| run::light(&self.world, &s, deck))).collect()
+    }
+
     /// Light of each "own" pad, per deck.
     fn pad_lights(&mut self) -> Vec<Vec<Option<bool>>> {
         let scripts: Vec<Option<Stmt>> = self.pads.clone().iter().map(|p| self.parsed(&p.script)).collect();

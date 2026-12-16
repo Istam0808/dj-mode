@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DJ пульт">
+<meta name="theme-color" content="#0b0d12">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
+<title>DJ Mode — пульт</title>
+<style>
+:root{--bg:#0b0d12;--panel:#141820;--raised:#1c212c;--line:#272e3c;--text:#e8edf5;--muted:#808ba1;--dim:#4b5466;--red:#ff4d5e;--green:#3ee08f;--yellow:#ffc23d;--deck:#35c8ff;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
+button{font:inherit;color:inherit;background:var(--raised);border:1px solid var(--line);border-radius:12px;padding:0;touch-action:manipulation;cursor:pointer}
+button:active{filter:brightness(1.35)}
+button.on{background:color-mix(in srgb,var(--deck) 26%,var(--raised));border-color:var(--deck);color:#fff}
+#app{display:flex;flex-direction:column;height:100%;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px 6px}
+.decksel{display:flex;gap:6px;flex:1}
+.decksel button{min-width:46px;height:38px;font-weight:700;font-size:17px;border-width:2px}
+.decksel button.on{background:var(--c);border-color:var(--c);color:#0b0d12}
+.decksel[hidden]{display:none}
+.decksel[hidden]+.chips{margin-left:auto}
+.chips{display:flex;gap:6px;align-items:center;font-size:11px;font-weight:700;letter-spacing:.06em}
+.chip{padding:3px 7px;border-radius:6px;background:var(--raised);color:var(--muted)}
+.chip.rec{background:var(--red);color:#fff}.chip.cast{background:#ff5b4d;color:#fff}.chip.sand{background:var(--yellow);color:#111}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.dot.live{background:var(--green);box-shadow:0 0 8px var(--green)}
+#banner{background:#3a2a10;color:var(--yellow);font-size:13px;text-align:center;padding:6px}
+main{flex:1;overflow:hidden;position:relative}
+section{position:absolute;inset:0;overflow-y:auto;padding:4px 12px 16px;display:flex;flex-direction:column;gap:10px}
+section[hidden]{display:none}
+h4{margin:6px 0 -2px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+.track{padding:10px 12px;background:var(--panel);border-radius:14px;border-left:4px solid var(--deck)}
+.track .title{font-size:18px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track .artist{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.3em}
+.meta{display:flex;justify-content:space-between;font:600 14px ui-monospace,"SF Mono",Menlo,monospace;color:var(--muted);margin-top:8px}
+.meta b{color:var(--text)}
+.bar{height:30px;border-radius:10px;background:var(--raised);position:relative;overflow:hidden;touch-action:none}
+.bar>div{position:absolute;inset:0 auto 0 0;background:color-mix(in srgb,var(--deck) 45%,transparent);border-right:2px solid var(--deck)}
+.bar.seek{outline:1px dashed var(--muted)}
+.transport{display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:10px}
+.transport button{height:74px;font-size:18px;font-weight:700}
+#b-play.on{background:var(--green);border-color:var(--green);color:#0b0d12}
+#b-cue.on{border-color:var(--yellow);color:var(--yellow);background:var(--raised)}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;touch-action:none}
+.grid4 button{height:54px;font-weight:650;font-size:15px;padding:2px 4px;overflow:hidden}
+.hot button.set{background:color-mix(in srgb,var(--deck) 70%,#000);border-color:var(--deck);color:#fff}
+.hot.erase button.set{background:#5a1820;border-color:var(--red)}
+.small{height:28px;padding:0 10px;font-size:12px;border-radius:8px;text-transform:none;letter-spacing:0}
+.small.on{background:#5a1820;border-color:var(--red)}
+.row{display:flex;gap:8px}.row>*{flex:1}
+.row button{height:48px;font-weight:650}
+.fader{position:relative;background:var(--raised);border-radius:10px;touch-action:none;--v:.5}
+.fader.h{height:44px}
+.fader.h::before{content:"";position:absolute;left:12px;right:12px;top:50%;height:4px;margin-top:-2px;border-radius:2px;background:var(--line)}
+.fader.h::after{content:"";position:absolute;top:5px;bottom:5px;width:22px;left:calc(12px + (100% - 24px) * var(--v) - 11px);border-radius:6px;background:var(--text);box-shadow:0 0 0 3px color-mix(in srgb,var(--deck) 50%,transparent)}
+.fader.v{width:52px;flex:1;min-height:150px;align-self:center}
+.fader.v::before{content:"";position:absolute;top:14px;bottom:14px;left:50%;width:4px;margin-left:-2px;border-radius:2px;background:var(--line)}
+.fader.v::after{content:"";position:absolute;left:5px;right:5px;height:24px;bottom:calc(14px + (100% - 28px) * var(--v) - 12px);border-radius:6px;background:var(--text);box-shadow:0 0 0 3px color-mix(in srgb,var(--deck) 50%,transparent)}
+.fader .lbl{position:absolute;left:8px;top:3px;font-size:10px;font-weight:700;color:var(--muted);pointer-events:none;letter-spacing:.05em}
+.tempo{display:grid;grid-template-columns:44px 1fr 44px 44px;gap:8px;align-items:center}
+.tempo button{height:44px;font-weight:700}
+.strips{display:grid;gap:8px;flex:1;min-height:420px}
+.strip{display:flex;flex-direction:column;gap:6px;background:var(--panel);border-radius:14px;padding:8px 6px;border-top:3px solid var(--deck)}
+.strip .name{text-align:center;font-weight:800;color:var(--deck)}
+.strip .fader.h{height:38px}
+.strip button{height:40px;font-weight:700;font-size:13px}
+.master{display:flex;flex-direction:column;gap:8px;--deck:#c9d1df}
+.pads button{height:64px;font-size:13px;line-height:1.15}
+.pads button.lit{background:color-mix(in srgb,var(--deck) 60%,#000);border-color:var(--deck);color:#fff}
+.pads button.empty{color:var(--dim)}
+.search{display:flex;gap:8px}
+.search input{flex:1;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:16px;padding:0 12px;-webkit-user-select:text;user-select:text}
+.search button{padding:0 12px;font-size:13px}
+.list{display:flex;flex-direction:column;gap:2px}
+.trk{display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid var(--line)}
+.trk .ti{flex:1;min-width:0}
+.trk b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trk span{display:block;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trk button{width:38px;height:38px;font-weight:800;border-width:2px;border-color:var(--c,var(--line));color:var(--c,var(--text))}
+.empty-note{color:var(--muted);text-align:center;padding:24px 8px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);background:var(--panel);padding-bottom:env(safe-area-inset-bottom)}
+nav button{border:0;border-radius:0;background:none;height:56px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+nav button i{font-style:normal;font-size:19px;line-height:1}
+nav button.on{color:var(--text);background:none}
+nav button.on i{color:var(--deck)}
+#toast{position:fixed;left:50%;bottom:calc(72px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#252c3a;border:1px solid var(--line);padding:9px 14px;border-radius:12px;font-size:14px;max-width:90%;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.show{opacity:1}
+#gate{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px;z-index:5}
+#gate[hidden]{display:none}
+.gate-box{max-width:340px;text-align:center}
+.gate-box h1{font-size:22px;margin:14px 0 8px}
+.gate-box p{color:var(--muted);margin:0 0 16px}
+.gate-box form{display:flex;flex-direction:column;gap:8px}
+.gate-box input{height:46px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:16px;padding:0 12px;-webkit-user-select:text;user-select:text}
+.gate-box button{height:46px;font-weight:650;background:var(--deck);color:#0b0d12;border:0}
+.logo{width:64px;height:64px;margin:0 auto;border-radius:16px;background:#14171d;display:grid;place-items:center}
+.logo::before{content:"";width:30px;height:30px;border-radius:50%;border:5px solid #ff5b4d}
+@media (min-width:700px){.transport button{height:88px}.grid4 button{height:62px}}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="decksel" id="decksel"></div>
+    <div class="chips"><span class="chip sand" id="c-sand" hidden>SANDBOX</span><span class="chip rec" id="c-rec" hidden>● REC</span><span class="chip cast" id="c-cast" hidden>ЭФИР</span><span class="dot" id="dot" title="Связь"></span></div>
+  </header>
+  <div id="banner" hidden>Нет связи с DJ Mode — переподключаюсь…</div>
+  <main>
+    <section id="tab-deck">
+      <div class="track">
+        <div class="title" id="d-title">—</div>
+        <div class="artist" id="d-artist"></div>
+        <div class="meta"><span><b id="d-bpm">—</b> BPM</span><span id="d-pitch">0.0%</span><span id="d-time">—</span></div>
+      </div>
+      <div class="bar" id="bar"><div id="bar-fill" style="width:0"></div></div>
+      <div class="transport">
+        <button data-hold="cue" data-light="cue" id="b-cue">CUE</button>
+        <button data-tap="play" data-light="playing" id="b-play">▶︎ ❚❚</button>
+        <button data-tap="sync" data-light="sync">SYNC</button>
+      </div>
+      <h4>Хот-кью <button class="small" id="erase">Стереть</button></h4>
+      <div class="grid4 hot" id="hot"></div>
+      <h4>Луп</h4>
+      <div class="row">
+        <button data-tap="loop_halve">÷2</button>
+        <button data-tap="loop" data-light="loop">ЛУП</button>
+        <button data-tap="loop_double">×2</button>
+        <button data-tap="reloop">↺</button>
+      </div>
+      <h4>Темп <span id="d-key"></span></h4>
+      <div class="tempo">
+        <button data-hold="bend -4" title="Медленнее, пока держишь">−</button>
+        <div class="fader h" data-level="tempo" data-def="0.5"></div>
+        <button data-hold="bend 4" title="Быстрее, пока держишь">+</button>
+        <button data-tap="tempo 0" title="Темп 0">0</button>
+      </div>
+      <div class="row">
+        <button data-tap="keylock" data-light="keylock">KEY LOCK</button>
+        <button data-tap="slip" data-light="slip">SLIP</button>
+      </div>
+      <div class="row">
+        <button data-tap="fx 1" data-light="fx.0">FX 1</button>
+        <button data-tap="fx 2" data-light="fx.1">FX 2</button>
+        <button data-tap="fx 3" data-light="fx.2">FX 3</button>
+      </div>
+    </section>
+
+    <section id="tab-mixer" hidden>
+      <div class="strips" id="strips"></div>
+      <div class="master">
+        <div class="fader h" data-level="crossfader" data-global data-def="0.5"><span class="lbl">КРОССФЕЙДЕР</span></div>
+        <div class="fader h" data-level="master_volume" data-global data-def="0.6667"><span class="lbl">МАСТЕР</span></div>
+      </div>
+    </section>
+
+    <section id="tab-pads" hidden>
+      <h4>Мои пэды</h4>
+      <div class="grid4 pads" id="upads"></div>
+      <h4 id="bank">Сэмплер</h4>
+      <div class="grid4 pads" id="spads"></div>
+    </section>
+
+    <section id="tab-tracks" hidden>
+      <div class="search"><input id="q" type="search" placeholder="Поиск: название, артист, жанр" autocomplete="off" enterkeyhint="search"><button id="queue">Очередь Automix</button></div>
+      <div class="list" id="list"></div>
+    </section>
+  </main>
+  <nav id="nav">
+    <button data-tab="deck" class="on"><i>◉</i>Дека</button>
+    <button data-tab="mixer"><i>☰</i>Микшер</button>
+    <button data-tab="pads"><i>▦</i>Пэды</button>
+    <button data-tab="tracks"><i>♫</i>Треки</button>
+  </nav>
+  <div id="toast"></div>
+  <div id="gate">
+    <div class="gate-box">
+      <div class="logo"></div>
+      <h1>DJ Mode — пульт</h1>
+      <p id="gate-text">Подключение…</p>
+      <form id="gate-form" hidden><input id="gate-input" placeholder="Ссылка из DJ Mode или ключ" autocomplete="off"><button>Подключить</button></form>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const COLORS = ["#35c8ff", "#ff9f2e", "#4ee6b0", "#ff6fa8"];
+const NAMES = "ABCD";
+const STORE = "djmode.remote.key";
+const $ = (id) => document.getElementById(id);
+let key = null, ws = null, st = null, recvAt = 0, deck = 0, tab = "deck", erase = false;
+let everConnected = false, stopped = false, retryMs = 1000, built = { n: 0, pads: "" };
+
+// ---- key: from the QR code's link, kept for next time ----
+function takeKey(text) {
+  const m = /([0-9a-f]{24})\s*$/i.exec(text.trim());
+  return m ? m[1].toLowerCase() : null;
+}
+key = takeKey(location.hash.slice(1)) || localStorage.getItem(STORE);
+if (key) localStorage.setItem(STORE, key);
+
+function gate(text, form) {
+  $("gate").hidden = false;
+  $("gate-text").textContent = text;
+  $("gate-form").hidden = !form;
+}
+$("gate-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const k = takeKey($("gate-input").value);
+  if (!k) return toast("Не похоже на ключ — нужны 24 знака из ссылки");
+  key = k;
+  localStorage.setItem(STORE, k);
+  stopped = false;
+  connect();
+});
+
+// ---- connection ----
+function connect() {
+  if (!key) return gate("Откройте в DJ Mode «Контроллеры → Пульт с телефона» и наведите камеру на QR-код. Или вставьте ссылку:", true);
+  if (ws && ws.readyState <= 1) return;
+  if (!everConnected) gate("Подключение к DJ Mode…", false);
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({ k: key }));
+  ws.onmessage = (e) => receive(JSON.parse(e.data));
+  ws.onclose = () => {
+    ws = null;
+    $("dot").className = "dot";
+    if (stopped) return;
+    if (everConnected) $("banner").hidden = false;
+    setTimeout(connect, retryMs);
+    retryMs = Math.min(5000, retryMs * 1.5);
+  };
+}
+function send(o) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(o));
+}
+setInterval(() => send({ t: "ping" }), 10000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !ws && !stopped) connect();
+});
+
+function receive(m) {
+  switch (m.t) {
+    case "hello":
+      everConnected = true;
+      retryMs = 1000;
+      $("gate").hidden = true;
+      $("banner").hidden = true;
+      $("dot").className = "dot live";
+      if (tab === "tracks") find();
+      return;
+    case "denied":
+      stopped = true;
+      localStorage.removeItem(STORE);
+      return gate("Ключ не подошёл — возможно, в DJ Mode выдали новый. Отсканируйте QR-код ещё раз или вставьте ссылку:", true);
+    case "full":
+      stopped = true;
+      return gate("К DJ Mode подключено слишком много пультов. Отключите лишние и обновите страницу.", false);
+    case "state":
+      st = m;
+      recvAt = performance.now();
+      return render();
+    case "found":
+      if (!queueShown && m.q === $("q").value) showTracks(m.tracks, "Ничего не нашлось");
+      return;
+    case "queue":
+      if (queueShown) showTracks(m.tracks, "Очередь Automix пуста");
+      return;
+    case "note":
+      return toast(m.text);
+  }
+}
+
+let toastTimer = 0;
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+// ---- buttons: data-tap runs once, data-hold while held ----
+const deckOf = (el) => (el.dataset.deck != null ? Number(el.dataset.deck) : deck);
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tap]");
+  if (b) send({ t: "tap", s: b.dataset.tap, d: deckOf(b) });
+});
+const held = new Map();
+document.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest("[data-hold]");
+  if (!b) return;
+  e.preventDefault();
+  const script = b.dataset.hold;
+  b.setPointerCapture?.(e.pointerId);
+  held.set(e.pointerId, { s: script, d: deckOf(b) });
+  send({ t: "down", s: script, d: deckOf(b) });
+});
+function letGo(e) {
+  const h = held.get(e.pointerId);
+  if (!h) return;
+  held.delete(e.pointerId);
+  send({ t: "up", s: h.s, d: h.d });
+}
+document.addEventListener("pointerup", letGo);
+document.addEventListener("pointercancel", letGo);
+
+// ---- faders: moved by dragging (a touch alone never jumps), double tap resets ----
+function fader(el) {
+  const vertical = el.classList.contains("v");
+  let drag = null, lastTap = 0, timer = 0, sent = null;
+  const out = () => {
+    const v = el._v;
+    if (v === sent) return;
+    sent = v;
+    send({ t: "set", s: el.dataset.level, d: el.dataset.global != null ? 0 : deckOf(el), v });
+  };
+  const set = (v) => {
+    show(el, Math.max(0, Math.min(1, v)));
+    el._touched = performance.now();
+    if (!timer) {
+      out();
+      timer = setTimeout(() => { timer = 0; out(); }, 50);
+    }
+  };
+  el.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    const now = performance.now();
+    if (now - lastTap < 320) {
+      lastTap = 0;
+      drag = null;
+      return set(Number(el.dataset.def));
+    }
+    lastTap = now;
+    drag = { x: e.clientX, y: e.clientY, v: el._v ?? 0.5 };
+    el._touched = now;
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const r = el.getBoundingClientRect();
+    const d = vertical ? (drag.y - e.clientY) / (r.height - 28) : (e.clientX - drag.x) / (r.width - 24);
+    if (Math.abs(d) > 0.01) lastTap = 0;
+    set(drag.v + d);
+  });
+  const end = () => { drag = null; el._touched = performance.now(); };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+function show(el, v) {
+  el._v = v;
+  el.style.setProperty("--v", v);
+}
+document.querySelectorAll(".fader").forEach(fader);
+
+// ---- tabs and decks ----
+document.getElementById("nav").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]");
+  if (!b) return;
+  tab = b.dataset.tab;
+  for (const x of document.querySelectorAll("#nav button")) x.classList.toggle("on", x === b);
+  for (const s of document.querySelectorAll("main section")) s.hidden = s.id !== "tab-" + tab;
+  $("decksel").hidden = tab === "mixer" || tab === "tracks";
+  if (tab === "tracks" && !$("list").childElementCount) find();
+  render();
+});
+$("decksel").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-deck-pick]");
+  if (!b) return;
+  deck = Number(b.dataset.deckPick);
+  render();
+});
+
+// Hot cues: hold to play from one (in Slip, until let go); "Стереть" mode deletes.
+for (let i = 1; i <= 8; i++) {
+  const b = document.createElement("button");
+  b.textContent = i;
+  b.dataset.hold = "hotcue " + i;
+  b.dataset.n = i;
+  $("hot").append(b);
+}
+$("erase").addEventListener("click", () => {
+  erase = !erase;
+  $("erase").classList.toggle("on", erase);
+  $("hot").classList.toggle("erase", erase);
+  for (const b of $("hot").children) {
+    if (erase) {
+      delete b.dataset.hold;
+      b.dataset.tap = "hotcue_delete " + b.dataset.n;
+    } else {
+      delete b.dataset.tap;
+      b.dataset.hold = "hotcue " + b.dataset.n;
+    }
+  }
+});
+
+// The position bar seeks while the deck stands still.
+let seeking = false;
+function seekAt(e) {
+  const r = $("bar").getBoundingClientRect();
+  send({ t: "seek", d: deck, v: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) });
+}
+$("bar").addEventListener("pointerdown", (e) => {
+  const d = cur();
+  if (!d || !d.loaded) return;
+  if (d.playing) return toast("Перематывать можно, когда дека стоит");
+  seeking = true;
+  $("bar").setPointerCapture(e.pointerId);
+  seekAt(e);
+});
+$("bar").addEventListener("pointermove", (e) => seeking && seekAt(e));
+$("bar").addEventListener("pointerup", () => (seeking = false));
+$("bar").addEventListener("pointercancel", () => (seeking = false));
+
+// ---- drawing the state ----
+const cur = () => (st ? st.decks[deck] : null);
+const pick = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
+function fmt(s) {
+  s = Math.max(0, Math.floor(s));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function build() {
+  const n = st.decks.length;
+  if (built.n !== n) {
+    built.n = n;
+    const sel = $("decksel");
+    sel.textContent = "";
+    for (let i = 0; i < n; i++) {
+      const b = document.createElement("button");
+      b.textContent = NAMES[i];
+      b.dataset.deckPick = i;
+      b.style.setProperty("--c", COLORS[i]);
+      sel.append(b);
+    }
+    const strips = $("strips");
+    strips.textContent = "";
+    strips.style.gridTemplateColumns = `repeat(${n}, 1fr)`;
+    for (let i = 0; i < n; i++) {
+      const s = document.createElement("div");
+      s.className = "strip";
+      s.style.setProperty("--deck", COLORS[i]);
+      s.innerHTML = `<div class="name">${NAMES[i]}</div>` +
+        [["gain", "GAIN"], ["eq_high", "ВЧ"], ["eq_mid", "СЧ"], ["eq_low", "НЧ"], ["filter", "ФИЛЬТР"]]
+          .map(([l, t]) => `<div class="fader h" data-level="${l}" data-deck="${i}" data-def="0.5"><span class="lbl">${t}</span></div>`).join("") +
+        `<div class="fader v" data-level="volume" data-deck="${i}" data-def="1"></div>` +
+        `<button data-tap="pfl" data-deck="${i}" data-light="pfl">🎧</button>`;
+      strips.append(s);
+      s.querySelectorAll(".fader").forEach(fader);
+    }
+    if (deck >= n) deck = 0;
+  }
+  const padKey = JSON.stringify([st.userPads, st.bank, st.sampler.map((p) => p.n)]);
+  if (built.pads !== padKey) {
+    built.pads = padKey;
+    const up = $("upads");
+    up.textContent = "";
+    st.userPads.forEach((p) => {
+      const b = document.createElement("button");
+      b.textContent = p.l || "—";
+      b.dataset.hold = p.s;
+      up.append(b);
+    });
+    $("bank").textContent = st.bank ? "Сэмплер · " + st.bank : "Сэмплер";
+    const sp = $("spads");
+    sp.textContent = "";
+    st.sampler.forEach((p, i) => {
+      const b = document.createElement("button");
+      b.textContent = p.n || i + 1;
+      b.classList.toggle("empty", !p.n);
+      b.dataset.hold = "sampler " + (i + 1);
+      sp.append(b);
+    });
+  }
+}
+
+function render() {
+  if (!st) return;
+  build();
+  const d = cur();
+  document.documentElement.style.setProperty("--deck", COLORS[deck]);
+  for (const b of $("decksel").children) b.classList.toggle("on", Number(b.dataset.deckPick) === deck);
+  $("c-sand").hidden = st.sandbox == null;
+  $("c-rec").hidden = !st.rec;
+  $("c-cast").hidden = !st.cast;
+
+  $("d-title").textContent = d.loaded ? d.title || "Без названия" : "Дека " + NAMES[deck] + " пуста";
+  $("d-artist").textContent = d.loaded ? d.artist : "";
+  $("d-bpm").textContent = d.bpm ? d.bpm.toFixed(1) : "—";
+  $("d-pitch").textContent = (d.tempo > 0 ? "+" : "") + d.tempo.toFixed(1) + "%";
+  $("d-key").textContent = d.key ? "тональность " + (d.key > 0 ? "+" : "") + d.key : "";
+  $("bar").classList.toggle("seek", d.loaded && !d.playing);
+  document.querySelectorAll("[data-light]").forEach((el) => {
+    const src = el.dataset.deck != null ? st.decks[Number(el.dataset.deck)] : d;
+    el.classList.toggle("on", !!(src && pick(src, el.dataset.light)));
+  });
+  [...$("hot").children].forEach((b, i) => b.classList.toggle("set", !!d.hot[i]));
+  [...$("upads").children].forEach((b, i) => b.classList.toggle("lit", !!d.pads[i]));
+  [...$("spads").children].forEach((b, i) => b.classList.toggle("lit", !!(st.sampler[i] && st.sampler[i].on)));
+  const now = performance.now();
+  document.querySelectorAll(".fader").forEach((el) => {
+    if (el._touched && now - el._touched < 900) return;
+    const lv = el.dataset.level;
+    const v = el.dataset.global != null ? (lv === "crossfader" ? st.xf : st.master) : pick(st.decks[deckOf(el)], "lv." + lv);
+    if (v != null) show(el, v);
+  });
+}
+
+// The time runs on between states.
+function frame() {
+  requestAnimationFrame(frame);
+  const d = cur();
+  if (!d || tab !== "deck") return;
+  let pos = d.pos;
+  if (d.playing) pos = Math.min(d.dur, pos + ((performance.now() - recvAt) / 1000) * (1 + d.tempo / 100));
+  $("d-time").textContent = d.loaded ? fmt(pos) + " / −" + fmt(d.dur - pos) : "—";
+  $("bar-fill").style.width = (d.dur ? (pos / d.dur) * 100 : 0) + "%";
+}
+requestAnimationFrame(frame);
+
+// ---- tracks ----
+let queueShown = false, findTimer = 0;
+function find() {
+  queueShown = false;
+  $("queue").classList.remove("on");
+  send({ t: "find", q: $("q").value });
+}
+$("q").addEventListener("input", () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(find, 250);
+});
+$("queue").addEventListener("click", () => {
+  queueShown = !queueShown;
+  $("queue").classList.toggle("on", queueShown);
+  if (queueShown) send({ t: "queue" });
+  else find();
+});
+function showTracks(tracks, empty) {
+  const list = $("list");
+  list.textContent = "";
+  if (!tracks.length) {
+    const p = document.createElement("div");
+    p.className = "empty-note";
+    p.textContent = empty;
+    return list.append(p);
+  }
+  const n = st ? st.decks.length : 2;
+  for (const t of tracks) {
+    const row = document.createElement("div");
+    row.className = "trk";
+    const ti = document.createElement("div");
+    ti.className = "ti";
+    const b = document.createElement("b");
+    b.textContent = t.t;
+    const s = document.createElement("span");
+    s.textContent = [t.a, t.b ? t.b.toFixed(1) : null, t.k, t.l ? fmt(t.l) : null].filter(Boolean).join(" · ");
+    ti.append(b, s);
+    row.append(ti);
+    for (let i = 0; i < n; i++) {
+      const btn = document.createElement("button");
+      btn.textContent = NAMES[i];
+      btn.style.setProperty("--c", COLORS[i]);
+      btn.title = "На деку " + NAMES[i];
+      btn.onclick = () => send({ t: "load", p: t.p, d: i });
+      row.append(btn);
+    }
+    if (!queueShown) {
+      const add = document.createElement("button");
+      add.textContent = "+";
+      add.title = "В очередь Automix";
+      add.onclick = () => send({ t: "automix", p: t.p });
+      row.append(add);
+    }
+    list.append(row);
+  }
+}
+
+connect();
+</script>
+</body>
+</html>

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { DECK_NAMES, useStore } from "../lib/store";
-import type { MidiIncoming, MidiKind, MidiMap, MidiMode, SyncSettings, SyncView } from "../lib/types";
+import { renderSVG } from "uqr";
+import type { MidiIncoming, MidiKind, MidiMap, MidiMode, RemoteView, SyncSettings, SyncView } from "../lib/types";
 import { ScriptDocs, ScriptField } from "./ScriptField";
 
 const MODES: { id: MidiMode; label: string; help: string }[] = [
@@ -59,7 +60,7 @@ export function Controllers() {
 }
 
 function ControllersModal() {
-  const [tab, setTab] = useState<"map" | "sync">("map");
+  const [tab, setTab] = useState<"map" | "sync" | "remote">("map");
   const [dirty, setDirty] = useState({ map: false, sync: false });
   const close = () => useStore.setState({ midiOpen: false });
   const markMap = useCallback((d: boolean) => setDirty((x) => (x.map === d ? x : { ...x, map: d })), []);
@@ -75,6 +76,9 @@ function ControllersModal() {
             <button role="tab" aria-selected={tab === "sync"} className={tab === "sync" ? "on" : ""} onClick={() => setTab("sync")}>
               MIDI Clock и OSC{dirty.sync ? " •" : ""}
             </button>
+            <button role="tab" aria-selected={tab === "remote"} className={tab === "remote" ? "on" : ""} onClick={() => setTab("remote")}>
+              Пульт с телефона
+            </button>
           </div>
           <button className="icon-btn" onClick={close}>
             ×
@@ -86,6 +90,9 @@ function ControllersModal() {
         </div>
         <div className="modal-tab" hidden={tab !== "sync"}>
           <SyncTab onClose={close} onDirty={markSync} active={tab === "sync"} />
+        </div>
+        <div className="modal-tab" hidden={tab !== "remote"}>
+          <RemoteTab onClose={close} active={tab === "remote"} />
         </div>
       </div>
     </div>
@@ -506,6 +513,153 @@ function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty
         </button>
         <button className="small primary" onClick={save} disabled={!dirty}>
           Сохранить
+        </button>
+      </footer>
+    </>
+  );
+}
+
+/** The phone remote: on or off, the QR code with the key, who is connected. */
+function RemoteTab({ onClose: close, active }: { onClose(): void; active: boolean }) {
+  const [view, setView] = useState<RemoteView | null>(null);
+  const [port, setPort] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [askKey, setAskKey] = useState(false);
+  const notify = useStore((s) => s.notify);
+
+  // Fresh when shown (the network may have changed), then as phones come and go.
+  useEffect(() => {
+    if (!active) return;
+    api.remoteGet().then((v) => {
+      setView(v);
+      setPort((p) => p || String(v.port));
+    }, console.warn);
+  }, [active]);
+  useEffect(() => {
+    const un = listen<RemoteView>("remote-status", (e) => setView(e.payload));
+    return () => void un.then((f) => f());
+  }, []);
+  if (!view) return null;
+
+  const portNum = Math.round(Number(port));
+  const portOk = portNum >= 1024 && portNum <= 65535;
+  const apply = async (call: Promise<RemoteView>) => {
+    setError(null);
+    try {
+      setView(await call);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const setEnabled = (on: boolean) => {
+    if (on && !portOk) return setError("Порт — от 1024 до 65535");
+    apply(api.remoteSet(on, portOk ? portNum : view.port));
+  };
+  const portDone = () => {
+    if (portOk && portNum !== view.port) apply(api.remoteSet(view.enabled, portNum));
+    else if (!portOk) setPort(String(view.port));
+  };
+  const copy = () => {
+    if (!view.link) return;
+    navigator.clipboard.writeText(view.link).then(
+      () => notify("Ссылка скопирована"),
+      () => notify("Не удалось скопировать — выделите ссылку вручную"),
+    );
+  };
+  const qr = view.link ? renderSVG(view.link, { ecc: "M", pixelSize: 6, whiteColor: "#ffffff", blackColor: "#0b0d12" }) : "";
+  const status = view.error ? (
+    <span className="bad">ошибка</span>
+  ) : view.listening ? (
+    <>
+      работает на порту {view.port} · {view.phones.length ? `подключено: ${view.phones.length}` : "телефонов пока нет"}
+    </>
+  ) : (
+    "выключен"
+  );
+
+  return (
+    <>
+      <section className="sync-section remote-section">
+        <div className="sync-head">
+          <h3>Пульт с телефона</h3>
+          <span className="sync-status">{status}</span>
+        </div>
+        <p className="hint">Телефон или планшет в той же сети Wi-Fi открывает пульт прямо в браузере — ставить ничего не нужно. Деки, микшер, пэды, сэмплер, поиск треков и загрузка на деки.</p>
+        <div className="sync-inline">
+          <label className="check">
+            <input type="checkbox" checked={view.enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            Включить пульт на порту
+          </label>
+          <input
+            className="text-input num wide-num"
+            type="number"
+            min={1024}
+            max={65535}
+            value={port}
+            onChange={(e) => setPort(e.target.value)}
+            onBlur={portDone}
+            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          />
+        </div>
+        {view.listening && view.link && (
+          <div className="remote-pair">
+            <div className="remote-qr" dangerouslySetInnerHTML={{ __html: qr }} />
+            <div className="remote-info">
+              <p>Наведите камеру телефона на код или откройте на нём ссылку:</p>
+              <div className="remote-link-row">
+                <code className="remote-link">{view.link}</code>
+                <button className="small" onClick={copy}>
+                  Копировать
+                </button>
+              </div>
+              {view.offline && <p className="hint warn">Компьютер не подключён к сети — пульт откроется только на нём самом.</p>}
+              <h4>Подключены</h4>
+              {view.phones.length ? (
+                <ul className="remote-phones">
+                  {view.phones.map((p) => (
+                    <li key={p.id}>
+                      {p.device} <span className="hint">— {p.ip}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="hint">Пока никого.</p>
+              )}
+              {askKey ? (
+                <div className="remote-ask">
+                  <span>Все подключённые телефоны отключатся, понадобится новый QR-код.</span>
+                  <button
+                    className="small danger"
+                    onClick={() => {
+                      setAskKey(false);
+                      apply(api.remoteNewKey());
+                    }}
+                  >
+                    Выдать новый ключ
+                  </button>
+                  <button className="small" onClick={() => setAskKey(false)}>
+                    Отмена
+                  </button>
+                </div>
+              ) : (
+                <button className="small" onClick={() => setAskKey(true)}>
+                  Новый ключ…
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {view.error && <p className="error">{view.error}</p>}
+        {error && <p className="error">{error}</p>}
+        <p className="hint">
+          В ссылке — ключ: с ним телефон управляет программой. Без ключа страница открывается, но ничего не делает. Если ссылка попала к чужим, выдайте новый ключ. Перематывать с
+          телефона можно, только когда дека стоит.
+        </p>
+      </section>
+      <footer>
+        <span className="hint" />
+        <button className="small" onClick={close}>
+          Закрыть
         </button>
       </footer>
     </>

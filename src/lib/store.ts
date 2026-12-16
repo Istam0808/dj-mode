@@ -456,6 +456,7 @@ export const useStore = create<State>()((set, get) => ({
     }
     localStorage.setItem(FOUR_KEY, on ? "1" : "0");
     set({ fourDecks: on });
+    api.remoteDecks(on ? 4 : 2);
   },
   setDeckUi(deck, patch) {
     set({ deckUi: get().deckUi.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
@@ -630,6 +631,11 @@ export async function startBridge() {
   });
 
   await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));
+  api.remoteDecks(useStore.getState().fourDecks ? 4 : 2);
+  await listen<{ device: string; ip: string; joined: boolean }>("remote-phone", (e) => {
+    const p = e.payload;
+    useStore.getState().notify(`${p.joined ? "Подключился пульт" : "Отключился пульт"}: ${p.device} (${p.ip})`);
+  });
   await listen<CastStatus>("cast-status", (e) => {
     const was = useStore.getState().cast;
     useStore.setState({ cast: e.payload });

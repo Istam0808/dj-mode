@@ -176,6 +176,8 @@ pub enum Ui {
     Browse { by: i32 },
     Load { deck: usize },
     LoadFree,
+    /// This file onto the deck (from the phone remote).
+    LoadPath { deck: usize, path: String },
     /// Sandbox on or off (the window keeps what to put back).
     Sandbox { on: bool },
     /// The live stream on or off, with the saved settings.

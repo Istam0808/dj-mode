@@ -173,6 +173,15 @@ pub struct SamplerView {
     pub recording: Option<Recording>,
 }
 
+/// The active bank's name and its pads' names, for the phone remote.
+pub fn pad_names(s: &SamplerState) -> (String, Vec<Option<String>>) {
+    let v = view(s);
+    match v.banks.into_iter().nth(v.active) {
+        Some(b) => (b.name, b.pads.into_iter().map(|p| p.map(|p| p.name)).collect()),
+        None => (String::new(), Vec::new()),
+    }
+}
+
 fn view(s: &SamplerState) -> SamplerView {
     let banks = &s.banks;
     let built = BankView {

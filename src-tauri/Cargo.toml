@@ -32,6 +32,8 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 midir = "0.11"
 # OSC remote control (MIT/Apache).
 rosc = "0.11"
+# The phone remote's key, from the system's random source (MIT/Apache).
+getrandom = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The MIDI thread's run loop, where CoreMIDI reports devices coming and going (MIT/Apache).

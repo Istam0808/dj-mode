@@ -11,6 +11,8 @@ mod db;
 mod import;
 mod library;
 mod lists;
+mod net;
+mod remote;
 mod presets;
 mod recorder;
 mod sampler;
@@ -81,6 +83,7 @@ pub struct AppState {
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
     /// The live stream under way, if any.
     pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
+    pub remote: remote::Remote,
     pub paths: Paths,
 }
 
@@ -151,6 +154,7 @@ pub fn run() {
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
                 broadcast: Mutex::new(None),
+                remote: remote::Remote::default(),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -158,6 +162,7 @@ pub fn run() {
             control::clock::start(app.handle().clone());
             timecode::start(&app.state::<AppState>());
             control::osc::start(app.handle().clone());
+            remote::apply(app.handle());
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
@@ -171,6 +176,7 @@ pub fn run() {
                 save_changed_cues(&st, &snapshot.decks);
                 recorder::tick(&handle, &snapshot);
                 broadcast::tick(&handle, &snapshot);
+                remote::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
@@ -271,6 +277,10 @@ pub fn run() {
             broadcast::broadcast_stop,
             broadcast::broadcast_settings,
             broadcast::set_broadcast_settings,
+            remote::remote_get,
+            remote::remote_set,
+            remote::remote_new_key,
+            remote::remote_decks,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,
@@ -282,6 +292,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 recorder::shutdown(app);
                 broadcast::shutdown(app);
+                remote::shutdown(app);
             }
         });
 }

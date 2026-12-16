@@ -4,7 +4,7 @@
 //! titles as they come in.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::recorder::{DeckNow, Tracklist};
+use crate::net::{base64, lan_ip};
 use crate::AppState;
 
 type CmdResult<T> = Result<T, String>;
@@ -151,22 +152,6 @@ fn format_name(f: CastFormat) -> &'static str {
         CastFormat::Aac => "AAC",
         CastFormat::Mp3 => "MP3",
     }
-}
-
-pub fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s
 }
 
 fn enc(s: &str) -> String {
@@ -611,15 +596,6 @@ now();setInterval(now,5000);
     )
 }
 
-/// This computer's address on the local network (no packet is sent:
-/// connecting a UDP socket only picks the route).
-pub fn lan_ip() -> Option<IpAddr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
-}
-
 // ------------------------------------------------------------ session --
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1057,14 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn base64_as_http_wants_it() {
-        assert_eq!(base64(b"source:hackme"), "c291cmNlOmhhY2ttZQ==");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"abc"), "YWJj");
-        assert_eq!(base64(b""), "");
-    }
-
-    #[test]
     fn icecast_takes_the_stream_by_put() {
         let (port, h) = fake(vec!["HTTP/1.1 100 Continue\r\n\r\n"], 4);
         let s = CastSettings { name: "Ночной эфир".into(), genre: "House".into(), ..server(Target::Icecast, port) };
@@ -1260,12 +1228,5 @@ mod tests {
         }
         assert_eq!(hub.listeners(), 0);
         hub.stop();
-    }
-
-    #[test]
-    fn lan_address_is_not_the_loopback() {
-        if let Some(ip) = lan_ip() {
-            assert!(!ip.is_loopback() && !ip.is_unspecified());
-        }
     }
 }

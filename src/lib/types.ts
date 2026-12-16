@@ -508,9 +508,29 @@ export type ControlUi =
   | { kind: "browse"; by: number }
   | { kind: "load"; deck: number }
   | { kind: "loadFree" }
+  | { kind: "loadPath"; deck: number; path: string }
   | { kind: "sandbox"; on: boolean }
   | { kind: "broadcast"; on: boolean }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
+
+/** A phone or tablet connected as a remote. */
+export interface RemotePhone {
+  id: number;
+  ip: string;
+  device: string;
+}
+
+export interface RemoteView {
+  enabled: boolean;
+  port: number;
+  /** What the QR code holds (with the key). */
+  link: string | null;
+  /** No network: only this computer can connect. */
+  offline: boolean;
+  listening: boolean;
+  error: string | null;
+  phones: RemotePhone[];
+}
 
 export type MidiKind = "note" | "cc" | "pitch";
 export type MidiMode = "button" | "fader" | "twos" | "offset" | "sign";

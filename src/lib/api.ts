@@ -28,6 +28,7 @@ import type {
   PoiInfo,
   RecordFormat,
   RecordSettings,
+  RemoteView,
   RecordSource,
   SampleMode,
   SamplerAction,
@@ -307,6 +308,18 @@ export const api = {
   },
   setBroadcastSettings(settings: CastSettings) {
     return invoke<void>("set_broadcast_settings", { settings });
+  },
+  remoteGet() {
+    return invoke<RemoteView>("remote_get");
+  },
+  remoteSet(enabled: boolean, port: number) {
+    return invoke<RemoteView>("remote_set", { enabled, port });
+  },
+  remoteNewKey() {
+    return invoke<RemoteView>("remote_new_key");
+  },
+  remoteDecks(decks: number) {
+    invoke("remote_decks", { decks }).catch(report);
   },
 
   sampler(action: SamplerAction) {
