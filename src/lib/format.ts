@@ -38,3 +38,55 @@ export function keysCompatible(a: string | null | undefined, b: string | null | 
   const d = Math.abs(x[0] - y[0]);
   return d === 1 || d === 11;
 }
+
+// ------------------------------------------------------------------ keys --
+
+const PITCH_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/** Pitch class (0 = C) of a Camelot key's relative major, and its mode. */
+function camelotRoot(code: string | null | undefined): { major: number; minor: boolean } | null {
+  const c = camelot(code);
+  if (!c || c[0] < 1 || c[0] > 12) return null;
+  return { major: ((((c[0] - 8) * 7) % 12) + 12) % 12, minor: c[1] === "A" };
+}
+
+/** How many semitones a deck moves the pitch: the key shift plus, without
+ * key lock, the pitch change that comes with the tempo. */
+export function pitchSemitones(d: { tempo: number; keyLock: boolean; keyShift: number } | null | undefined): number {
+  if (!d) return 0;
+  return d.keyShift + (d.keyLock ? 0 : 12 * Math.log2(Math.max(0.01, 1 + d.tempo)));
+}
+
+/** The key you hear after moving the pitch by `semitones` (to the nearest key). */
+export function shiftedKey(code: string | null | undefined, semitones: number): { camelot: string; name: string } | null {
+  const k = camelotRoot(code);
+  if (!k) return null;
+  const major = (((k.major + Math.round(semitones)) % 12) + 12) % 12;
+  const num = ((((major * 7) % 12) + 7) % 12) + 1;
+  const root = k.minor ? (major + 9) % 12 : major;
+  return { camelot: `${num}${k.minor ? "A" : "B"}`, name: PITCH_NAMES[root] + (k.minor ? "m" : "") };
+}
+
+/** Key shift that puts a deck in the same Camelot key as the target deck
+ * (the relative major/minor counts as the same key). */
+export function keyMatchShift(
+  own: string | null | undefined,
+  ownDeck: { tempo: number; keyLock: boolean },
+  target: string | null | undefined,
+  targetDeck: { tempo: number; keyLock: boolean; keyShift: number },
+): number | null {
+  const a = camelotRoot(own);
+  const b = camelotRoot(target);
+  if (!a || !b) return null;
+  const want = b.major + pitchSemitones(targetDeck);
+  const have = a.major + pitchSemitones({ ...ownDeck, keyShift: 0 });
+  const d = want - have;
+  return Math.round((d - 12 * Math.round(d / 12)) * 100) / 100;
+}
+
+export function formatShift(semitones: number): string {
+  if (Math.abs(semitones) < 0.005) return "0";
+  const v = Math.abs(semitones);
+  const text = Math.abs(v - Math.round(v)) < 0.005 ? String(Math.round(v)) : v.toFixed(1);
+  return (semitones > 0 ? "+" : "−") + text;
+}

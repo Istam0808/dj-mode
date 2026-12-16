@@ -35,6 +35,10 @@ pub enum DeckCmd {
     SetBend(f64),
     SetSync(bool),
     SetQuantize(bool),
+    /// Keep the pitch when the tempo changes (master tempo).
+    SetKeyLock(bool),
+    /// Pitch shift in semitones (−12…12), independent of tempo.
+    SetKeyShift(f64),
     /// Hot cue pad: jump to it, or set it if the slot is empty.
     HotCue(usize),
     HotCueDelete(usize),

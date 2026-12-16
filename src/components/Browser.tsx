@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { folderName, formatBpm, formatTime, keysCompatible } from "../lib/format";
+import { folderName, formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey } from "../lib/store";
 import type { LibraryTrack } from "../lib/types";
 
@@ -40,9 +40,12 @@ function useReference() {
     return playing >= 0 ? playing : -1;
   });
   const tempo = useStore((s) => (ref >= 0 ? s.status?.decks[ref]?.tempo ?? 0 : 0));
+  const semitones = useStore((s) => (ref >= 0 ? pitchSemitones(s.status?.decks[ref]) : 0));
   if (ref < 0) return null;
   const d = decks[ref];
-  return { bpm: d.bpm ? d.bpm * (1 + tempo) : null, camelot: d.camelot };
+  // Match against the key being heard, after key shift / tempo.
+  const camelot = shiftedKey(d.camelot, semitones)?.camelot ?? d.camelot;
+  return { bpm: d.bpm ? d.bpm * (1 + tempo) : null, camelot };
 }
 
 export function Browser() {

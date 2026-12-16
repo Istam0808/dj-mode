@@ -14,8 +14,8 @@ interface Binding {
 }
 
 const deckKeys = [
-  { play: "KeyF", cue: "KeyD", sync: "KeyS", loop: "KeyR", back: "KeyQ", fwd: "KeyW", slow: "KeyZ", fast: "KeyX", cues: ["Digit1", "Digit2", "Digit3", "Digit4"] },
-  { play: "KeyJ", cue: "KeyK", sync: "KeyL", loop: "KeyU", back: "KeyO", fwd: "KeyP", slow: "KeyN", fast: "KeyM", cues: ["Digit7", "Digit8", "Digit9", "Digit0"] },
+  { play: "KeyF", cue: "KeyD", sync: "KeyS", loop: "KeyR", keyLock: "KeyE", back: "KeyQ", fwd: "KeyW", slow: "KeyZ", fast: "KeyX", cues: ["Digit1", "Digit2", "Digit3", "Digit4"] },
+  { play: "KeyJ", cue: "KeyK", sync: "KeyL", loop: "KeyU", keyLock: "KeyI", back: "KeyO", fwd: "KeyP", slow: "KeyN", fast: "KeyM", cues: ["Digit7", "Digit8", "Digit9", "Digit0"] },
 ];
 
 const KEY_NAMES: Record<string, string> = {
@@ -59,6 +59,12 @@ function bindings(): Binding[] {
         label: "Авто-луп вкл/выкл",
         group: g,
         down: () => api.deck(deck, { type: "autoLoop", value: st().deckUi[deck].loopBeats }),
+      },
+      {
+        code: k.keyLock,
+        label: "Key Lock вкл/выкл",
+        group: g,
+        down: () => api.deck(deck, { type: "setKeyLock", value: !live.status?.decks[deck]?.keyLock }),
       },
       { code: k.back, label: "Прыжок назад", group: g, down: () => api.deck(deck, { type: "beatJump", value: -st().deckUi[deck].jumpBeats }) },
       { code: k.fwd, label: "Прыжок вперёд", group: g, down: () => api.deck(deck, { type: "beatJump", value: st().deckUi[deck].jumpBeats }) },

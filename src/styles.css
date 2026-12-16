@@ -281,15 +281,30 @@ canvas.vu {
   gap: 1px;
 }
 
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .key-badge {
   font-family: var(--font-num);
   font-weight: 700;
   font-size: 13px;
   padding: 2px 7px;
+  border: 1px solid transparent;
   border-radius: 5px;
   background: var(--raised);
   min-width: 38px;
   text-align: center;
+}
+
+.key-badge:disabled {
+  opacity: 1;
+}
+
+.key-badge:not(:disabled):hover {
+  border-color: var(--line);
 }
 
 .key-badge.match {
@@ -297,10 +312,46 @@ canvas.vu {
   color: var(--green);
 }
 
+/* Shifted away from the track's own key. */
+.key-badge.shifted {
+  border-color: var(--deck);
+}
+
+.key-step {
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.key-step:not(:disabled):hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
 .key-name {
+  display: flex;
+  gap: 4px;
   font-size: 10px;
   color: var(--muted);
   height: 12px;
+  line-height: 12px;
+}
+
+.key-shift {
+  padding: 0 3px;
+  border: none;
+  border-radius: 3px;
+  background: var(--deck);
+  color: #08090d;
+  font-family: var(--font-num);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
 }
 
 .deck-bpm {
@@ -579,7 +630,8 @@ canvas.vu {
   gap: 1px;
 }
 
-.knob svg {
+.knob-hit {
+  display: flex;
   cursor: ns-resize;
   touch-action: none;
 }

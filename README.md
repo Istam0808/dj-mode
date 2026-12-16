@@ -1,7 +1,7 @@
 # DJ Mode
 
 Программа для диджеинга под **macOS** и **Windows**: две деки, микшер, синхронизация по BPM,
-хот-кью, лупы, цветные волны, браузер музыки. Открытый исходный код.
+Key Lock и сдвиг тональности, хот-кью, лупы, цветные волны, браузер музыки. Открытый исходный код.
 
 > Проект в активной разработке. План — в [ROADMAP.md](ROADMAP.md).
 
@@ -13,6 +13,7 @@
 | Аудиодвижок | Rust + [cpal](https://github.com/RustAudio/cpal) | Звук в реальном времени без сборщика мусора: CoreAudio (Mac), WASAPI/ASIO (Windows) |
 | Декодирование | [Symphonia](https://github.com/pdeljanov/Symphonia) | MP3, AAC/M4A, FLAC, WAV, AIFF, OGG, ALAC на чистом Rust |
 | Анализ | [RustFFT](https://github.com/ejmahler/RustFFT) | BPM, сетка битов, тональность, цветная волна |
+| Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
 | Теги | [Lofty](https://github.com/Serial-ATA/lofty-rs) | Название, артист, BPM, обложка |
 | Интерфейс | React + TypeScript + Vite | Волны и джоги на Canvas, 60 кадров в секунду |
 
@@ -26,8 +27,9 @@ src/                интерфейс на React
 
 ## Запуск для разработки
 
-Нужны [Rust](https://rustup.rs) (stable) и [Node.js](https://nodejs.org) 20+.
-На Windows — ещё Microsoft C++ Build Tools и WebView2 (в Windows 10/11 уже есть).
+Нужны [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 20+ и компилятор C++:
+на Mac — Xcode Command Line Tools (`xcode-select --install`), на Windows — Microsoft C++ Build Tools
+(они же нужны самому Rust) и WebView2 (в Windows 10/11 уже есть).
 
 ```bash
 npm install
@@ -49,3 +51,6 @@ cargo test -p dj-engine
 ## Лицензия
 
 Двойная лицензия на выбор: [MIT](LICENSE-MIT) или [Apache 2.0](LICENSE-APACHE).
+
+Сторонний код в `crates/dj-engine/vendor/` (Signalsmith Stretch и Signalsmith Linear) распространяется
+по лицензии MIT, тексты лицензий лежат рядом с исходниками.

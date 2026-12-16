@@ -24,11 +24,11 @@
 - [ ] Потоковое чтение очень длинных файлов (часовые миксы, видео) вместо загрузки целиком в память
 - [ ] Пакетный анализ всей библиотеки в фоне
 
-## Этап 2 — исполнение
-- Key Lock / Master Tempo (Signalsmith Stretch), смена тональности, Key Match
-- Slip Mode, Loop Roll, Saved Loops, Slicer, CueLoop
-- Страницы пэдов: Hot Cues, Loop, Loop Roll, BeatJump, Slicer, Keycue
-- Редактор BPM / сетки, Tap
+## Этап 2 — исполнение (в работе)
+- [x] Key Lock / Master Tempo (Signalsmith Stretch), сдвиг тональности ±12 полутонов, Key Match
+- [ ] Slip Mode, Loop Roll, Saved Loops, Slicer, CueLoop
+- [ ] Страницы пэдов: Hot Cues, Loop, Loop Roll, BeatJump, Slicer, Keycue
+- [ ] Редактор BPM / сетки, Tap
 
 ## Этап 3 — эффекты и сэмплер
 - Эффекты деки (Echo, Reverb, Flanger, Phaser, Cut, Loop Roll, Brake, Backspin, Beat Grid…)

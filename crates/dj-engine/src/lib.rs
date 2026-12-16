@@ -19,8 +19,10 @@ mod deck;
 pub mod decode;
 pub mod dsp;
 mod engine;
+mod keylock;
 pub mod meta;
 mod status;
+pub mod stretch;
 pub mod track;
 
 pub use command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};

@@ -16,6 +16,9 @@ export interface DeckSnapshot {
   rate: number;
   sync: boolean;
   quantize: boolean;
+  keyLock: boolean;
+  /** Pitch shift in semitones. */
+  keyShift: number;
   cue: number;
   hotCues: (number | null)[];
   loop: LoopSnapshot | null;
@@ -122,9 +125,9 @@ export interface DeckAnalyzedEvent {
 export type DeckAction =
   | { type: "play" | "pause" | "togglePlay" | "stop" | "cueDown" | "cueUp" }
   | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" }
-  | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "beatJump" | "scratchMove"; value: number }
+  | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "beatJump" | "scratchMove" | "setKeyShift"; value: number }
   | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
-  | { type: "setSync" | "setQuantize" | "scratchTouch" | "setPfl"; value: boolean }
+  | { type: "setSync" | "setQuantize" | "setKeyLock" | "scratchTouch" | "setPfl"; value: boolean }
   | { type: "hotCue" | "hotCueDelete"; value: number }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };

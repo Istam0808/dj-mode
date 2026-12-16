@@ -54,6 +54,8 @@ pub(crate) struct DeckStatus {
     pub rate: AtomicF64,
     pub sync: AtomicBool,
     pub quantize: AtomicBool,
+    pub key_lock: AtomicBool,
+    pub key_shift: AtomicF64,
     pub cue: AtomicF64,
     pub hot_cues: [AtomicF64; HOT_CUES],
     pub loop_in: AtomicF64,
@@ -76,6 +78,8 @@ impl Default for DeckStatus {
             rate: AtomicF64::new(0.0),
             sync: AtomicBool::new(false),
             quantize: AtomicBool::new(true),
+            key_lock: AtomicBool::new(false),
+            key_shift: AtomicF64::new(0.0),
             cue: AtomicF64::new(0.0),
             hot_cues: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
             loop_in: AtomicF64::new(f64::NAN),
@@ -142,6 +146,9 @@ pub struct DeckSnapshot {
     pub rate: f64,
     pub sync: bool,
     pub quantize: bool,
+    pub key_lock: bool,
+    /// Pitch shift in semitones.
+    pub key_shift: f64,
     pub cue: f64,
     pub hot_cues: Vec<Option<f64>>,
     #[serde(rename = "loop")]
@@ -185,6 +192,8 @@ impl Shared {
                     rate: d.rate.get(),
                     sync: d.sync.load(Relaxed),
                     quantize: d.quantize.load(Relaxed),
+                    key_lock: d.key_lock.load(Relaxed),
+                    key_shift: d.key_shift.get(),
                     cue: d.cue.get(),
                     hot_cues: d.hot_cues.iter().map(|c| opt(c.get())).collect(),
                     loop_: if loop_in.is_nan() || loop_out.is_nan() {

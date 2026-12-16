@@ -1,7 +1,16 @@
 import { useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
-import { formatBpm, formatPitch, formatTime, keysCompatible } from "../lib/format";
+import {
+  formatBpm,
+  formatPitch,
+  formatShift,
+  formatTime,
+  keyMatchShift,
+  keysCompatible,
+  pitchSemitones,
+  shiftedKey,
+} from "../lib/format";
 import { useAnimationFrame } from "../lib/hooks";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore } from "../lib/store";
 import { Fader } from "./Fader";
@@ -10,6 +19,17 @@ import { Overview } from "./Overview";
 import { HOT_CUE_COLORS } from "./waveDraw";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
+const KEY_LOCK_KEYS = ["E", "I"];
+
+/** Tempo, key lock and key shift of a deck, for key display. */
+function usePitch(deck: number) {
+  return useStore(
+    useShallow((s) => {
+      const d = s.status?.decks[deck];
+      return { tempo: d?.tempo ?? 0, keyLock: !!d?.keyLock, keyShift: d?.keyShift ?? 0 };
+    }),
+  );
+}
 const JUMP_SIZES = [1, 2, 4, 8, 16, 32];
 
 function beatsLabel(b: number) {
@@ -33,9 +53,17 @@ function LiveText({ get, className }: { get: (now: number) => string; className?
 function DeckHeader({ deck }: { deck: number }) {
   const info = useStore((s) => s.decks[deck]);
   const other = useStore((s) => s.decks[1 - deck]);
-  const tempo = useStore((s) => s.status?.decks[deck]?.tempo ?? 0);
+  const pitch = usePitch(deck);
+  const otherPitch = usePitch(1 - deck);
+  const tempo = pitch.tempo;
   const bpm = info.bpm;
-  const keyMatch = info.camelot && other.camelot && keysCompatible(info.camelot, other.camelot);
+  // The key you actually hear, after key shift and (without key lock) tempo.
+  const heard = shiftedKey(info.camelot, pitchSemitones(pitch));
+  const otherHeard = shiftedKey(other.camelot, pitchSemitones(otherPitch));
+  const keyMatch = !!heard && !!otherHeard && keysCompatible(heard.camelot, otherHeard.camelot);
+  const matchShift = keyMatchShift(info.camelot, pitch, other.camelot, otherPitch);
+  const setShift = (v: number) => api.deck(deck, { type: "setKeyShift", value: Math.max(-12, Math.min(12, v)) });
+  const hasKey = !!info.camelot;
   const title = info.meta?.title || (info.loading ? "Загрузка…" : "Перетащите трек сюда");
   return (
     <header className="deck-head">
@@ -46,9 +74,35 @@ function DeckHeader({ deck }: { deck: number }) {
         </div>
         <div className="artist">{info.error ? <span className="error">{info.error}</span> : info.meta?.artist || " "}</div>
       </div>
-      <div className="deck-key" title={info.key ?? undefined}>
-        <span className={`key-badge ${keyMatch ? "match" : ""}`}>{info.camelot ?? info.meta?.key ?? "—"}</span>
-        <span className="key-name">{info.key ?? ""}</span>
+      <div className="deck-key">
+        <div className="key-row">
+          <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) - 1)} title="Тональность на полтона ниже">
+            ♭
+          </button>
+          <button
+            className={`key-badge ${keyMatch ? "match" : ""} ${pitch.keyShift ? "shifted" : ""}`}
+            disabled={!hasKey || matchShift == null}
+            onClick={() => matchShift != null && setShift(matchShift)}
+            title={
+              hasKey
+                ? `Звучит ${heard?.name ?? ""} (исходно ${info.key ?? "?"}). Клик — Key Match: подогнать тональность к другой деке`
+                : undefined
+            }
+          >
+            {heard?.camelot ?? info.meta?.key ?? "—"}
+          </button>
+          <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) + 1)} title="Тональность на полтона выше">
+            ♯
+          </button>
+        </div>
+        <span className="key-name">
+          {heard?.name ?? ""}
+          {pitch.keyShift !== 0 && (
+            <button className="key-shift" onClick={() => setShift(0)} title="Сбросить сдвиг тональности">
+              {formatShift(pitch.keyShift)}
+            </button>
+          )}
+        </span>
       </div>
       <div className="deck-bpm">
         <span className="bpm-value">{bpm ? formatBpm(bpm * (1 + tempo)) : info.analyzing ? "…" : "—"}</span>
@@ -234,6 +288,7 @@ function Transport({ deck }: { deck: number }) {
         playing: !!d?.playing,
         sync: !!d?.sync,
         quantize: d?.quantize ?? true,
+        keyLock: !!d?.keyLock,
         atCue: !!d && !d.playing && Math.abs(d.position - d.cue) < 0.01,
         hasGrid: d?.bpm != null,
       };
@@ -268,6 +323,13 @@ function Transport({ deck }: { deck: number }) {
         SYNC
       </button>
       <div className="transport-opts">
+        <button
+          className={`tiny ${s.keyLock ? "on" : ""}`}
+          onClick={() => api.deck(deck, { type: "setKeyLock", value: !s.keyLock })}
+          title={`Key Lock (${KEY_LOCK_KEYS[deck]}): темп меняется, тональность — нет`}
+        >
+          KEY
+        </button>
         <button
           className={`tiny ${s.quantize ? "on" : ""}`}
           onClick={() => api.deck(deck, { type: "setQuantize", value: !s.quantize })}
