@@ -17,6 +17,7 @@ import { useAnimationFrame } from "../lib/hooks";
 import { currentSlice, JUMP_PADS, LOOP_SIZES, PAD_PAGES, padDown, padUp, SLICE_STEPS } from "../lib/pads";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
+import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
 import { HOT_CUE_COLORS } from "./waveDraw";
@@ -64,6 +65,8 @@ function DeckHeader({ deck }: { deck: number }) {
   const matchShift = keyMatchShift(info.camelot, pitch, other.camelot, otherPitch);
   const setShift = (v: number) => api.deck(deck, { type: "setKeyShift", value: Math.max(-12, Math.min(12, v)) });
   const hasKey = !!info.camelot;
+  const gridEdit = useStore((s) => s.deckUi[deck].gridEdit);
+  const setDeckUi = useStore((s) => s.setDeckUi);
   const title = info.meta?.title || (info.loading ? "Загрузка…" : "Перетащите трек сюда");
   return (
     <header className="deck-head">
@@ -104,10 +107,15 @@ function DeckHeader({ deck }: { deck: number }) {
           )}
         </span>
       </div>
-      <div className="deck-bpm">
+      <button
+        className={`deck-bpm ${gridEdit ? "open" : ""}`}
+        disabled={!info.meta}
+        onClick={() => setDeckUi(deck, { gridEdit: !gridEdit })}
+        title={`Редактор сетки: BPM, TAP, сдвиг сетки и такта${info.gridEdited ? ". Сетка поправлена вручную" : ""}`}
+      >
         <span className="bpm-value">{bpm ? formatBpm(bpm * (1 + tempo)) : info.analyzing ? "…" : "—"}</span>
-        <span className="bpm-label">BPM</span>
-      </div>
+        <span className="bpm-label">{info.gridEdited ? "BPM ✎" : "BPM"}</span>
+      </button>
     </header>
   );
 }
@@ -570,6 +578,17 @@ function Transport({ deck }: { deck: number }) {
   );
 }
 
+function Controls({ deck }: { deck: number }) {
+  const gridEdit = useStore((s) => s.deckUi[deck].gridEdit);
+  if (gridEdit) return <GridEditor deck={deck} />;
+  return (
+    <>
+      <Pads deck={deck} />
+      <Loops deck={deck} />
+    </>
+  );
+}
+
 export function Deck({ deck }: { deck: number }) {
   const dropTarget = useStore((s) => s.drag != null);
   return (
@@ -585,8 +604,7 @@ export function Deck({ deck }: { deck: number }) {
         <PitchColumn deck={deck} />
         <JogWheel deck={deck} />
         <div className="deck-controls">
-          <Pads deck={deck} />
-          <Loops deck={deck} />
+          <Controls deck={deck} />
         </div>
       </div>
       <Transport deck={deck} />

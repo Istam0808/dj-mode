@@ -85,9 +85,9 @@ pub fn find_audio_files(folder: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Read tags for many files in parallel. BPM and key come from cached
-/// analysis when available, otherwise from the tags.
-pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path) -> Vec<LibraryTrack> {
+/// Read tags for many files in parallel. BPM and key come from a grid set
+/// by hand or cached analysis when available, otherwise from the tags.
+pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: &Path) -> Vec<LibraryTrack> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let chunk = paths.len().div_ceil(threads).max(1);
     let added = now();
@@ -115,6 +115,9 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path) -> Vec<Lib
                             };
                             if let Some(a) = cache::load_analysis(cache_dir, p) {
                                 apply_analysis(&mut t, &a);
+                            }
+                            if let Some(g) = crate::cues::load_grid(data_dir, p) {
+                                t.bpm = Some(g.bpm);
                             }
                             t
                         })

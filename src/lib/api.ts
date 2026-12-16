@@ -27,6 +27,12 @@ export const api = {
   eject(deck: number) {
     return invoke<void>("eject", { deck });
   },
+  setGrid(deck: number, trackId: number, bpm: number, firstBeat: number) {
+    return invoke<void>("set_grid", { deck, trackId, bpm, firstBeat });
+  },
+  resetGrid(deck: number, trackId: number) {
+    return invoke<void>("reset_grid", { deck, trackId });
+  },
   async waveform(deck: number, trackId: number): Promise<Uint8Array> {
     const buf = await invoke<ArrayBuffer>("deck_waveform", { deck, trackId });
     return new Uint8Array(buf);

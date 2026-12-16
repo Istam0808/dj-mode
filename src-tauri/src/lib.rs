@@ -123,6 +123,8 @@ pub fn run() {
             commands::mixer_action,
             commands::load_track,
             commands::eject,
+            commands::set_grid,
+            commands::reset_grid,
             commands::deck_waveform,
             commands::library_get,
             commands::library_add_folder,

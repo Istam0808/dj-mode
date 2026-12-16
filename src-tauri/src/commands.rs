@@ -1,6 +1,6 @@
 //! Commands the web UI invokes, and the events it receives.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
@@ -9,7 +9,7 @@ use dj_engine::analysis::analyze;
 use dj_engine::decode::{decode_file_cancellable, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
-    AudioConfig, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, MixerCmd, StreamInfo, XfAssign,
+    AudioConfig, Beatgrid, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, MixerCmd, StreamInfo, XfAssign,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -95,6 +95,7 @@ pub enum DeckAction {
     SavedLoopDelete(usize),
     BeatJump(f64),
     SetSlip(bool),
+    SetMetronome(bool),
     ScratchTouch(bool),
     ScratchMove(f64),
     SetVolume(f32),
@@ -140,6 +141,7 @@ impl From<DeckAction> for DeckCmd {
             A::SavedLoopDelete(i) => DeckCmd::SavedLoopDelete(i),
             A::BeatJump(b) => DeckCmd::BeatJump(b),
             A::SetSlip(on) => DeckCmd::SetSlip(on),
+            A::SetMetronome(on) => DeckCmd::SetMetronome(on),
             A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
             A::ScratchMove(s) => DeckCmd::ScratchMove(s),
             A::SetVolume(v) => DeckCmd::SetVolume(v),
@@ -211,6 +213,8 @@ struct DeckAnalyzed {
     track_id: u64,
     bpm: Option<f64>,
     first_beat: Option<f64>,
+    /// The grid was set by hand rather than detected.
+    grid_edited: bool,
     key: Option<String>,
     camelot: Option<String>,
     waveform_rate: f64,
@@ -292,21 +296,26 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
                 return;
             }
 
+            // A grid set by hand wins over the detected one.
+            let edited = cues::load_grid(&st.paths.data, &p);
+            let grid = edited.or(analysis.grid);
+
             // Default cue: the first audible beat.
-            let auto_cue = Some(match analysis.grid {
+            let auto_cue = Some(match grid {
                 Some(g) => {
                     let t = g.nearest_beat(analysis.first_sound);
                     if t < 0.0 { t + g.beat_len() } else { t }
                 }
                 None => analysis.first_sound,
             });
-            st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: analysis.grid, auto_cue });
+            st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue });
 
             let event = DeckAnalyzed {
                 deck,
                 track_id,
-                bpm: analysis.grid.map(|g| g.bpm),
-                first_beat: analysis.grid.map(|g| g.first_beat),
+                bpm: grid.map(|g| g.bpm),
+                first_beat: grid.map(|g| g.first_beat),
+                grid_edited: edited.is_some(),
                 key: analysis.key.map(|k| k.name()),
                 camelot: analysis.key.map(|k| k.camelot()),
                 waveform_rate: waveform.rate,
@@ -324,12 +333,79 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             let mut lib = st.library.lock().unwrap();
             if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
                 library::apply_analysis(t, &analysis);
+                if let Some(g) = edited {
+                    t.bpm = Some(g.bpm);
+                }
                 let _ = app.emit("library-track-updated", t.clone());
                 library::save(&st.paths.data, &lib);
             }
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeckGrid {
+    deck: usize,
+    track_id: u64,
+    bpm: Option<f64>,
+    first_beat: Option<f64>,
+    grid_edited: bool,
+}
+
+/// Put `grid` on the deck (if it still holds `track_id`), remember it for the
+/// track (`edited`) or forget the hand-set one, and tell the UI.
+fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: Option<Beatgrid>, edited: bool) -> CmdResult<()> {
+    let path = {
+        let decks = st.decks.lock().unwrap();
+        let slot = &decks[deck];
+        if slot.track_id != track_id {
+            return Err("На деке уже другой трек".into());
+        }
+        slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?
+    };
+    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue: None });
+    cues::save_grid(&st.paths.data, Path::new(&path), if edited { grid } else { None });
+    let _ = app.emit("deck-grid", DeckGrid {
+        deck,
+        track_id,
+        bpm: grid.map(|g| g.bpm),
+        first_beat: grid.map(|g| g.first_beat),
+        grid_edited: edited,
+    });
+
+    // Keep the browser's BPM column in step.
+    let bpm = grid.map(|g| g.bpm);
+    let mut lib = st.library.lock().unwrap();
+    if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
+        if bpm.is_some() && t.bpm != bpm {
+            t.bpm = bpm;
+            let _ = app.emit("library-track-updated", t.clone());
+            library::save(&st.paths.data, &lib);
+        }
+    }
+    Ok(())
+}
+
+/// Correct the beat grid of the track on `deck` by hand. Remembered for the
+/// track and used instead of the detected grid from then on.
+#[tauri::command]
+pub fn set_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id: u64, bpm: f64, first_beat: f64) -> CmdResult<()> {
+    check_deck(deck)?;
+    let grid = Beatgrid { bpm, first_beat };
+    if !cues::valid_grid(grid) {
+        return Err(format!("BPM должен быть от {} до {}", cues::BPM_RANGE.start(), cues::BPM_RANGE.end()));
+    }
+    apply_grid(&app, &state, deck, track_id, Some(grid), true)
+}
+
+/// Go back to the detected beat grid.
+#[tauri::command]
+pub fn reset_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<()> {
+    check_deck(deck)?;
+    let detected = state.decks.lock().unwrap()[deck].analysis.as_ref().and_then(|a| a.grid);
+    apply_grid(&app, &state, deck, track_id, detected, false)
 }
 
 #[tauri::command]
@@ -383,7 +459,7 @@ pub(crate) fn scan_in_background(app: AppHandle, folders: Vec<String>) {
                 "library-scan",
                 ScanProgress { folder: folder.clone(), found: files.len(), done: false },
             );
-            let tracks = library::read_tracks(&files, &folder, &st.paths.cache);
+            let tracks = library::read_tracks(&files, &folder, &st.paths.cache, &st.paths.data);
             {
                 let mut lib = st.library.lock().unwrap();
                 library::merge_folder(&mut lib, &folder, tracks);
@@ -436,6 +512,7 @@ mod tests {
     #[test]
     fn parses_slip_and_roll_actions() {
         assert!(matches!(cmd(r#"{"type":"setSlip","value":true}"#), DeckCmd::SetSlip(true)));
+        assert!(matches!(cmd(r#"{"type":"setMetronome","value":true}"#), DeckCmd::SetMetronome(true)));
         assert!(matches!(cmd(r#"{"type":"loopRoll","value":0.25}"#), DeckCmd::LoopRoll(b) if b == 0.25));
         assert!(matches!(cmd(r#"{"type":"loopRollEnd"}"#), DeckCmd::LoopRollEnd));
         assert!(matches!(cmd(r#"{"type":"hotCueRelease","value":3}"#), DeckCmd::HotCueRelease(3)));

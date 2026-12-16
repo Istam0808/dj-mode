@@ -58,6 +58,7 @@ pub(crate) struct DeckStatus {
     pub key_shift: AtomicF64,
     pub slip: AtomicBool,
     pub slip_position: AtomicF64,
+    pub metronome: AtomicBool,
     pub roll: AtomicF64,
     pub slice: AtomicF64,
     pub saved_in: [AtomicF64; SAVED_LOOPS],
@@ -88,6 +89,7 @@ impl Default for DeckStatus {
             key_shift: AtomicF64::new(0.0),
             slip: AtomicBool::new(false),
             slip_position: AtomicF64::new(f64::NAN),
+            metronome: AtomicBool::new(false),
             roll: AtomicF64::new(f64::NAN),
             slice: AtomicF64::new(f64::NAN),
             saved_in: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
@@ -172,6 +174,7 @@ pub struct DeckSnapshot {
     /// Where the track will carry on when the temporary action (slip, loop
     /// roll) ends, in seconds.
     pub slip_position: Option<f64>,
+    pub metronome: bool,
     /// Size of the loop roll being held, in beats.
     pub roll: Option<f64>,
     /// Slicer pad being held.
@@ -224,6 +227,7 @@ impl Shared {
                     key_shift: d.key_shift.get(),
                     slip: d.slip.load(Relaxed),
                     slip_position: opt(d.slip_position.get()),
+                    metronome: d.metronome.load(Relaxed),
                     roll: opt(d.roll.get()),
                     slice: opt(d.slice.get()).map(|i| i as usize),
                     cue: d.cue.get(),

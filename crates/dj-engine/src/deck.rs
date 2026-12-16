@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::command::{DeckCmd, XfAssign};
 use crate::dsp::{db_to_gain, eq_knob_gain, DjFilter, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
+use crate::metronome::Metronome;
 use crate::status::DeckStatus;
 use crate::track::{Beatgrid, Track};
 use crate::command::CuePoint;
@@ -131,6 +132,7 @@ pub(crate) struct Deck {
     pub xf: XfAssign,
     eq: IsolatorEq,
     filt: DjFilter,
+    met: Metronome,
 
     out_sr: f64,
 }
@@ -184,6 +186,7 @@ impl Deck {
             xf,
             eq: IsolatorEq::new(sr),
             filt: DjFilter::new(sr),
+            met: Metronome::new(sr),
             out_sr: sr,
         };
         d.set_sample_rate(sr);
@@ -699,6 +702,7 @@ impl Deck {
                     self.jump(p);
                 }
             }
+            DeckCmd::SetMetronome(on) => self.met.on = on,
             DeckCmd::SetSlip(on) => {
                 self.slip = on;
                 if !on {
@@ -756,6 +760,8 @@ impl Deck {
         let speed = (1.0 + self.tempo) * (1.0 + self.bend);
         let end = track.frames as f64;
         let lp = self.active_loop();
+        let tsr = track.sample_rate as f64;
+        self.met.begin(self.grid.map(|g| (g.first_beat * tsr, g.beat_len() * tsr)));
         if self.playing {
             let d = (out.len() / 2) as f64 * base * speed;
             if let Some(g) = &mut self.slip_ghost {
@@ -782,13 +788,13 @@ impl Deck {
             let transpose = if self.key_lock { shift } else { shift * speed };
             self.kl.set_transpose(transpose as f32);
             let v = speed * base;
-            for chunk in out.chunks_mut(keylock::CHUNK * 2) {
+            for (c, chunk) in out.chunks_mut(keylock::CHUNK * 2).enumerate() {
                 let mut advanced = 0.0;
-                for _ in 0..chunk.len() / 2 {
+                for j in 0..chunk.len() / 2 {
                     if !self.playing {
                         break;
                     }
-                    self.advance(v, end);
+                    self.step(v, end, c * keylock::CHUNK + j);
                     advanced += v;
                 }
                 self.kl.render(&track, chunk, base, speed, advanced, lp);
@@ -823,11 +829,12 @@ impl Deck {
         ];
         self.eq.process(out, eq);
         self.filt.process(out, self.filter);
+        self.met.mix(out);
     }
 
     fn render_varispeed(&mut self, track: &Track, out: &mut [f32], play_step: f64, end: f64) {
         let chase = 1.0 / (SCRATCH_CHASE_SECS * self.out_sr);
-        for frame in out.chunks_exact_mut(2) {
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
             let v = if self.scratching {
                 let desired = (self.scratch_target - self.pos) * chase;
                 self.scratch_vel += (desired - self.scratch_vel) * self.scratch_smooth;
@@ -849,13 +856,23 @@ impl Deck {
             frame[1] = r;
 
             if v != 0.0 {
-                if let Some(unwrapped) = self.advance(v, end) {
+                if let Some(unwrapped) = self.step(v, end, i) {
                     // Loop wrap: fade out what would have followed.
                     self.capture_from(track, unwrapped, v, self.xf_len);
                 }
             }
             self.prev_v = v;
         }
+    }
+
+    /// `advance` for output frame `frame` of the block, letting the
+    /// metronome click on any beat passed.
+    #[inline]
+    fn step(&mut self, v: f64, end: f64, frame: usize) -> Option<f64> {
+        let from = self.pos;
+        let unwrapped = self.advance(v, end);
+        self.met.moved(from, unwrapped.unwrap_or(self.pos), frame);
+        unwrapped
     }
 
     /// Move the playhead by `v` frames, wrapping at the loop end and
@@ -1024,6 +1041,7 @@ impl Deck {
         s.key_lock.store(self.key_lock, Relaxed);
         s.key_shift.set(self.key_shift);
         s.slip.store(self.slip, Relaxed);
+        s.metronome.store(self.met.on, Relaxed);
         let ghost = self.slip_ghost.or(self.roll_ghost);
         s.slip_position.set(ghost.map_or(f64::NAN, |g| g.pos / tsr));
         let (roll, slice) = match self.momentary {
@@ -1637,5 +1655,58 @@ mod tests {
         d.handle(DeckCmd::ScratchTouch(false));
         capture(&mut d, 0.05);
         assert!(d.kl.active);
+    }
+
+    // --------------------------------------------------------- metronome --
+
+    /// Times (seconds of output) where clicks start in a quiet track.
+    fn click_onsets(d: &mut Deck, secs: f64) -> Vec<f64> {
+        let out = capture(d, secs);
+        let mut onsets = Vec::new();
+        let mut quiet = usize::MAX;
+        for (i, s) in out.iter().enumerate() {
+            if s.abs() > 1e-4 {
+                if quiet > (0.05 * SR) as usize {
+                    onsets.push(i as f64 / SR);
+                }
+                quiet = 0;
+            } else {
+                quiet = quiet.saturating_add(1);
+            }
+        }
+        onsets
+    }
+
+    #[test]
+    fn metronome_follows_grid_and_tempo() {
+        for (tempo, key_lock) in [(0.0, false), (0.25, false), (0.25, true)] {
+            let mut d = deck_with(6.0, |_| 0.0);
+            let id = d.track.as_ref().unwrap().id;
+            d.handle(DeckCmd::SetBeatgrid {
+                track_id: id,
+                grid: Some(Beatgrid { bpm: 120.0, first_beat: 0.1 }),
+                auto_cue: None,
+            });
+            d.handle(DeckCmd::SetTempo(tempo));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            d.handle(DeckCmd::SetMetronome(true));
+            d.handle(DeckCmd::Play);
+            let onsets = click_onsets(&mut d, 2.0);
+            let expect: Vec<f64> = (0..).map(|k| (0.1 + k as f64 * 0.5) / (1.0 + tempo)).take_while(|&t| t < 1.95).collect();
+            assert_eq!(onsets.len(), expect.len(), "tempo {tempo} kl {key_lock}: {onsets:?}");
+            for (a, b) in onsets.iter().zip(&expect) {
+                assert!((a - b).abs() < 0.001, "tempo {tempo} kl {key_lock}: {onsets:?} vs {expect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn metronome_is_quiet_when_off_or_paused() {
+        let mut d = deck_with(3.0, |_| 0.0);
+        d.handle(DeckCmd::Play);
+        assert!(click_onsets(&mut d, 1.0).is_empty());
+        d.handle(DeckCmd::Pause);
+        d.handle(DeckCmd::SetMetronome(true));
+        assert!(click_onsets(&mut d, 1.0).is_empty());
     }
 }

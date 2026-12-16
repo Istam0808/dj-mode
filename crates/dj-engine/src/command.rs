@@ -105,6 +105,8 @@ pub enum DeckCmd {
     /// Slip mode: scratching, held hot cues and loops become temporary, and
     /// the track keeps running underneath.
     SetSlip(bool),
+    /// Click on every beat of the grid (for checking it by ear).
+    SetMetronome(bool),
     /// Hand on the platter (vinyl mode): the jog takes over the playhead.
     ScratchTouch(bool),
     /// Platter movement while touched, in seconds of audio.

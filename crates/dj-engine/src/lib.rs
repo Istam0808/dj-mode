@@ -21,6 +21,7 @@ pub mod dsp;
 mod engine;
 mod keylock;
 pub mod meta;
+mod metronome;
 mod status;
 pub mod stretch;
 pub mod track;

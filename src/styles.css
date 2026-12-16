@@ -359,6 +359,118 @@ canvas.vu {
   flex-direction: column;
   align-items: flex-end;
   min-width: 70px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+}
+
+.deck-bpm:hover:not(:disabled),
+.deck-bpm.open {
+  border-color: var(--line);
+  background: var(--panel-2);
+}
+
+.deck-bpm.open .bpm-label {
+  color: var(--deck);
+}
+
+.deck-bpm:disabled {
+  opacity: 1;
+}
+
+/* Beat grid editor (in place of the pads). */
+.grid-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.grid-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+}
+
+.grid-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--deck);
+}
+
+.grid-source {
+  flex: 1;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+}
+
+.grid-source.edited {
+  color: var(--muted);
+}
+
+.grid-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  align-items: center;
+}
+
+.grid-row .small {
+  padding: 0 4px;
+  min-width: 0;
+}
+
+.grid-row.two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.grid-row.labeled {
+  grid-template-columns: 34px 1fr 1fr 58px;
+}
+
+.grid-bpm {
+  grid-column: span 2;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.grid-bpm:focus {
+  outline: none;
+  border-color: var(--deck);
+}
+
+.grid-tap {
+  grid-column: span 3;
+  font-family: var(--font-num);
+  letter-spacing: 0.06em;
+}
+
+.grid-tap:active:not(:disabled) {
+  background: color-mix(in srgb, var(--deck) 30%, var(--panel-2));
+  border-color: var(--deck);
+}
+
+.grid-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+  text-align: center;
 }
 
 .bpm-value {

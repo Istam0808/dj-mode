@@ -22,6 +22,7 @@ export interface DeckSnapshot {
   slip: boolean;
   /** Where the track carries on when the slip action or loop roll ends. */
   slipPosition: number | null;
+  metronome: boolean;
   /** Size of the loop roll being held, in beats. */
   roll: number | null;
   /** Slicer pad being held. */
@@ -124,10 +125,20 @@ export interface DeckAnalyzedEvent {
   trackId: number;
   bpm: number | null;
   firstBeat: number | null;
+  gridEdited: boolean;
   key: string | null;
   camelot: string | null;
   waveformRate: number;
   loudnessDb: number;
+}
+
+/** Grid put on a deck by hand or reset to the detected one. */
+export interface DeckGridEvent {
+  deck: number;
+  trackId: number;
+  bpm: number | null;
+  firstBeat: number | null;
+  gridEdited: boolean;
 }
 
 export type DeckAction =
@@ -135,7 +146,7 @@ export type DeckAction =
   | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" | "loopRollEnd" }
   | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "loopRoll" | "beatJump" | "scratchMove" | "setKeyShift"; value: number }
   | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
-  | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "scratchTouch" | "setPfl"; value: boolean }
+  | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "setMetronome" | "scratchTouch" | "setPfl"; value: boolean }
   | { type: "hotCue" | "hotCueRelease" | "hotCueDelete"; value: number }
   | { type: "savedLoop" | "savedLoopJump" | "savedLoopDelete"; value: number }
   | { type: "slice"; value: { index: number; beats: number } }

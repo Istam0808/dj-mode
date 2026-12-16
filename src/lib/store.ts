@@ -6,6 +6,7 @@ import { api } from "./api";
 import type {
   CrossfaderCurve,
   DeckAnalyzedEvent,
+  DeckGridEvent,
   DeckLoadedEvent,
   EngineSnapshot,
   Library,
@@ -50,6 +51,8 @@ export interface DeckInfo {
   error: string | null;
   bpm: number | null;
   firstBeat: number;
+  /** The grid was set by hand. */
+  gridEdited: boolean;
   key: string | null;
   camelot: string | null;
   waveform: Uint8Array | null;
@@ -65,6 +68,7 @@ const emptyDeck = (): DeckInfo => ({
   error: null,
   bpm: null,
   firstBeat: 0,
+  gridEdited: false,
   key: null,
   camelot: null,
   waveform: null,
@@ -88,6 +92,8 @@ export interface DeckUi {
   padPage: PadPage;
   /** Slicer step, in beats. */
   sliceBeats: number;
+  /** Beat grid editor open in place of the pads. */
+  gridEdit: boolean;
 }
 
 export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
@@ -136,7 +142,7 @@ export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1 })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, gridEdit: false })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,
@@ -257,11 +263,18 @@ export async function startBridge() {
       analyzing: false,
       bpm: p.bpm,
       firstBeat: p.firstBeat ?? 0,
+      gridEdited: p.gridEdited,
       key: p.key,
       camelot: p.camelot,
       waveform,
       waveformRate: p.waveformRate,
     });
+  });
+
+  await listen<DeckGridEvent>("deck-grid", (e) => {
+    const p = e.payload;
+    if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
+    patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, gridEdited: p.gridEdited });
   });
 
   await listen<{ deck: number; path: string; message: string }>("deck-error", (e) => {
