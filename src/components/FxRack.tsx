@@ -1,7 +1,19 @@
 // Three effect slots for a deck or the master: pick an effect, switch it on,
 // turn its two knobs.
 import { useEffect, useRef, useState } from "react";
-import { FX_SLOTS, fxChoices, fxDef, paramText, sendFx, type FxKind, type FxParam, type FxSlotUi, type FxTarget } from "../lib/fx";
+import {
+  FX_SLOTS,
+  fxChoices,
+  fxDef,
+  paramText,
+  presetSlots,
+  sendFx,
+  syncFx,
+  type FxKind,
+  type FxParam,
+  type FxSlotUi,
+  type FxTarget,
+} from "../lib/fx";
 import { DECK_COLORS, useStore } from "../lib/store";
 import { Knob } from "./Knob";
 
@@ -13,6 +25,85 @@ export function FxRack({ target }: { target: FxTarget }) {
       {Array.from({ length: FX_SLOTS }, (_, slot) => (
         <FxSlot key={slot} target={target} slot={slot} />
       ))}
+      <FxPresets target={target} />
+    </div>
+  );
+}
+
+/** Save the three slots under a name, or put a saved setup back. */
+function FxPresets({ target }: { target: FxTarget }) {
+  const presets = useStore((s) => s.fxPresets);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+
+  const current = () => {
+    const st = useStore.getState();
+    return target === "master" ? st.masterFx : st.deckUi[target].fx;
+  };
+  const apply = (i: number) => {
+    const slots = presetSlots(target, presets[i]);
+    const st = useStore.getState();
+    if (target === "master") useStore.setState({ masterFx: slots });
+    else st.setDeckUi(target, { fx: slots });
+    syncFx(target, slots);
+    setOpen(false);
+  };
+  const save = () => {
+    const n = name.trim();
+    if (!n) return;
+    const slots = current().map((s) => ({ kind: s.kind, params: [...s.params] as [number, number] }));
+    const rest = presets.filter((p) => p.name !== n);
+    useStore.getState().saveFxPresets([...rest, { name: n, slots }]);
+    setName("");
+  };
+  const remove = (i: number) => useStore.getState().saveFxPresets(presets.filter((_, j) => j !== i));
+
+  return (
+    <div className="fx-presets" ref={box}>
+      <button className="fx-presets-btn" onClick={() => setOpen(!open)} title="Пресеты эффектов" aria-haspopup="menu" aria-expanded={open}>
+        ★
+      </button>
+      {open && (
+        <div className="fx-presets-menu" role="menu">
+          {presets.length === 0 && <p className="fx-presets-empty">Пресетов пока нет</p>}
+          {presets.map((p, i) => (
+            <div key={p.name} className="fx-preset">
+              <button
+                className="fx-preset-name"
+                role="menuitem"
+                onClick={() => apply(i)}
+                title={p.slots.map((s) => fxDef(s.kind)?.label ?? "—").join(" · ")}
+              >
+                {p.name}
+              </button>
+              <button className="fx-preset-del" onClick={() => remove(i)} title={`Удалить «${p.name}»`}>
+                ×
+              </button>
+            </div>
+          ))}
+          <form
+            className="fx-preset-save"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save();
+            }}
+          >
+            <input value={name} maxLength={40} placeholder="Название" onChange={(e) => setName(e.target.value)} />
+            <button type="submit" disabled={!name.trim()} title="Сохранить текущие три слота (то же название — заменить)">
+              Сохранить
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -137,7 +228,7 @@ function ParamKnob({
         label={text}
         color={color}
         size={28}
-        title={`${param.label}: ${text} доли`}
+        title={param.labels ? `${param.label}: ${text}` : `${param.label}: ${text} доли`}
       />
     );
   }

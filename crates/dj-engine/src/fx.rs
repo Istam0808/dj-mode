@@ -30,6 +30,40 @@ pub enum FxKind {
     Brake,
     /// Spins the deck backwards to a stop. Params: length in beats.
     Backspin,
+    /// Gate on a pattern of sixteenths over a bar. Params: depth, pattern
+    /// (index into [`GATE_PATTERNS`]).
+    Gate,
+    /// Echo bouncing left and right. Params: strength, length in beats.
+    PingPong,
+    /// Auto-wah sweeping in time. Params: strength, period in beats.
+    Wah,
+    /// Auto-pan in time. Params: strength, period in beats.
+    Pan,
+    /// Tape stop: slows the deck to a standstill while on, and spins it
+    /// back up when switched off. Params: length in beats.
+    Tape,
+}
+
+/// Gate patterns: sixteenths over one bar, `x` open.
+pub const GATE_PATTERNS: [u16; 6] = [
+    mask(b"x.x.x.x.x.x.x.x."),
+    mask(b"xx.xx.xx.xx.xx.x"),
+    mask(b"xxx.xxx.xxx.x.x."),
+    mask(b"x..x..x..x..x.x."),
+    mask(b"xx..xx..xxx.x.x."),
+    mask(b"x...x...x.x.xxxx"),
+];
+
+const fn mask(p: &[u8; 16]) -> u16 {
+    let mut m = 0;
+    let mut i = 0;
+    while i < 16 {
+        if p[i] == b'x' {
+            m |= 1 << (15 - i);
+        }
+        i += 1;
+    }
+    m
 }
 
 impl FxKind {
@@ -43,12 +77,17 @@ impl FxKind {
             FxKind::Crush => [0.5, 0.4],
             FxKind::Brake => [2.0, 0.0],
             FxKind::Backspin => [1.0, 0.0],
+            FxKind::Gate => [1.0, 0.0],
+            FxKind::PingPong => [0.5, 0.5],
+            FxKind::Wah => [0.7, 2.0],
+            FxKind::Pan => [0.8, 1.0],
+            FxKind::Tape => [1.0, 0.0],
         }
     }
 
     /// Acts on the deck's playback rather than its sound.
     pub fn transport(self) -> bool {
-        matches!(self, FxKind::Brake | FxKind::Backspin)
+        matches!(self, FxKind::Brake | FxKind::Backspin | FxKind::Tape)
     }
 
     fn clamp(self, index: usize, v: f32) -> f32 {
@@ -57,8 +96,9 @@ impl FxKind {
         }
         let beats = |v: f32| v.clamp(1.0 / 32.0, 32.0);
         match (self, index) {
-            (FxKind::Brake | FxKind::Backspin, 0) => beats(v),
-            (FxKind::Echo | FxKind::Flanger | FxKind::Phaser | FxKind::Cut, 1) => beats(v),
+            (FxKind::Brake | FxKind::Backspin | FxKind::Tape, 0) => beats(v),
+            (FxKind::Echo | FxKind::Flanger | FxKind::Phaser | FxKind::Cut | FxKind::PingPong | FxKind::Wah | FxKind::Pan, 1) => beats(v),
+            (FxKind::Gate, 1) => v.round().clamp(0.0, (GATE_PATTERNS.len() - 1) as f32),
             _ => v.clamp(0.0, 1.0),
         }
     }
@@ -72,14 +112,18 @@ impl FxKind {
             FxKind::Phaser => Some(3),
             FxKind::Cut => Some(4),
             FxKind::Crush => Some(5),
-            FxKind::Brake | FxKind::Backspin => None,
+            FxKind::Gate => Some(6),
+            FxKind::PingPong => Some(7),
+            FxKind::Wah => Some(8),
+            FxKind::Pan => Some(9),
+            FxKind::Brake | FxKind::Backspin | FxKind::Tape => None,
         }
     }
 }
 
-const UNITS: usize = 6;
+const UNITS: usize = 10;
 /// Units that keep sounding after they are switched off.
-const RINGS: [bool; UNITS] = [true, true, false, false, false, false];
+const RINGS: [bool; UNITS] = [true, true, false, false, false, false, false, true, false, false];
 /// Fade in and out of an effect.
 const RAMP_SECS: f32 = 0.01;
 /// A ringing effect this quiet for longer than its longest delay is put to
@@ -257,6 +301,10 @@ struct Units {
     phaser: Phaser,
     cut: Cut,
     crush: Crush,
+    gate: Cut,
+    ping: PingPong,
+    wah: Wah,
+    pan: Pan,
     sr: f32,
 }
 
@@ -269,6 +317,10 @@ impl Units {
             phaser: Phaser::default(),
             cut: Cut { g: 1.0 },
             crush: Crush::default(),
+            gate: Cut { g: 1.0 },
+            ping: PingPong::new(sr),
+            wah: Wah::default(),
+            pan: Pan::default(),
             sr,
         }
     }
@@ -280,7 +332,11 @@ impl Units {
             2 => self.flanger.reset(),
             3 => self.phaser = Phaser::default(),
             4 => self.cut = Cut { g: 1.0 },
-            _ => self.crush = Crush::default(),
+            5 => self.crush = Crush::default(),
+            6 => self.gate = Cut { g: 1.0 },
+            7 => self.ping.reset(),
+            8 => self.wah = Wah::default(),
+            _ => self.pan = Pan::default(),
         }
     }
 
@@ -294,7 +350,11 @@ impl Units {
             2 => self.flanger.run(out, l0, l1, p, beat, sr),
             3 => self.phaser.run(out, l0, l1, p, beat, sr),
             4 => self.cut.run(out, l0, l1, p, beat, sr),
-            _ => self.crush.run(out, l0, l1, p),
+            5 => self.crush.run(out, l0, l1, p),
+            6 => self.gate.pattern(out, l0, l1, p, beat, sr),
+            7 => self.ping.run(out, l0, l1, p, beat, sr),
+            8 => self.wah.run(out, l0, l1, p, beat, sr),
+            _ => self.pan.run(out, l0, l1, p, beat, sr),
         }
     }
 }
@@ -580,6 +640,143 @@ impl Cut {
     }
 }
 
+impl Cut {
+    /// The pattern gate: step `i` of 16 per bar is open if its bit is set.
+    fn pattern(&mut self, out: &mut [f32], l0: f32, l1: f32, p: [f32; 2], beat: Beat, sr: f32) -> f32 {
+        let k = 1.0 - (-1.0 / (0.0015 * sr)).exp();
+        let mask = GATE_PATTERNS[(p[1] as usize).min(GATE_PATTERNS.len() - 1)];
+        let n = out.len() / 2;
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            let step = ((beat.pos + beat.step * i as f64) * 4.0).floor().rem_euclid(16.0) as u32;
+            let open = mask & (1 << (15 - step)) != 0;
+            let target = if open { 1.0 } else { 1.0 - p[0] };
+            self.g += (target - self.g) * k;
+            let gain = 1.0 - level(l0, l1, i, n) * (1.0 - self.g);
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        0.0
+    }
+}
+
+// ------------------------------------------------------------- ping pong --
+
+/// Echo whose repeats alternate left and right: the input goes to the left
+/// line, each line feeds the other.
+struct PingPong {
+    buf: Vec<f32>,
+    w: usize,
+    delay: f32,
+    glide: f32,
+    lp: [f32; 2],
+    hp: [f32; 2],
+    lp_k: f32,
+    hp_k: f32,
+}
+
+impl PingPong {
+    fn new(sr: f32) -> Self {
+        PingPong {
+            buf: vec![0.0; ((ECHO_MAX_SECS * sr) as usize + 4) * 2],
+            w: 0,
+            delay: 0.0,
+            glide: 1.0 - (-1.0 / (0.05 * sr)).exp(),
+            lp: [0.0; 2],
+            hp: [0.0; 2],
+            lp_k: 1.0 - (-2.0 * PI * 7000.0 / sr).exp(),
+            hp_k: 1.0 - (-2.0 * PI * 150.0 / sr).exp(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.lp = [0.0; 2];
+        self.hp = [0.0; 2];
+        self.delay = 0.0;
+    }
+
+    fn run(&mut self, out: &mut [f32], l0: f32, l1: f32, p: [f32; 2], beat: Beat, sr: f32) -> f32 {
+        let cap = self.buf.len() / 2;
+        let target = ((p[1] as f64 * beat.secs) as f32 * sr).clamp(1.0, (cap - 2) as f32);
+        if self.delay == 0.0 {
+            self.delay = target;
+        }
+        let fb = 0.25 + 0.35 * p[0];
+        let wet = 0.35 + 0.6 * p[0];
+        let n = out.len() / 2;
+        let mut peak = 0.0f32;
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            self.delay += (target - self.delay) * self.glide;
+            let lvl = level(l0, l1, i, n);
+            let y = [tap(&self.buf, self.w, self.delay, 0), tap(&self.buf, self.w, self.delay, 1)];
+            let mut f = [0.0; 2];
+            for c in 0..2 {
+                self.lp[c] += (y[c] - self.lp[c]) * self.lp_k;
+                self.hp[c] += (self.lp[c] - self.hp[c]) * self.hp_k;
+                f[c] = self.lp[c] - self.hp[c];
+            }
+            let mono = 0.5 * (frame[0] + frame[1]);
+            self.buf[self.w * 2] = lvl * mono + fb * f[1];
+            self.buf[self.w * 2 + 1] = fb * f[0];
+            frame[0] += wet * y[0];
+            frame[1] += wet * y[1];
+            peak = peak.max(y[0].abs()).max(y[1].abs());
+            self.w = (self.w + 1) % cap;
+        }
+        peak
+    }
+}
+
+// ------------------------------------------------------------------- wah --
+
+/// A resonant band-pass swept up and down in time.
+#[derive(Default)]
+struct Wah {
+    low: [f32; 2],
+    band: [f32; 2],
+}
+
+impl Wah {
+    fn run(&mut self, out: &mut [f32], l0: f32, l1: f32, p: [f32; 2], beat: Beat, sr: f32) -> f32 {
+        let n = out.len() / 2;
+        let damp = 0.35;
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            let lvl = level(l0, l1, i, n);
+            let sweep = tri(cycle(beat.pos + beat.step * i as f64, p[1]));
+            let hz = 350.0 * (2400.0f32 / 350.0).powf(sweep);
+            let f = 2.0 * (PI * hz / sr).sin();
+            for (c, x) in frame.iter_mut().enumerate() {
+                // Chamberlin state-variable filter.
+                let high = *x - self.low[c] - damp * self.band[c];
+                self.band[c] += f * high;
+                self.low[c] += f * self.band[c];
+                let wet = *x * (1.0 - p[0]) + self.band[c] * 1.6 * p[0];
+                *x += lvl * (wet - *x);
+            }
+        }
+        0.0
+    }
+}
+
+// ------------------------------------------------------------------- pan --
+
+#[derive(Default)]
+struct Pan;
+
+impl Pan {
+    fn run(&mut self, out: &mut [f32], l0: f32, l1: f32, p: [f32; 2], beat: Beat, _sr: f32) -> f32 {
+        let n = out.len() / 2;
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+            let lvl = level(l0, l1, i, n);
+            let pan = p[0] * (2.0 * PI * cycle(beat.pos + beat.step * i as f64, p[1])).sin();
+            let (gl, gr) = ((1.0 - pan).min(1.0), (1.0 + pan).min(1.0));
+            frame[0] *= 1.0 - lvl * (1.0 - gl);
+            frame[1] *= 1.0 - lvl * (1.0 - gr);
+        }
+        0.0
+    }
+}
+
 // ----------------------------------------------------------------- crush --
 
 #[derive(Default)]
@@ -696,8 +893,63 @@ mod tests {
     }
 
     #[test]
+    fn gate_follows_its_pattern() {
+        let mut r = rack(FxKind::Gate);
+        r.set_param(0, 1, 3.0); // x..x..x..x..x.x.
+        // A sixteenth at 120 BPM is 125 ms; sample the middle of each.
+        let out = render(&mut r, |_| 1.0, 96000, 0);
+        let open: String = (0..16).map(|s| if out[(s * 6000 + 3000) as usize] > 0.5 { 'x' } else { '.' }).collect();
+        assert_eq!(open, "x..x..x..x..x.x.");
+        r.set_param(0, 1, 99.0);
+        assert_eq!(r.slots[0].params[1], 5.0, "clamped to the last pattern");
+    }
+
+    #[test]
+    fn ping_pong_bounces_left_then_right() {
+        let mut r = rack(FxKind::PingPong);
+        r.set_param(0, 1, 0.5); // 0.25 s
+        let mut buf = vec![0.0f32; 512];
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        // Fade in on silence first, then one click.
+        for b in 0..200 {
+            for (i, f) in buf.chunks_exact_mut(2).enumerate() {
+                let s = if b == 10 && i == 0 { 1.0 } else { 0.0 };
+                f[0] = s;
+                f[1] = s;
+            }
+            r.process(&mut buf, beat(b as f64 * 256.0 / 24000.0, true));
+            left.extend(buf.chunks_exact(2).map(|f| f[0].abs()));
+            right.extend(buf.chunks_exact(2).map(|f| f[1].abs()));
+        }
+        let click = 2560;
+        let at = |v: &[f32], t: f64| v[click + (t * SR) as usize - 3..click + (t * SR) as usize + 4].iter().fold(0.0f32, |a, &b| a.max(b));
+        assert!(at(&left, 0.25) > 0.2 && at(&right, 0.25) < 0.01, "first repeat on the left");
+        assert!(at(&right, 0.5) > 0.03 && at(&left, 0.5) < 0.01, "second on the right");
+    }
+
+    #[test]
+    fn pan_moves_the_sound_from_side_to_side() {
+        let mut r = rack(FxKind::Pan);
+        r.set_param(0, 0, 1.0);
+        r.set_param(0, 1, 1.0); // one beat: 0.5 s
+        let mut buf = vec![0.5f32; 512];
+        let mut sides = Vec::new();
+        for b in 0..100 {
+            buf.fill(0.5);
+            r.process(&mut buf, beat(b as f64 * 256.0 / 24000.0, true));
+            sides.push((buf[0], buf[1]));
+        }
+        // A quarter beat in: all right; three quarters: all left.
+        let q = |beats: f64| sides[(beats * 24000.0 / 256.0).round() as usize];
+        let (l, r1) = q(0.25);
+        assert!(l < 0.05 && r1 > 0.45, "{l} {r1}");
+        let (l, r2) = q(0.75);
+        assert!(l > 0.45 && r2 < 0.05, "{l} {r2}");
+    }
+
+    #[test]
     fn effects_stay_stable_and_fade_out_to_bypass() {
-        for kind in [FxKind::Echo, FxKind::Reverb, FxKind::Flanger, FxKind::Phaser, FxKind::Cut, FxKind::Crush] {
+        for kind in [FxKind::Echo, FxKind::Reverb, FxKind::Flanger, FxKind::Phaser, FxKind::Cut, FxKind::Crush, FxKind::Gate, FxKind::PingPong, FxKind::Wah, FxKind::Pan] {
             let mut r = rack(kind);
             r.set_param(0, 0, 1.0);
             let out = render(&mut r, noise, 48000, 0);

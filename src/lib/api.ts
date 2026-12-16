@@ -1,5 +1,6 @@
 // Typed wrappers around the Tauri commands.
 import { invoke } from "@tauri-apps/api/core";
+import type { FxPreset } from "./fx";
 import type {
   AudioConfig,
   AudioStatus,
@@ -65,6 +66,13 @@ export const api = {
   },
 
   /** `stamp`: local date and time for the file name. Returns the file name. */
+  fxPresets() {
+    return invoke<FxPreset[]>("fx_presets");
+  },
+  setFxPresets(presets: FxPreset[]) {
+    return invoke<FxPreset[]>("set_fx_presets", { presets });
+  },
+
   recordStart(stamp: string) {
     return invoke<string>("record_start", { stamp });
   },

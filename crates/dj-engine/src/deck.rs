@@ -70,10 +70,15 @@ enum Momentary {
 /// Brake or backspin under way.
 #[derive(Clone, Copy, Debug)]
 struct Spin {
-    backspin: bool,
+    kind: FxKind,
     /// Seconds gone and seconds in all.
     t: f64,
     len: f64,
+    /// Speed it gave last.
+    m: f64,
+    /// A tape stop switched off spins back up: from speed, seconds gone,
+    /// seconds in all.
+    release: Option<(f64, f64, f64)>,
 }
 
 /// How fast a backspin starts, backwards, relative to normal speed.
@@ -456,15 +461,27 @@ impl Deck {
                 other.on = false;
             }
         }
+        let Some(kind) = s.kind else { return };
         let len = s.params[0] as f64 * self.beat_len() / (1.0 + self.tempo).max(0.1);
-        self.spin = Some(Spin { backspin: s.kind == Some(FxKind::Backspin), t: 0.0, len });
+        // A tape stop caught while spinning back up slows from where it is.
+        let t = match &self.spin {
+            Some(sp) if kind == FxKind::Tape && sp.kind == FxKind::Tape => (1.0 - sp.m).clamp(0.0, 1.0) * len,
+            _ => 0.0,
+        };
+        self.spin = Some(Spin { kind, t, len, m: 1.0, release: None });
     }
 
-    /// The brake or backspin slot was switched off or emptied: play on.
+    /// The transport effect was switched off or emptied: play on (a tape
+    /// stop spins back up first).
     fn check_spin(&mut self) {
         let on = self.fx.slots.iter().any(|s| s.on && s.kind.is_some_and(FxKind::transport));
-        if !on {
-            self.spin = None;
+        if on {
+            return;
+        }
+        match &mut self.spin {
+            Some(s) if s.release.is_some() => {}
+            Some(s) if s.kind == FxKind::Tape => s.release = Some((s.m, 0.0, (s.len * 0.5).clamp(0.15, 1.0))),
+            _ => self.spin = None,
         }
     }
 
@@ -477,10 +494,26 @@ impl Deck {
             return 1.0;
         }
         let dt = frames as f64 / self.out_sr;
+        if let Some((from, t, len)) = &mut s.release {
+            let x = ((*t + dt * 0.5) / *len).clamp(0.0, 1.0);
+            let m = *from + (1.0 - *from) * x;
+            *t += dt;
+            let done = *t >= *len;
+            s.m = m;
+            if done {
+                self.spin = None;
+            }
+            return m;
+        }
         let x = ((s.t + dt * 0.5) / s.len).clamp(0.0, 1.0);
-        let m = if s.backspin { -BACKSPIN_SPEED * (1.0 - x).powi(2) } else { 1.0 - x };
+        let m = match s.kind {
+            FxKind::Backspin => -BACKSPIN_SPEED * (1.0 - x).powi(2),
+            _ => 1.0 - x,
+        };
         s.t += dt;
-        if s.t >= s.len {
+        s.m = m;
+        // A tape stop holds at a standstill until it is switched off.
+        if s.t >= s.len && s.kind != FxKind::Tape {
             self.end_spin();
             self.playing = false;
             self.cue_preview = false;
@@ -1947,6 +1980,30 @@ mod tests {
         assert!(!d.playing && !d.fx.slots[0].on);
         // 3× backwards, easing out over half a second: half a second back.
         assert!((d.pos_secs() - 4.5).abs() < 0.03, "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn tape_stop_holds_then_spins_back_up() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::SetFx { slot: 2, kind: Some(FxKind::Tape) });
+        d.handle(DeckCmd::SetFxParam { slot: 2, index: 0, value: 1.0 }); // half a second
+        d.handle(DeckCmd::SetFxOn { slot: 2, on: true });
+        run(&mut d, 0.6);
+        let stopped = d.pos_secs();
+        assert!((stopped - 2.25).abs() < 0.02, "slowed over half a second: {stopped}");
+        run(&mut d, 1.0);
+        assert!(d.playing && d.fx.slots[2].on, "holds, still on");
+        assert!((d.pos_secs() - stopped).abs() < 1e-6, "standing still");
+        // Off: back up to speed over a quarter of a second, playing on.
+        d.handle(DeckCmd::SetFxOn { slot: 2, on: false });
+        run(&mut d, 0.25);
+        assert!(d.spin.is_none() && d.playing);
+        assert!((d.pos_secs() - stopped - 0.125).abs() < 0.02, "{}", d.pos_secs() - stopped);
+        let p = d.pos_secs();
+        let t = run(&mut d, 0.5);
+        assert!((d.pos_secs() - p - t).abs() < 0.01, "full speed again");
     }
 
     #[test]

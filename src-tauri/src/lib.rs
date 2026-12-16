@@ -4,6 +4,7 @@ mod cache;
 mod commands;
 mod cues;
 mod library;
+mod presets;
 mod recorder;
 mod sampler;
 mod settings;
@@ -152,6 +153,8 @@ pub fn run() {
             sampler::sampler_clear,
             sampler::sampler_pad_settings,
             sampler::sampler_action,
+            presets::fx_presets,
+            presets::set_fx_presets,
             recorder::record_start,
             recorder::record_stop,
             recorder::record_settings,

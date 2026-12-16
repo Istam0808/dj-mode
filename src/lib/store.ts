@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxSlotUi } from "./fx";
+import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { formatBytes, formatDuration } from "./format";
 import type {
   ColorFx,
@@ -138,6 +138,8 @@ interface State {
   /** Effect on the deck the crossfader moves away from. */
   mixFx: ColorFx | null;
   setMixFx(kind: ColorFx | null): void;
+  fxPresets: FxPreset[];
+  saveFxPresets(presets: FxPreset[]): void;
   crossfader: number;
   curve: CrossfaderCurve;
   masterVolume: number;
@@ -179,6 +181,14 @@ export const useStore = create<State>()((set, get) => ({
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2 })),
   masterFx: defaultSlots(DEFAULT_MASTER_FX),
   masterFxOpen: false,
+  fxPresets: [],
+  saveFxPresets(presets) {
+    set({ fxPresets: presets });
+    api.setFxPresets(presets).then(
+      (saved) => set({ fxPresets: saved }),
+      (e) => get().notify(String(e)),
+    );
+  },
   mixFx: null,
   setMixFx(kind) {
     set({ mixFx: kind });
@@ -281,6 +291,7 @@ export async function startBridge() {
   started = true;
   useStore.getState().deckUi.forEach((ui, deck) => syncFx(deck, ui.fx));
   syncFx("master", useStore.getState().masterFx);
+  api.fxPresets().then((fxPresets) => useStore.setState({ fxPresets }), console.warn);
 
   let frame = 0;
   await listen<EngineSnapshot>("engine-status", (e) => {

@@ -7,14 +7,28 @@ import type { ColorFx } from "./types";
 /** A deck, or the master. */
 export type FxTarget = number | "master";
 
-export type FxKind = "echo" | "reverb" | "flanger" | "phaser" | "cut" | "crush" | "brake" | "backspin";
+export type FxKind =
+  | "echo"
+  | "reverb"
+  | "flanger"
+  | "phaser"
+  | "cut"
+  | "crush"
+  | "brake"
+  | "backspin"
+  | "gate"
+  | "pingPong"
+  | "wah"
+  | "pan"
+  | "tape";
 
 export const FX_SLOTS = 3;
 
-/** One knob: a stepped value in beats, or 0–1. */
+/** One knob: a stepped value (in beats, or named by `labels`), or 0–1. */
 export interface FxParam {
   label: string;
   steps?: number[];
+  labels?: string[];
 }
 
 export interface FxDef {
@@ -38,13 +52,33 @@ export const FX: FxDef[] = [
   { id: "crush", label: "CRUSH", help: "Перегруз и биткрашер", params: [{ label: "ДРАЙВ" }, { label: "КРАШ" }], defaults: [0.5, 0.4] },
   { id: "brake", label: "BRAKE", help: "Торможение пластинки до остановки; потом дека на паузе", params: [{ label: "ДЛИНА", steps: [1 / 4, 1 / 2, 1, 2, 4, 8] }, null], defaults: [2, 0] },
   { id: "backspin", label: "BACKSPIN", help: "Пластинку резко крутят назад до остановки; потом дека на паузе", params: [{ label: "ДЛИНА", steps: [1 / 4, 1 / 2, 1, 2, 4] }, null], defaults: [1, 0] },
+  {
+    id: "gate",
+    label: "GATE",
+    help: "Гейт по рисунку из шестнадцатых на такт: звук рубится в ритм",
+    params: [STRENGTH, { label: "РИСУНОК", steps: [0, 1, 2, 3, 4, 5], labels: ["1", "2", "3", "4", "5", "6"] }],
+    defaults: [1, 0],
+  },
+  { id: "pingPong", label: "PING PONG", help: "Эхо прыгает слева направо. После выключения повторы затухают сами", params: [STRENGTH, LENGTH], defaults: [0.5, 0.5] },
+  { id: "wah", label: "WAH", help: "Автовау: фильтр качается в такт", params: [STRENGTH, PERIOD], defaults: [0.7, 2] },
+  { id: "pan", label: "PAN", help: "Звук гуляет между левым и правым каналом в такт", params: [STRENGTH, PERIOD], defaults: [0.8, 1] },
+  {
+    id: "tape",
+    label: "TAPE STOP",
+    help: "Лента тормозит до полной остановки и стоит, пока эффект включён; после выключения разгоняется обратно",
+    params: [{ label: "ДЛИНА", steps: [1 / 4, 1 / 2, 1, 2, 4, 8] }, null],
+    defaults: [1, 0],
+  },
 ];
+
+/** Gate patterns, as the engine has them (`x` open). */
+export const GATE_PATTERNS = ["x.x.x.x.x.x.x.x.", "xx.xx.xx.xx.xx.x", "xxx.xxx.xxx.x.x.", "x..x..x..x..x.x.", "xx..xx..xxx.x.x.", "x...x...x.x.xxxx"];
 
 export const fxDef = (kind: FxKind | null) => FX.find((f) => f.id === kind) ?? null;
 
 /** Effects a target can have: brake and backspin need a deck. */
-export const fxChoices = (target: FxTarget) =>
-  target === "master" ? FX.filter((f) => f.id !== "brake" && f.id !== "backspin") : FX;
+export const TRANSPORT_FX: FxKind[] = ["brake", "backspin", "tape"];
+export const fxChoices = (target: FxTarget) => (target === "master" ? FX.filter((f) => !TRANSPORT_FX.includes(f.id)) : FX);
 
 export interface FxSlotUi {
   kind: FxKind | null;
@@ -97,9 +131,25 @@ export const MIX_FX: { id: ColorFx; label: string; help: string }[] = [
   { id: "jet", label: "JET", help: "Уходящая дека улетает «самолётом»" },
 ];
 
-/** Text under a knob: the step in beats, or the param's name. */
+/** Text under a knob: the step's name or length in beats, or the param's name. */
 export function paramText(p: FxParam, v: number) {
+  if (p.labels && p.steps) return p.labels[Math.max(0, p.steps.findIndex((s) => Math.abs(s - v) < 1e-6))] ?? p.label;
   return p.steps ? beatsLabel(v) : p.label;
+}
+
+export interface FxPreset {
+  name: string;
+  slots: FxSlotUi[];
+}
+
+/** Put a preset into a deck's or the master's slots. */
+export function presetSlots(target: FxTarget, p: FxPreset): FxSlotUi[] {
+  return Array.from({ length: FX_SLOTS }, (_, i) => {
+    const s = p.slots[i];
+    const def = s?.kind ? fxDef(s.kind) : null;
+    if (!s || !def || (target === "master" && TRANSPORT_FX.includes(def.id))) return { kind: null, params: [0, 0] };
+    return { kind: def.id, params: [...s.params] as [number, number] };
+  });
 }
 
 /** Send a deck's or the master's whole FX setup to the engine (at start-up). */
