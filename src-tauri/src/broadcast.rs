@@ -445,6 +445,9 @@ impl Hub {
     }
 
     fn serve(self: Arc<Self>, mut c: TcpStream) {
+        // On macOS an accepted socket keeps the listener's non-blocking
+        // mode: a request not there yet would read as an error.
+        c.set_nonblocking(false).ok();
         c.set_read_timeout(Some(Duration::from_secs(5))).ok();
         c.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
         let Ok(read) = c.try_clone() else { return };
