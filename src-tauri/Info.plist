@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>DJ Mode records from the microphone onto sampler pads when you ask it to.</string>
+  <string>DJ Mode records from the microphone when you ask it to: onto a sampler pad, or into your mix recording.</string>
 </dict>
 </plist>
