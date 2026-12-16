@@ -31,6 +31,12 @@ impl Metronome {
         Metronome { on: false, grid: None, start: None, at: len, len, accent: false, sr: sr as f32 }
     }
 
+    pub fn set_sample_rate(&mut self, sr: f64) {
+        self.len = (CLICK_SECS * sr as f32) as usize;
+        self.at = self.len;
+        self.sr = sr as f32;
+    }
+
     /// Before a block: the grid to click on, in track frames.
     pub fn begin(&mut self, grid: Option<(f64, f64)>) {
         self.grid = if self.on { grid.filter(|&(_, len)| len > 0.0) } else { None };

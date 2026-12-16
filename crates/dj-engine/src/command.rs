@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fx::FxKind;
 use crate::track::{Beatgrid, Track};
 use crate::{HOT_CUES, SAVED_LOOPS};
 
@@ -112,6 +113,11 @@ pub enum DeckCmd {
     SetSlip(bool),
     /// Click on every beat of the grid (for checking it by ear).
     SetMetronome(bool),
+    /// Put an effect in an FX slot (or empty it), with its default params.
+    SetFx { slot: usize, kind: Option<FxKind> },
+    SetFxOn { slot: usize, on: bool },
+    /// One of the slot effect's two params; see [`FxKind`] for what they mean.
+    SetFxParam { slot: usize, index: usize, value: f32 },
     /// Hand on the platter (vinyl mode): the jog takes over the playhead.
     ScratchTouch(bool),
     /// Platter movement while touched, in seconds of audio.

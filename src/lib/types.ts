@@ -1,4 +1,5 @@
 // Mirrors of the Rust types sent over IPC (serde camelCase).
+import type { FxKind } from "./fx";
 
 export interface LoopSnapshot {
   start: number;
@@ -23,6 +24,8 @@ export interface DeckSnapshot {
   /** Where the track carries on when the slip action or loop roll ends. */
   slipPosition: number | null;
   metronome: boolean;
+  /** Which FX slots are on. */
+  fxOn: boolean[];
   /** Size of the loop roll being held, in beats. */
   roll: number | null;
   /** Slicer pad being held. */
@@ -151,6 +154,9 @@ export type DeckAction =
   | { type: "savedLoop" | "savedLoopJump" | "savedLoopDelete"; value: number }
   | { type: "slice"; value: { index: number; beats: number } }
   | { type: "cueLoop"; value: { index: number; beats: number; hold: boolean } }
+  | { type: "setFx"; value: { slot: number; kind: FxKind | null } }
+  | { type: "setFxOn"; value: { slot: number; on: boolean } }
+  | { type: "setFxParam"; value: { slot: number; index: number; value: number } }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 

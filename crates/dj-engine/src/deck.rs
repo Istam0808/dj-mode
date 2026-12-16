@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::command::{DeckCmd, XfAssign};
 use crate::dsp::{db_to_gain, eq_knob_gain, DjFilter, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
+use crate::fx::{Beat, FxKind, FxRack, FX_SLOTS};
 use crate::metronome::Metronome;
 use crate::status::DeckStatus;
 use crate::track::{Beatgrid, Track};
@@ -64,6 +65,18 @@ enum Momentary {
     /// Cue loop held down.
     CueLoop,
 }
+
+/// Brake or backspin under way.
+#[derive(Clone, Copy, Debug)]
+struct Spin {
+    backspin: bool,
+    /// Seconds gone and seconds in all.
+    t: f64,
+    len: f64,
+}
+
+/// How fast a backspin starts, backwards, relative to normal speed.
+const BACKSPIN_SPEED: f64 = 3.0;
 
 /// Length of the loop an empty saved-loop slot creates, in beats.
 const NEW_SAVED_LOOP_BEATS: f64 = 4.0;
@@ -134,6 +147,8 @@ pub(crate) struct Deck {
     pub xf: XfAssign,
     eq: IsolatorEq,
     filt: DjFilter,
+    fx: FxRack,
+    spin: Option<Spin>,
     met: Metronome,
 
     out_sr: f64,
@@ -188,6 +203,8 @@ impl Deck {
             xf,
             eq: IsolatorEq::new(sr),
             filt: DjFilter::new(sr),
+            fx: FxRack::new(sr),
+            spin: None,
             met: Metronome::new(sr),
             out_sr: sr,
         };
@@ -209,6 +226,8 @@ impl Deck {
         self.scratch_smooth = 1.0 - (-1.0 / (SCRATCH_SMOOTH_SECS * sr)).exp();
         self.eq.set_sample_rate(sr);
         self.filt.set_sample_rate(sr);
+        self.fx.set_sample_rate(sr);
+        self.met.set_sample_rate(sr);
     }
 
     fn track_sr(&self) -> f64 {
@@ -408,6 +427,61 @@ impl Deck {
         // somewhere else (another pad that loops while held).
         if !fresh || self.pos != at {
             self.jump(cue);
+        }
+    }
+
+    /// Brake or backspin switched on in `slot`: start it if the deck is
+    /// playing, otherwise switch it straight off again.
+    fn start_spin(&mut self, slot: usize) {
+        let s = self.fx.slots[slot];
+        if !self.playing || self.track.is_none() {
+            self.fx.slots[slot].on = false;
+            return;
+        }
+        // Only one at a time.
+        for (i, other) in self.fx.slots.iter_mut().enumerate() {
+            if i != slot && other.kind.is_some_and(FxKind::transport) {
+                other.on = false;
+            }
+        }
+        let len = s.params[0] as f64 * self.beat_len() / (1.0 + self.tempo).max(0.1);
+        self.spin = Some(Spin { backspin: s.kind == Some(FxKind::Backspin), t: 0.0, len });
+    }
+
+    /// The brake or backspin slot was switched off or emptied: play on.
+    fn check_spin(&mut self) {
+        let on = self.fx.slots.iter().any(|s| s.on && s.kind.is_some_and(FxKind::transport));
+        if !on {
+            self.spin = None;
+        }
+    }
+
+    /// Speed factor of a brake or backspin for this block; ends it (and
+    /// pauses the deck) when it has run its course.
+    fn spin_speed(&mut self, frames: usize) -> f64 {
+        let Some(s) = &mut self.spin else { return 1.0 };
+        if !self.playing {
+            self.end_spin();
+            return 1.0;
+        }
+        let dt = frames as f64 / self.out_sr;
+        let x = ((s.t + dt * 0.5) / s.len).clamp(0.0, 1.0);
+        let m = if s.backspin { -BACKSPIN_SPEED * (1.0 - x).powi(2) } else { 1.0 - x };
+        s.t += dt;
+        if s.t >= s.len {
+            self.end_spin();
+            self.playing = false;
+            self.cue_preview = false;
+        }
+        m
+    }
+
+    fn end_spin(&mut self) {
+        self.spin = None;
+        for s in &mut self.fx.slots {
+            if s.kind.is_some_and(FxKind::transport) {
+                s.on = false;
+            }
         }
     }
 
@@ -733,6 +807,23 @@ impl Deck {
                 }
             }
             DeckCmd::SetMetronome(on) => self.met.on = on,
+            DeckCmd::SetFx { slot, kind } if slot < FX_SLOTS => {
+                let on = self.fx.slots[slot].on;
+                self.fx.set_kind(slot, kind);
+                if on && kind.is_some_and(FxKind::transport) {
+                    self.start_spin(slot);
+                }
+                self.check_spin();
+            }
+            DeckCmd::SetFxOn { slot, on } if slot < FX_SLOTS => {
+                self.fx.slots[slot].on = on;
+                if on && self.fx.slots[slot].kind.is_some_and(FxKind::transport) {
+                    self.start_spin(slot);
+                }
+                self.check_spin();
+            }
+            DeckCmd::SetFxParam { slot, index, value } => self.fx.set_param(slot, index, value),
+            DeckCmd::SetFx { .. } | DeckCmd::SetFxOn { .. } => {}
             DeckCmd::SetSlip(on) => {
                 self.slip = on;
                 if !on {
@@ -787,13 +878,24 @@ impl Deck {
             }
         };
         let base = track.sample_rate as f64 / self.out_sr;
-        let speed = (1.0 + self.tempo) * (1.0 + self.bend);
+        let normal = (1.0 + self.tempo) * (1.0 + self.bend);
+        let frames = out.len() / 2;
+        let spin = self.spin_speed(frames);
+        let speed = normal * spin;
         let end = track.frames as f64;
         let lp = self.active_loop();
         let tsr = track.sample_rate as f64;
+        let beat_len = self.beat_len();
+        let first_beat = self.grid.map_or(0.0, |g| g.first_beat);
+        let beat = Beat {
+            secs: beat_len / (1.0 + self.tempo).max(0.1),
+            pos: (self.pos / tsr - first_beat) / beat_len,
+            step: if self.playing && !self.scratching { base * speed / tsr / beat_len } else { 0.0 },
+        };
         self.met.begin(self.grid.map(|g| (g.first_beat * tsr, g.beat_len() * tsr)));
         if self.playing {
-            let d = (out.len() / 2) as f64 * base * speed;
+            // The track under a slip action runs on at normal speed.
+            let d = frames as f64 * base * normal;
             if let Some(g) = &mut self.slip_ghost {
                 g.advance(d, end);
             }
@@ -805,6 +907,7 @@ impl Deck {
         let stretch = (self.key_lock || self.key_shift != 0.0)
             && self.playing
             && !self.scratching
+            && self.spin.is_none()
             && (keylock::MIN_SPEED..=keylock::MAX_SPEED).contains(&speed)
             && self.pos < end;
 
@@ -859,6 +962,7 @@ impl Deck {
         ];
         self.eq.process(out, eq);
         self.filt.process(out, self.filter);
+        self.fx.process(out, beat);
         self.met.mix(out);
     }
 
@@ -1072,6 +1176,7 @@ impl Deck {
         s.key_shift.set(self.key_shift);
         s.slip.store(self.slip, Relaxed);
         s.metronome.store(self.met.on, Relaxed);
+        s.fx_on.store(self.fx.on_bits(), Relaxed);
         let ghost = self.slip_ghost.or(self.roll_ghost);
         s.slip_position.set(ghost.map_or(f64::NAN, |g| g.pos / tsr));
         let (roll, slice) = match self.momentary {
@@ -1791,5 +1896,77 @@ mod tests {
         d.handle(DeckCmd::Pause);
         d.handle(DeckCmd::SetMetronome(true));
         assert!(click_onsets(&mut d, 1.0).is_empty());
+    }
+
+    // ----------------------------------------------------------- effects --
+
+    #[test]
+    fn brake_slows_to_a_stop_and_switches_off() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetKeyLock(true));
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        run(&mut d, 0.1);
+        let from = d.pos_secs();
+        d.handle(DeckCmd::SetFx { slot: 1, kind: Some(FxKind::Brake) }); // 2 beats = 1 s
+        d.handle(DeckCmd::SetFxOn { slot: 1, on: true });
+        assert!(d.spin.is_some());
+        run(&mut d, 0.5);
+        assert!(d.playing);
+        run(&mut d, 0.6);
+        assert!(!d.playing, "stopped after the brake");
+        assert!(!d.fx.slots[1].on, "brake switched itself off");
+        // Slowing evenly from full speed covers half the distance.
+        assert!((d.pos_secs() - from - 0.5).abs() < 0.02, "{}", d.pos_secs() - from);
+    }
+
+    #[test]
+    fn backspin_runs_backwards_then_stops() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(5.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::SetFx { slot: 0, kind: Some(FxKind::Backspin) }); // 1 beat
+        d.handle(DeckCmd::SetFxOn { slot: 0, on: true });
+        run(&mut d, 0.1);
+        assert!(d.pos_secs() < 5.0, "{}", d.pos_secs());
+        run(&mut d, 0.5);
+        assert!(!d.playing && !d.fx.slots[0].on);
+        // 3× backwards, easing out over half a second: half a second back.
+        assert!((d.pos_secs() - 4.5).abs() < 0.03, "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn brake_does_nothing_on_a_paused_deck() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetFx { slot: 0, kind: Some(FxKind::Brake) });
+        d.handle(DeckCmd::SetFxOn { slot: 0, on: true });
+        assert!(d.spin.is_none() && !d.fx.slots[0].on);
+        // Switched off half way, the deck plays on at full speed.
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::SetFxOn { slot: 0, on: true });
+        run(&mut d, 0.3);
+        d.handle(DeckCmd::SetFxOn { slot: 0, on: false });
+        let p = d.pos_secs();
+        let t = run(&mut d, 0.5);
+        assert!(d.playing && (d.pos_secs() - p - t).abs() < 0.01);
+    }
+
+    #[test]
+    fn deck_effects_follow_the_tempo() {
+        // An echo of one beat on a 120 BPM track pitched to 150 BPM repeats
+        // after 0.4 s.
+        let mut d = deck_with(3.0, |t| if t < 0.001 { 0.8 } else { 0.0 });
+        d.handle(DeckCmd::SetTempo(0.25));
+        d.handle(DeckCmd::SetFx { slot: 0, kind: Some(FxKind::Echo) });
+        d.handle(DeckCmd::SetFxParam { slot: 0, index: 1, value: 1.0 });
+        d.handle(DeckCmd::SetFxOn { slot: 0, on: true });
+        d.handle(DeckCmd::Play);
+        let out = capture(&mut d, 1.0);
+        let loudest = |a: f64, b: f64| {
+            let (a, b) = ((a * SR) as usize, (b * SR) as usize);
+            (a..b).max_by(|&i, &j| out[i].abs().total_cmp(&out[j].abs())).map(|i| i as f64 / SR)
+        };
+        let t = loudest(0.2, 0.6).unwrap();
+        assert!((t - 0.4).abs() < 0.003, "{t}");
     }
 }

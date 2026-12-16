@@ -19,6 +19,7 @@ mod deck;
 pub mod decode;
 pub mod dsp;
 mod engine;
+pub mod fx;
 mod keylock;
 pub mod meta;
 mod metronome;
@@ -28,6 +29,7 @@ pub mod track;
 
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, StreamInfo};
+pub use fx::{FxKind, FX_SLOTS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SavedLoop};
 pub use track::{Beatgrid, Track};
 

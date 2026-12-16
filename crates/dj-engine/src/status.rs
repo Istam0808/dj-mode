@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use crate::{HOT_CUES, MAX_DECKS, SAVED_LOOPS};
+use crate::{FX_SLOTS, HOT_CUES, MAX_DECKS, SAVED_LOOPS};
 
 /// `f64` in an `AtomicU64`.
 #[derive(Default)]
@@ -59,6 +59,8 @@ pub(crate) struct DeckStatus {
     pub slip: AtomicBool,
     pub slip_position: AtomicF64,
     pub metronome: AtomicBool,
+    /// Bit `i`: FX slot `i` is on.
+    pub fx_on: AtomicU32,
     pub roll: AtomicF64,
     pub slice: AtomicF64,
     pub saved_in: [AtomicF64; SAVED_LOOPS],
@@ -90,6 +92,7 @@ impl Default for DeckStatus {
             slip: AtomicBool::new(false),
             slip_position: AtomicF64::new(f64::NAN),
             metronome: AtomicBool::new(false),
+            fx_on: AtomicU32::new(0),
             roll: AtomicF64::new(f64::NAN),
             slice: AtomicF64::new(f64::NAN),
             saved_in: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
@@ -175,6 +178,8 @@ pub struct DeckSnapshot {
     /// roll) ends, in seconds.
     pub slip_position: Option<f64>,
     pub metronome: bool,
+    /// Which FX slots are on (brake and backspin switch themselves off).
+    pub fx_on: Vec<bool>,
     /// Size of the loop roll being held, in beats.
     pub roll: Option<f64>,
     /// Slicer pad being held.
@@ -228,6 +233,10 @@ impl Shared {
                     slip: d.slip.load(Relaxed),
                     slip_position: opt(d.slip_position.get()),
                     metronome: d.metronome.load(Relaxed),
+                    fx_on: {
+                        let bits = d.fx_on.load(Relaxed);
+                        (0..FX_SLOTS).map(|i| bits & (1 << i) != 0).collect()
+                    },
                     roll: opt(d.roll.get()),
                     slice: opt(d.slice.get()).map(|i| i as usize),
                     cue: d.cue.get(),

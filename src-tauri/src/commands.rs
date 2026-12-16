@@ -9,7 +9,7 @@ use dj_engine::analysis::analyze;
 use dj_engine::decode::{decode_file_cancellable, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
-    AudioConfig, Beatgrid, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, MixerCmd, StreamInfo, XfAssign,
+    AudioConfig, Beatgrid, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, XfAssign,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -97,6 +97,9 @@ pub enum DeckAction {
     BeatJump(f64),
     SetSlip(bool),
     SetMetronome(bool),
+    SetFx { slot: usize, kind: Option<FxKind> },
+    SetFxOn { slot: usize, on: bool },
+    SetFxParam { slot: usize, index: usize, value: f32 },
     ScratchTouch(bool),
     ScratchMove(f64),
     SetVolume(f32),
@@ -144,6 +147,9 @@ impl From<DeckAction> for DeckCmd {
             A::BeatJump(b) => DeckCmd::BeatJump(b),
             A::SetSlip(on) => DeckCmd::SetSlip(on),
             A::SetMetronome(on) => DeckCmd::SetMetronome(on),
+            A::SetFx { slot, kind } => DeckCmd::SetFx { slot, kind },
+            A::SetFxOn { slot, on } => DeckCmd::SetFxOn { slot, on },
+            A::SetFxParam { slot, index, value } => DeckCmd::SetFxParam { slot, index, value },
             A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
             A::ScratchMove(s) => DeckCmd::ScratchMove(s),
             A::SetVolume(v) => DeckCmd::SetVolume(v),
@@ -516,6 +522,15 @@ mod tests {
     fn parses_slip_and_roll_actions() {
         assert!(matches!(cmd(r#"{"type":"setSlip","value":true}"#), DeckCmd::SetSlip(true)));
         assert!(matches!(cmd(r#"{"type":"setMetronome","value":true}"#), DeckCmd::SetMetronome(true)));
+        assert!(matches!(
+            cmd(r#"{"type":"setFx","value":{"slot":2,"kind":"backspin"}}"#),
+            DeckCmd::SetFx { slot: 2, kind: Some(FxKind::Backspin) }
+        ));
+        assert!(matches!(cmd(r#"{"type":"setFx","value":{"slot":0,"kind":null}}"#), DeckCmd::SetFx { slot: 0, kind: None }));
+        assert!(matches!(
+            cmd(r#"{"type":"setFxParam","value":{"slot":1,"index":1,"value":0.25}}"#),
+            DeckCmd::SetFxParam { slot: 1, index: 1, value } if value == 0.25
+        ));
         assert!(matches!(cmd(r#"{"type":"loopRoll","value":0.25}"#), DeckCmd::LoopRoll(b) if b == 0.25));
         assert!(matches!(cmd(r#"{"type":"loopRollEnd"}"#), DeckCmd::LoopRollEnd));
         assert!(matches!(cmd(r#"{"type":"hotCueRelease","value":3}"#), DeckCmd::HotCueRelease(3)));

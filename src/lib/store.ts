@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { defaultSlots, syncFx, type FxSlotUi } from "./fx";
 import type {
   CrossfaderCurve,
   DeckAnalyzedEvent,
@@ -99,6 +100,8 @@ export interface DeckUi {
   keycueBase: number;
   /** Beat grid editor open in place of the pads. */
   gridEdit: boolean;
+  /** Effect and params in each FX slot (on/off comes from the engine). */
+  fx: FxSlotUi[];
 }
 
 export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
@@ -147,7 +150,7 @@ export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false, fx: defaultSlots() })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,
@@ -229,6 +232,7 @@ let started = false;
 export async function startBridge() {
   if (started) return;
   started = true;
+  useStore.getState().deckUi.forEach((ui, deck) => syncFx(deck, ui.fx));
 
   let frame = 0;
   await listen<EngineSnapshot>("engine-status", (e) => {

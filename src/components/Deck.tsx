@@ -27,6 +27,7 @@ import {
 } from "../lib/pads";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
+import { FxRack } from "./FxRack";
 import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
@@ -734,6 +735,7 @@ export function Deck({ deck }: { deck: number }) {
           <Controls deck={deck} />
         </div>
       </div>
+      <FxRack deck={deck} />
       <Transport deck={deck} />
     </section>
   );
