@@ -4260,3 +4260,120 @@ button.danger {
 .app.sandbox {
   box-shadow: inset 0 0 0 2px rgba(255, 194, 61, 0.55);
 }
+
+/* --------------------------------------------------------- broadcast --- */
+
+.cast-wrap {
+  position: relative;
+}
+
+.cast-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cast-dot {
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.cast-btn.on {
+  border-color: #ff8a3d;
+  color: #ffd3b0;
+  background: rgba(255, 138, 61, 0.12);
+}
+
+.cast-btn.on .cast-dot {
+  border-color: #ff8a3d;
+  background: #ff8a3d;
+  animation: rec-blink 1.6s ease-in-out infinite;
+}
+
+.cast-btn.connecting,
+.cast-btn.retrying {
+  border-color: #ffc23d;
+  color: #ffc23d;
+  background: rgba(255, 194, 61, 0.08);
+}
+
+.cast-btn.connecting .cast-dot,
+.cast-btn.retrying .cast-dot {
+  border-color: #ffc23d;
+  background: transparent;
+}
+
+.cast-panel {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 300px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+  text-align: left;
+}
+
+.cast-panel p {
+  margin: 0;
+}
+
+.cast-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.cast-panel-head span,
+.cast-note {
+  color: var(--muted);
+}
+
+.cast-error {
+  color: #ffc23d;
+}
+
+.cast-title {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cast-link {
+  display: block;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 12px;
+  user-select: all;
+}
+
+.cast-panel button.danger {
+  margin-top: 4px;
+}
+
+.cast-settings .hint code {
+  user-select: all;
+}

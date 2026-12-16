@@ -385,6 +385,44 @@ export interface RecordStatus {
   tracks: number;
 }
 
+export type CastFormat = "ogg" | "aac" | "mp3";
+export type CastTarget = "direct" | "icecast" | "shoutcast";
+
+export interface CastSettings {
+  target: CastTarget;
+  format: CastFormat;
+  kbps: number;
+  /** Direct: the port listeners connect to. */
+  port: number;
+  host: string;
+  serverPort: number;
+  mount: string;
+  user: string;
+  password: string;
+  /** Shoutcast 2: the stream number. */
+  streamId: number;
+  name: string;
+  genre: string;
+  description: string;
+  url: string;
+  public: boolean;
+  titles: boolean;
+  microphone: boolean;
+}
+
+export interface CastStatus {
+  live: boolean;
+  state: "connecting" | "live" | "retrying" | "off";
+  error: string | null;
+  secs: number;
+  bytes: number;
+  listeners: number;
+  title: string;
+  /** Direct: where listeners connect. */
+  links: string[];
+  target: CastTarget;
+}
+
 export interface RecordStopped {
   file: string;
   folder: string;
@@ -471,6 +509,7 @@ export type ControlUi =
   | { kind: "load"; deck: number }
   | { kind: "loadFree" }
   | { kind: "sandbox"; on: boolean }
+  | { kind: "broadcast"; on: boolean }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
 
 export type MidiKind = "note" | "cc" | "pitch";

@@ -2,7 +2,21 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store";
-import type { AudioConfig, DeviceInfo, RecordFormat, RecordQuality, RecordSettings, Routing, StreamInfo, TimecodeConfig, TimecodeDeck, TimecodeStatus } from "../lib/types";
+import type {
+  AudioConfig,
+  CastFormat,
+  CastSettings,
+  CastTarget,
+  DeviceInfo,
+  RecordFormat,
+  RecordQuality,
+  RecordSettings,
+  Routing,
+  StreamInfo,
+  TimecodeConfig,
+  TimecodeDeck,
+  TimecodeStatus,
+} from "../lib/types";
 
 const FORMAT_LABELS: Record<RecordFormat, string> = {
   flac: "FLAC — без потерь, вдвое меньше",
@@ -154,6 +168,8 @@ export function Settings() {
 
         <RecordSection />
 
+        <BroadcastSection />
+
         <footer>
           <button className="small" onClick={close}>
             Закрыть
@@ -164,6 +180,143 @@ export function Settings() {
         </footer>
       </div>
     </div>
+  );
+}
+
+const CAST_FORMATS: Record<CastFormat, string> = {
+  ogg: "Ogg Vorbis",
+  aac: "AAC — кодер системы",
+  mp3: "MP3 — кодер Windows",
+};
+
+const CAST_TARGETS: { id: CastTarget; label: string }[] = [
+  { id: "direct", label: "Напрямую — слушатели подключаются к этому компьютеру" },
+  { id: "icecast", label: "Радиосервер Icecast" },
+  { id: "shoutcast", label: "Радиосервер Shoutcast" },
+];
+
+/** Broadcast options; saved as soon as they change, used at the next start. */
+function BroadcastSection() {
+  const [view, setView] = useState<{ settings: CastSettings; formats: CastFormat[]; lan: string | null } | null>(null);
+  const live = useStore((s) => s.cast.live);
+  useEffect(() => {
+    api.broadcastSettings().then(setView, console.warn);
+  }, []);
+  if (!view) return null;
+  const s = view.settings;
+  const change = (patch: Partial<CastSettings>) => {
+    const settings = { ...s, ...patch };
+    // Shoutcast takes no Ogg.
+    if (settings.target === "shoutcast" && settings.format === "ogg") {
+      const other = view.formats.find((f) => f !== "ogg");
+      if (other) settings.format = other;
+    }
+    setView({ ...view, settings });
+    api.setBroadcastSettings(settings).catch((e) => useStore.getState().notify(String(e)));
+  };
+  const text = (key: keyof CastSettings, label: string, placeholder = "", type = "text") => (
+    <label>
+      {label}
+      <input type={type} value={String(s[key] ?? "")} placeholder={placeholder} spellCheck={false} onChange={(e) => change({ [key]: e.target.value } as Partial<CastSettings>)} />
+    </label>
+  );
+  const num = (key: "port" | "serverPort" | "streamId", label: string) => (
+    <label>
+      {label}
+      <input type="number" min={1} max={65535} value={s[key]} onChange={(e) => change({ [key]: Math.max(0, Math.min(65535, Math.round(Number(e.target.value) || 0))) })} />
+    </label>
+  );
+  const server = s.target !== "direct";
+  const formats = view.formats.filter((f) => !(s.target === "shoutcast" && f === "ogg"));
+  return (
+    <section className="record-settings cast-settings">
+      <h3>Трансляция</h3>
+      {live && <p className="hint">Идёт трансляция: изменения вступят в силу со следующего запуска.</p>}
+      <label>
+        Куда
+        <select value={s.target} onChange={(e) => change({ target: e.target.value as CastTarget })}>
+          {CAST_TARGETS.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="row2">
+        <label>
+          Формат
+          <select value={s.format} onChange={(e) => change({ format: e.target.value as CastFormat })}>
+            {formats.map((f) => (
+              <option key={f} value={f}>
+                {CAST_FORMATS[f]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Битрейт
+          <select value={s.kbps} onChange={(e) => change({ kbps: Number(e.target.value) })}>
+            {[64, 96, 128, 160, 192, 256, 320].map((k) => (
+              <option key={k} value={k}>
+                {k} кбит/с{k === 128 ? " — обычно" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {s.target === "shoutcast" && formats.length === 0 && <p className="error">Shoutcast принимает AAC или MP3, а их кодеров на этой системе нет.</p>}
+      {!server && (
+        <>
+          {num("port", "Порт для слушателей")}
+          <p className="hint">
+            Слушатели в той же сети откроют <code>http://{view.lan ?? "адрес-компьютера"}:{s.port}/</code> в браузере (или в плеере — <code>/stream</code>). Из интернета —
+            нужен проброс порта {s.port} на роутере. Система может спросить, разрешить ли входящие подключения.
+          </p>
+        </>
+      )}
+      {server && (
+        <>
+          <div className="row2">
+            {text("host", "Адрес сервера", "radio.example.com")}
+            {num("serverPort", "Порт")}
+          </div>
+          {s.target === "icecast" ? (
+            <div className="row2">
+              {text("mount", "Точка монтирования", "/live")}
+              {text("user", "Пользователь", "source")}
+            </div>
+          ) : (
+            num("streamId", "Номер потока (Shoutcast 2)")
+          )}
+          {text("password", "Пароль источника", "", "password")}
+          <p className="hint">Пароль хранится в файле настроек на этом компьютере.{s.target === "shoutcast" ? " Программа подключается к следующему порту (порт + 1), как принято у Shoutcast." : ""}</p>
+        </>
+      )}
+      <div className="row2">
+        {text("name", "Название эфира", "DJ Mode")}
+        {text("genre", "Жанр", "House")}
+      </div>
+      {server && (
+        <div className="row2">
+          {text("description", "Описание")}
+          {text("url", "Сайт", "https://")}
+        </div>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={s.titles} onChange={(e) => change({ titles: e.target.checked })} />
+        Передавать названия треков
+      </label>
+      {server && (
+        <label className="check">
+          <input type="checkbox" checked={s.public} onChange={(e) => change({ public: e.target.checked })} />
+          Показывать эфир в открытом каталоге сервера
+        </label>
+      )}
+      <label className="check" title="Вход по умолчанию в системе: встроенный микрофон, гарнитура или линейный вход звуковой карты">
+        <input type="checkbox" checked={s.microphone} onChange={(e) => change({ microphone: e.target.checked })} />
+        Подмешивать микрофон в эфир
+      </label>
+    </section>
   );
 }
 

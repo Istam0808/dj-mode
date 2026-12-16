@@ -85,6 +85,8 @@ export function handleControlUi(u: ControlUi) {
       return moveSelection(u.by);
     case "sandbox":
       return u.on ? s.sandboxStart() : s.sandboxEnd();
+    case "broadcast":
+      return (u.on ? api.broadcastStart() : api.broadcastStop()).catch((e) => s.notify(String(e)));
     case "load":
       if (s.selected) s.loadTrack(u.deck, s.selected);
       return;

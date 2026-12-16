@@ -30,6 +30,7 @@ pub mod sampler;
 pub mod sounds;
 mod status;
 pub mod stretch;
+pub mod stream;
 pub mod timecode;
 pub mod track;
 
@@ -38,6 +39,7 @@ pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, Stream
 pub use input::{record_input, LiveInput};
 pub use timecode::{input_devices, TimecodeConfig, TimecodeDeck, TimecodeInfo, TimecodeInput};
 pub use color::ColorFx;
+pub use stream::{CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop};

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub audio: AudioConfig,
     pub record: crate::recorder::RecordSettings,
+    pub broadcast: crate::broadcast::CastSettings,
     pub automix: crate::automix::Settings,
     pub timecode: dj_engine::TimecodeConfig,
 }

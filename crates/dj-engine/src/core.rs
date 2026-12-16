@@ -55,6 +55,7 @@ pub(crate) struct Core {
     mfx_pos: f64,
     /// Where the master goes while recording.
     rec: Option<rtrb::Producer<f32>>,
+    cast: Option<rtrb::Producer<f32>>,
     rec_phones: bool,
     capture: Option<Capture>,
     sr: f64,
@@ -124,6 +125,7 @@ impl Core {
             mfx_secs: 0.5,
             mfx_pos: 0.0,
             rec: None,
+            cast: None,
             rec_phones: false,
             capture: None,
             sr,
@@ -153,6 +155,8 @@ impl Core {
         // A recording cannot change rate half way: end it (its writer
         // notices and closes the file).
         self.rec = None;
+        // The stream takes up a new tap at the new rate.
+        self.cast = None;
         // Nor the sandbox.
         self.sandbox_end();
         self.shadow.set_sample_rate(sr);
@@ -202,6 +206,7 @@ impl Core {
                 // (A replaced or stopped producer is never the last owner of
                 // its buffer: the writer holds on until it sees it go.)
                 Command::Record(p) => self.rec = p,
+                Command::Broadcast(p) => self.cast = p,
                 Command::Capture(c) => self.capture = c.map(|(tx, beats)| Capture { tx, beats, left: None }),
                 Command::Sampler(c) => {
                     let tempo = self.sampler_tempo();
@@ -546,6 +551,13 @@ impl Core {
                 }
             }
         }
+        // The stream is what the audience hears; if its reader falls
+        // behind, it loses this block, not the sound.
+        if let Some(p) = &mut self.cast {
+            if let Ok(chunk) = p.write_chunk_uninit(master.len()) {
+                chunk.fill_from_iter(master.iter().copied());
+            }
+        }
     }
 
     fn route(&self, dst: &mut [f32], n: usize) {
@@ -744,6 +756,34 @@ mod tests {
         assert!(c.shared.snapshot().record_dropped > 0, "a full buffer counts lost frames");
         c.set_format(44100.0, 2);
         assert!(rrx.is_abandoned());
+    }
+
+    #[test]
+    fn the_stream_gets_the_master_beside_a_recording() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetPfl(true))).ok();
+        tx.push(Command::Mixer(MixerCmd::RecordHeadphones(true))).ok();
+        let (rtx, mut rrx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        let (ctx, mut crx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        tx.push(Command::Record(Some(rtx))).ok();
+        tx.push(Command::Broadcast(Some(ctx))).ok();
+        let mut out = vec![0.0; 1024];
+        c.process(&mut out);
+        let cast: Vec<f32> = std::iter::from_fn(|| crx.pop().ok()).collect();
+        assert_eq!(cast, out, "the stream is what the audience hears");
+        assert_eq!(std::iter::from_fn(|| rrx.pop().ok()).count(), 1024, "the recording goes on beside it");
+        // A reader that falls behind loses blocks, and nothing else.
+        let (ctx, crx) = rtrb::RingBuffer::<f32>::new(16);
+        tx.push(Command::Broadcast(Some(ctx))).ok();
+        c.process(&mut out);
+        assert!(crx.is_empty());
+        let dropped = c.shared.snapshot().record_dropped;
+        assert_eq!(dropped, 0, "the stream's losses aren't the recording's");
+        // A new rate: the stream takes up a new tap.
+        c.set_format(44100.0, 2);
+        assert!(crx.is_abandoned());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
@@ -28,6 +28,89 @@ function RecButton() {
       <span className="rec-dot" />
       {!r.recording ? "REC" : r.waiting ? "ЖДУ ЗВУК" : `${formatDuration(r.secs)} · ${formatBytes(r.bytes)}`}
     </button>
+  );
+}
+
+const CAST_WHERE = { direct: "напрямую", icecast: "Icecast", shoutcast: "Shoutcast" } as const;
+
+/** The live stream: start it; while on, a panel with where it goes and Stop
+ * (so a stray click doesn't cut the stream). */
+function CastButton() {
+  const c = useStore((s) => s.cast);
+  const notify = useStore((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", away);
+    return () => window.removeEventListener("mousedown", away);
+  }, [open]);
+  useEffect(() => {
+    if (!c.live) setOpen(false);
+  }, [c.live]);
+  const start = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.broadcastStart();
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stop = () => {
+    setOpen(false);
+    api.broadcastStop().catch((e) => notify(String(e)));
+  };
+  if (!c.live) {
+    return (
+      <button className="cast-btn" onClick={start} disabled={busy} title="Трансляция микса: напрямую слушателям или на радиосервер Icecast / Shoutcast. Настройки — в ⚙">
+        <span className="cast-dot" />
+        ЭФИР
+      </button>
+    );
+  }
+  const label =
+    c.state === "connecting" ? "ПОДКЛЮЧЕНИЕ…" : c.state === "retrying" ? "ПЕРЕПОДКЛЮЧЕНИЕ…" : `${formatDuration(c.secs)}${c.target === "direct" ? ` · ${c.listeners} 🎧` : ""}`;
+  return (
+    <div className="cast-wrap" ref={box}>
+      <button className={`cast-btn on ${c.state}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title={c.error ?? `В эфире (${CAST_WHERE[c.target]}). Клик — подробности и стоп`}>
+        <span className="cast-dot" />
+        {label}
+      </button>
+      {open && (
+        <div className="cast-panel">
+          <div className="cast-panel-head">
+            <b>{c.state === "live" ? "В эфире" : c.state === "connecting" ? "Подключаюсь к серверу" : "Связь потеряна"}</b>
+            <span>{CAST_WHERE[c.target]}</span>
+          </div>
+          {c.error && <p className="cast-error">{c.error}</p>}
+          {c.title && <p className="cast-title">♪ {c.title}</p>}
+          {c.target === "direct" && (
+            <>
+              <p className="cast-note">Слушатели открывают ссылку в браузере:</p>
+              {c.links.map((l) => (
+                <code key={l} className="cast-link" title="Выделите и скопируйте">
+                  {l}
+                </code>
+              ))}
+              <p className="cast-note">Слушают сейчас: {c.listeners}</p>
+            </>
+          )}
+          <p className="cast-note">
+            {formatDuration(c.secs)} · отправлено {formatBytes(c.bytes)}
+          </p>
+          <button className="small danger" onClick={stop}>
+            Остановить трансляцию
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -135,6 +218,7 @@ export function TopBar() {
           </span>
         </span>
         <RecButton />
+        <CastButton />
         <DecksSwitch />
         <Clock />
         <MidiButton />

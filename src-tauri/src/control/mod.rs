@@ -442,6 +442,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             w.master_fx_on[i] = *on;
         }
         w.sandbox = snap.sandbox.is_some();
+        w.broadcast = st.broadcast.lock().unwrap().is_some();
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();
@@ -843,6 +844,11 @@ mod tests {
         rt.world.sandbox = true;
         assert_eq!(rt.press("k4", "sandbox", 0, Input::Press), [Effect::Ui(run::Ui::Sandbox { on: false })]);
         assert_eq!(rt.press("k5", "if sandbox then sandbox off", 0, Input::Press), [Effect::Ui(run::Ui::Sandbox { on: false })]);
+        // The stream, with the saved settings: the window starts it.
+        assert_eq!(rt.press("k6", "broadcast", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: true })]);
+        rt.world.broadcast = true;
+        assert_eq!(rt.press("k7", "broadcast", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: false })]);
+        assert_eq!(rt.press("k8", "broadcast on", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: true })]);
     }
 
     #[test]

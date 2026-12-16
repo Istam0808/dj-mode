@@ -222,6 +222,17 @@ impl Engine {
         self.send(Command::Record(None))
     }
 
+    /// Start copying the master out for a live stream; the tap closes when
+    /// the audio restarts (take up a new one). `None` if the queue is full.
+    pub fn broadcast_start(&self) -> Option<RecordTap> {
+        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
+        self.send(Command::Broadcast(Some(tx))).then_some(tap)
+    }
+
+    pub fn broadcast_stop(&self) -> bool {
+        self.send(Command::Broadcast(None))
+    }
+
     /// Take `beats` beats of the master, from the next beat, for a loop
     /// sample. The tap closes when they are in.
     pub fn capture_start(&self, beats: f64) -> Option<RecordTap> {

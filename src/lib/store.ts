@@ -25,6 +25,7 @@ import type {
   LibraryTrack,
   ListView,
   RecordStatus,
+  CastStatus,
   RecordStopped,
   SamplerView,
   TrackMeta,
@@ -264,6 +265,8 @@ interface State {
   padLights: (boolean | null)[][];
 
   record: RecordStatus;
+  /** The live stream. */
+  cast: CastStatus;
   /** Recording starts by itself when music starts. */
   recordAutoStart: boolean;
 
@@ -416,6 +419,7 @@ export const useStore = create<State>()((set, get) => ({
   toast: null,
 
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
+  cast: { live: false, state: "off", error: null, secs: 0, bytes: 0, listeners: 0, title: "", links: [], target: "direct" },
   recordAutoStart: false,
 
   sampler: null,
@@ -626,6 +630,12 @@ export async function startBridge() {
   });
 
   await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));
+  await listen<CastStatus>("cast-status", (e) => {
+    const was = useStore.getState().cast;
+    useStore.setState({ cast: e.payload });
+    // The stream ended by itself (a refusal, a fault): say why.
+    if (was.live && !e.payload.live && e.payload.error) useStore.getState().notify(e.payload.error);
+  });
   await listen<RecordStopped>("record-stopped", (e) => {
     const r = e.payload;
     const notify = useStore.getState().notify;

@@ -135,6 +135,8 @@ pub struct World {
     pub master_fx_on: [bool; FX_SLOTS],
     /// The sandbox is on.
     pub sandbox: bool,
+    /// A live stream is on.
+    pub broadcast: bool,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
     /// Seconds (any steady clock), for the jog.
@@ -176,6 +178,8 @@ pub enum Ui {
     LoadFree,
     /// Sandbox on or off (the window keeps what to put back).
     Sandbox { on: bool },
+    /// The live stream on or off, with the saved settings.
+    Broadcast { on: bool },
     /// Effect parameter of the deck's first slot with an effect: `value`
     /// 0…1, or `by` encoder steps.
     FxParam { deck: usize, index: usize, value: Option<f64>, by: Option<f64> },
@@ -637,6 +641,7 @@ impl Run<'_> {
             }
             "clock" if press => self.emit(Effect::Clock(args.first().and_then(Arg::word) != Some("stop"))),
             "sandbox" if press => self.emit(Effect::Ui(Ui::Sandbox { on: switch(args, self.w.sandbox) })),
+            "broadcast" if press => self.emit(Effect::Ui(Ui::Broadcast { on: switch(args, self.w.broadcast) })),
             "browse" => {
                 let by = match (args.first().and_then(Arg::num), self.input) {
                     (Some(n), Input::Press) => n,
@@ -717,6 +722,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "touched" => b(m.touched),
         "metronome" => b(view.metronome),
         "sandbox" => b(w.sandbox),
+        "broadcast" => b(w.broadcast),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
         "hotcue" => b(view.hot_cues.get(slot).copied().unwrap_or(false)),
@@ -780,6 +786,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "fx" => view.fx_on.get(slot).copied().unwrap_or(false),
                 "master_fx" => w.master_fx_on.get(slot).copied().unwrap_or(false),
                 "sandbox" => w.sandbox,
+                "broadcast" => w.broadcast,
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
                 "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),

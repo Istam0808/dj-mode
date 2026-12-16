@@ -2,6 +2,7 @@
 
 mod analyze;
 mod automix;
+mod broadcast;
 mod cache;
 mod commands;
 mod cues;
@@ -78,6 +79,8 @@ pub struct AppState {
     pub sampler: Mutex<sampler::SamplerState>,
     /// The recording under way, if any.
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
+    /// The live stream under way, if any.
+    pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
     pub paths: Paths,
 }
 
@@ -147,6 +150,7 @@ pub fn run() {
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
+                broadcast: Mutex::new(None),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -166,6 +170,7 @@ pub fn run() {
                 let _ = handle.emit("engine-status", &snapshot);
                 save_changed_cues(&st, &snapshot.decks);
                 recorder::tick(&handle, &snapshot);
+                broadcast::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
@@ -262,6 +267,10 @@ pub fn run() {
             presets::fx_presets,
             presets::set_fx_presets,
             recorder::record_start,
+            broadcast::broadcast_start,
+            broadcast::broadcast_stop,
+            broadcast::broadcast_settings,
+            broadcast::set_broadcast_settings,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,
@@ -269,9 +278,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building DJ Mode")
         .run(|app, event| {
-            // Close a recording properly on quit.
+            // Close a recording properly on quit, and end a stream.
             if let tauri::RunEvent::Exit = event {
                 recorder::shutdown(app);
+                broadcast::shutdown(app);
             }
         });
 }

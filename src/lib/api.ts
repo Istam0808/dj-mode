@@ -2,32 +2,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { FxPreset } from "./fx";
 import type {
-  ControlDocs,
-  Controls,
-  KeyBinding,
-  MidiDevice,
-  MidiMap,
-  ScriptError,
-  SyncSettings,
-  SyncView,
-  TimecodeConfig,
-  TimecodeDeck,
-  TimecodeInfo,
-  TimecodeStatus,
-  UserPad,
-  ImportFound,
-  ImportPreview,
-  ImportReport,
-  ImportSource,
   AudioConfig,
   AudioStatus,
   AutomixSettings,
   AutomixState,
+  CastFormat,
+  CastSettings,
+  ControlDocs,
+  Controls,
   DeckAction,
   DeviceInfo,
   HistoryDay,
+  ImportFound,
+  ImportPreview,
+  ImportReport,
+  ImportSource,
+  KeyBinding,
   Library,
   ListView,
+  MidiDevice,
+  MidiMap,
   MixerAction,
   Play,
   Poi,
@@ -38,11 +32,19 @@ import type {
   SampleMode,
   SamplerAction,
   SamplerView,
+  ScriptError,
   StreamInfo,
+  SyncSettings,
+  SyncView,
   TagEdit,
   TagResult,
+  TimecodeConfig,
+  TimecodeDeck,
+  TimecodeInfo,
+  TimecodeStatus,
   TransitionInfo,
   Trigger,
+  UserPad,
 } from "./types";
 
 function report(e: unknown) {
@@ -293,6 +295,18 @@ export const api = {
   },
   setRecordSettings(settings: RecordSettings) {
     return invoke<void>("set_record_settings", { settings });
+  },
+  broadcastStart() {
+    return invoke<void>("broadcast_start");
+  },
+  broadcastStop() {
+    return invoke<void>("broadcast_stop");
+  },
+  broadcastSettings() {
+    return invoke<{ settings: CastSettings; formats: CastFormat[]; lan: string | null }>("broadcast_settings");
+  },
+  setBroadcastSettings(settings: CastSettings) {
+    return invoke<void>("set_broadcast_settings", { settings });
   },
 
   sampler(action: SamplerAction) {
