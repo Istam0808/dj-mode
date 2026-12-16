@@ -2,7 +2,23 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
-import type { AudioConfig, DeviceInfo, RecordFormat, RecordSettings, Routing, StreamInfo } from "../lib/types";
+import type { AudioConfig, DeviceInfo, RecordFormat, RecordQuality, RecordSettings, Routing, StreamInfo } from "../lib/types";
+
+const FORMAT_LABELS: Record<RecordFormat, string> = {
+  flac: "FLAC — без потерь, вдвое меньше",
+  wav: "WAV — без потерь",
+  mp3: "MP3 — кодер Windows",
+  aac: "AAC (.m4a) — кодер системы",
+  ogg: "OGG Vorbis",
+};
+
+const KBPS: Record<RecordFormat, Record<RecordQuality, number>> = {
+  flac: { low: 0, mid: 0, high: 0 },
+  wav: { low: 0, mid: 0, high: 0 },
+  mp3: { low: 128, mid: 192, high: 320 },
+  aac: { low: 128, mid: 192, high: 256 },
+  ogg: { low: 112, mid: 160, high: 224 },
+};
 
 const BUFFERS = [64, 128, 256, 512, 1024, 2048];
 
@@ -142,7 +158,7 @@ export function Settings() {
 
 /** Recording options; saved as soon as they change. */
 function RecordSection() {
-  const [view, setView] = useState<{ settings: RecordSettings; defaultFolder: string } | null>(null);
+  const [view, setView] = useState<{ settings: RecordSettings; defaultFolder: string; formats: RecordFormat[] } | null>(null);
   const recording = useStore((s) => s.record.recording);
   useEffect(() => {
     api.recordSettings().then(setView, console.warn);
@@ -166,17 +182,34 @@ function RecordSection() {
         <label>
           Формат
           <select value={s.format} onChange={(e) => change({ format: e.target.value as RecordFormat })}>
-            <option value="flac">FLAC — без потерь, вдвое меньше</option>
-            <option value="wav">WAV</option>
+            {view.formats.map((f) => (
+              <option key={f} value={f}>
+                {FORMAT_LABELS[f]}
+              </option>
+            ))}
           </select>
         </label>
-        <label>
-          Разрядность
-          <select value={s.bits} onChange={(e) => change({ bits: Number(e.target.value) as 16 | 24 })}>
-            <option value={24}>24 бит</option>
-            <option value={16}>16 бит (как CD)</option>
-          </select>
-        </label>
+        {s.format === "wav" || s.format === "flac" ? (
+          <label>
+            Разрядность
+            <select value={s.bits} onChange={(e) => change({ bits: Number(e.target.value) as 16 | 24 })}>
+              <option value={24}>24 бит</option>
+              <option value={16}>16 бит (как CD)</option>
+            </select>
+          </label>
+        ) : (
+          <label>
+            Качество
+            <select value={s.quality} onChange={(e) => change({ quality: e.target.value as RecordQuality })}>
+              {(["high", "mid", "low"] as const).map((q) => (
+                <option key={q} value={q}>
+                  {{ high: "Высокое", mid: "Среднее", low: "Экономное" }[q]} — {s.format === "ogg" ? "≈" : ""}
+                  {KBPS[s.format][q]} кбит/с
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       <label>
         Папка
@@ -221,6 +254,9 @@ function RecordSection() {
         <input type="checkbox" checked={s.tracklist} onChange={(e) => change({ tracklist: e.target.checked })} />
         Треклист рядом с записью (.cue и .txt)
       </label>
+      {(s.format === "aac" || s.format === "mp3") && (
+        <small>AAC и MP3 пишет кодер системы, при частоте звука 44,1 или 48 кГц. Если программа закроется аварийно, такой файл может не открыться — для долгих сетов надёжнее FLAC.</small>
+      )}
       {recording && <small>Изменения подействуют со следующей записи.</small>}
     </section>
   );

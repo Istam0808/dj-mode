@@ -20,13 +20,14 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 | Анализ | [RustFFT](https://github.com/ejmahler/RustFFT) | BPM, сетка битов, тональность, цветная волна |
 | Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
 | Теги | [Lofty](https://github.com/Serial-ATA/lofty-rs) | Название, артист, BPM, обложка |
-| Запись микса | Свой кодер FLAC и WAV | Без потерь, без внешних библиотек; проверяется декодированием через Symphonia бит в бит |
+| Запись микса | Свой кодер FLAC и WAV; OGG через libvorbis (BSD); AAC и MP3 — кодерами системы | Без потерь — без внешних библиотек, проверяется через Symphonia бит в бит. AAC: AudioToolbox на Mac, Media Foundation на Windows; MP3: только Windows (у LAME лицензия LGPL) |
 | Интерфейс | React + TypeScript + Vite | Волны и джоги на Canvas, 60 кадров в секунду |
 
 Структура:
 
 ```
 crates/dj-engine/   аудиодвижок: деки, микшер, DSP, декодер, анализ (без привязки к UI, с тестами)
+crates/sys-encode/  кодеры системы для записи: AAC (Mac, Windows), MP3 (Windows)
 src-tauri/          приложение Tauri: команды, события, браузер файлов
 src/                интерфейс на React
 ```
@@ -60,4 +61,5 @@ npm test
 Двойная лицензия на выбор: [MIT](LICENSE-MIT) или [Apache 2.0](LICENSE-APACHE).
 
 Сторонний код в `crates/dj-engine/vendor/` (Signalsmith Stretch и Signalsmith Linear) распространяется
-по лицензии MIT, тексты лицензий лежат рядом с исходниками.
+по лицензии MIT, тексты лицензий лежат рядом с исходниками. Для записи в OGG собираются libvorbis и
+libogg (BSD-3-Clause) — их уведомления в [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

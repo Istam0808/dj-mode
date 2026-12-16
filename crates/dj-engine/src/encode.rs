@@ -1,10 +1,18 @@
 //! Writing the recorded mix: 16- or 24-bit WAV, or lossless FLAC (a small
 //! encoder of our own: fixed predictors, stereo decorrelation and
-//! partitioned Rice coding, which gets most of what FLAC can).
+//! partitioned Rice coding, which gets most of what FLAC can); or
+//! compressed: Ogg Vorbis (libvorbis, BSD), and AAC or MP3 from the
+//! system's own encoders where it has them.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::num::{NonZeroU32, NonZeroU8};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+
+use sys_encode::Codec;
+use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +22,70 @@ pub enum Format {
     Wav,
     #[default]
     Flac,
+    Ogg,
+    /// In an .m4a file.
+    Aac,
+    Mp3,
 }
 
 impl Format {
+    pub const ALL: [Format; 5] = [Format::Flac, Format::Wav, Format::Mp3, Format::Aac, Format::Ogg];
+
     pub fn extension(self) -> &'static str {
         match self {
             Format::Wav => "wav",
             Format::Flac => "flac",
+            Format::Ogg => "ogg",
+            Format::Aac => "m4a",
+            Format::Mp3 => "mp3",
+        }
+    }
+
+    /// Whether this system can write it.
+    pub fn available(self) -> bool {
+        match self {
+            Format::Aac => Codec::Aac.available(),
+            Format::Mp3 => Codec::Mp3.available(),
+            _ => true,
+        }
+    }
+
+    pub fn lossless(self) -> bool {
+        matches!(self, Format::Wav | Format::Flac)
+    }
+}
+
+/// Size against fidelity, for the compressed formats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quality {
+    Low,
+    Mid,
+    #[default]
+    High,
+}
+
+impl Quality {
+    /// Bit rate in kbit/s (about, for Ogg's quality modes).
+    pub fn kbps(self, format: Format) -> u32 {
+        match (format, self) {
+            (Format::Mp3, Quality::Low) => 128,
+            (Format::Mp3, Quality::Mid) => 192,
+            (Format::Mp3, Quality::High) => 320,
+            (Format::Ogg, Quality::Low) => 112,
+            (Format::Ogg, Quality::Mid) => 160,
+            (Format::Ogg, Quality::High) => 224,
+            (_, Quality::Low) => 128,
+            (_, Quality::Mid) => 192,
+            (_, Quality::High) => 256,
+        }
+    }
+
+    fn vorbis(self) -> f32 {
+        match self {
+            Quality::Low => 0.3,
+            Quality::Mid => 0.5,
+            Quality::High => 0.7,
         }
     }
 }
@@ -35,12 +100,120 @@ pub trait MixWriter: Send {
 }
 
 pub fn create(path: &Path, format: Format, bits: u32, sample_rate: u32) -> io::Result<Box<dyn MixWriter>> {
+    create_with(path, format, bits, Quality::High, sample_rate)
+}
+
+/// A writer for `format`: `bits` for the lossless ones, `quality` for the
+/// rest.
+pub fn create_with(path: &Path, format: Format, bits: u32, quality: Quality, sample_rate: u32) -> io::Result<Box<dyn MixWriter>> {
     let bits = if bits >= 24 { 24 } else { 16 };
+    let codec = match format {
+        Format::Aac => Some(Codec::Aac),
+        Format::Mp3 => Some(Codec::Mp3),
+        _ => None,
+    };
+    if let Some(codec) = codec {
+        let kbps = quality.kbps(format);
+        let enc = sys_encode::Encoder::create(path, codec, sample_rate, kbps)?;
+        return Ok(Box::new(SysWriter { enc, frames: 0, bytes_per_frame: kbps as f64 * 125.0 / sample_rate as f64 }));
+    }
     let file = BufWriter::with_capacity(1 << 20, File::create(path)?);
     Ok(match format {
         Format::Wav => Box::new(WavWriter::new(file, bits, sample_rate)?),
         Format::Flac => Box::new(FlacWriter::new(file, bits, sample_rate)?),
+        _ => Box::new(OggWriter::new(file, quality, sample_rate)?),
     })
+}
+
+/// The system's AAC or MP3 encoder.
+struct SysWriter {
+    enc: sys_encode::Encoder,
+    frames: u64,
+    /// For the size estimate: the encoder keeps its own counts.
+    bytes_per_frame: f64,
+}
+
+impl MixWriter for SysWriter {
+    fn write(&mut self, frames: &[f32]) -> io::Result<()> {
+        self.enc.write(frames)?;
+        self.frames += frames.len() as u64 / 2;
+        Ok(())
+    }
+    fn bytes(&self) -> u64 {
+        (self.frames as f64 * self.bytes_per_frame) as u64
+    }
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        self.enc.finish()
+    }
+}
+
+/// Counts what passes through, for the status line.
+struct Counted<W> {
+    inner: W,
+    count: Arc<AtomicU64>,
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.count.fetch_add(n as u64, Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct OggWriter {
+    enc: VorbisEncoder<Counted<BufWriter<File>>>,
+    planar: [Vec<f32>; 2],
+    count: Arc<AtomicU64>,
+}
+
+// libvorbis keeps no thread-bound state; the writer is used from one
+// thread at a time.
+unsafe impl Send for OggWriter {}
+
+fn vorbis_err(e: vorbis_rs::VorbisError) -> io::Error {
+    io::Error::other(format!("Vorbis: {e}"))
+}
+
+impl OggWriter {
+    fn new(file: BufWriter<File>, quality: Quality, sample_rate: u32) -> io::Result<Self> {
+        let count = Arc::new(AtomicU64::new(0));
+        let sink = Counted { inner: file, count: count.clone() };
+        let rate = NonZeroU32::new(sample_rate).ok_or_else(|| io::Error::other("no sample rate"))?;
+        // Any serial will do for a file holding one stream.
+        let serial = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as i32);
+        let mut b = VorbisEncoderBuilder::new_with_serial(rate, NonZeroU8::new(2).unwrap(), sink, serial);
+        b.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr { target_quality: quality.vorbis() });
+        b.comment_tag("ENCODER", "DJ Mode").map_err(vorbis_err)?;
+        let enc = b.build().map_err(vorbis_err)?;
+        Ok(OggWriter { enc, planar: [Vec::new(), Vec::new()], count })
+    }
+}
+
+impl MixWriter for OggWriter {
+    fn write(&mut self, frames: &[f32]) -> io::Result<()> {
+        for chunk in frames.chunks(4096 * 2) {
+            let [l, r] = &mut self.planar;
+            l.clear();
+            r.clear();
+            for f in chunk.chunks_exact(2) {
+                l.push(f[0]);
+                r.push(f[1]);
+            }
+            self.enc.encode_audio_block([&l[..], &r[..]]).map_err(vorbis_err)?;
+        }
+        Ok(())
+    }
+    fn bytes(&self) -> u64 {
+        self.count.load(Relaxed)
+    }
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        let mut sink = self.enc.finish().map_err(vorbis_err)?;
+        sink.flush()
+    }
 }
 
 /// `f32` to integer samples; 16-bit gets triangular dither.
@@ -583,6 +756,51 @@ mod tests {
             let raw = frames as u64 * 2 * bits as u64 / 8;
             assert!(size < raw * 9 / 10, "{size} vs {raw}: some compression");
         }
+    }
+
+    /// A compressed file decodes back to about the same length and sound.
+    fn lossy_round_trip(format: Format, quality: Quality) {
+        let dir = std::env::temp_dir().join(format!("djmode-enc-{}-{}", format.extension(), std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("t.{}", format.extension()));
+        let frames = 48000 * 2;
+        let input: Vec<f32> = (0..frames).flat_map(|i| {
+            let x = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+            [x, -x]
+        }).collect();
+        let mut w = create_with(&path, format, 16, quality, 48000).unwrap();
+        for chunk in input.chunks(2 * 1234) {
+            w.write(chunk).unwrap();
+        }
+        let estimate = w.bytes();
+        w.finish().unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let t = decode_file(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(t.sample_rate, 48000);
+        // Encoders pad the start and the end a little.
+        assert!((t.frames as i64 - frames as i64).abs() < 4096, "{:?}: {} frames", format, t.frames);
+        // (An .m4a reserves room for its index up front.)
+        let header = if format == Format::Aac { 64 * 1024 } else { 0 };
+        let kbps = size.saturating_sub(header) as f64 * 8.0 / 2.0 / 1000.0;
+        assert!(kbps > 40.0 && kbps < 400.0, "{:?}: {kbps} kbit/s", format);
+        assert!(estimate > 0, "a size to show");
+        // The tone is there, left and right opposite.
+        let mid = &t.samples[48000..48000 + 2000];
+        let peak = mid.iter().step_by(2).fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((peak - 0.5).abs() < 0.08, "{:?}: peak {peak}", format);
+        assert!(mid.chunks_exact(2).all(|f| (f[0] + f[1]).abs() < 0.08), "{:?}: channels", format);
+    }
+
+    #[test]
+    fn ogg_round_trips() {
+        lossy_round_trip(Format::Ogg, Quality::Mid);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn aac_round_trips() {
+        lossy_round_trip(Format::Aac, Quality::High);
     }
 
     #[test]

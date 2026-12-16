@@ -8,6 +8,7 @@ import type {
   DeviceInfo,
   Library,
   MixerAction,
+  RecordFormat,
   RecordSettings,
   RecordSource,
   SampleMode,
@@ -81,7 +82,7 @@ export const api = {
     return invoke<void>("record_stop");
   },
   recordSettings() {
-    return invoke<{ settings: RecordSettings; defaultFolder: string }>("record_settings");
+    return invoke<{ settings: RecordSettings; defaultFolder: string; formats: RecordFormat[] }>("record_settings");
   },
   setRecordSettings(settings: RecordSettings) {
     return invoke<void>("set_record_settings", { settings });

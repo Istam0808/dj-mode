@@ -227,13 +227,15 @@ export type MixerAction =
   | { type: "masterFxParam"; value: { slot: number; index: number; value: number } }
   | { type: "mixFx"; value: ColorFx | null };
 
-export type RecordFormat = "wav" | "flac";
+export type RecordFormat = "wav" | "flac" | "ogg" | "aac" | "mp3";
+export type RecordQuality = "low" | "mid" | "high";
 
 export interface RecordSettings {
   /** null: the Music/DJ Mode folder. */
   folder: string | null;
   format: RecordFormat;
   bits: 16 | 24;
+  quality: RecordQuality;
   waitForSound: boolean;
   tracklist: boolean;
   source: "master" | "headphones";

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_engine::encode::{self, Format};
+use dj_engine::encode::{self, Format, Quality};
 use dj_engine::meta::TrackMeta;
 use dj_engine::{EngineSnapshot, LiveInput, MixerCmd, RecordTap};
 use serde::{Deserialize, Serialize};
@@ -49,8 +49,10 @@ pub struct RecordSettings {
     /// Folder for recordings; `None`: Music/DJ Mode.
     pub folder: Option<String>,
     pub format: Format,
-    /// 16 or 24.
+    /// 16 or 24, for WAV and FLAC.
     pub bits: u32,
+    /// For the compressed formats.
+    pub quality: Quality,
     /// Start the file at the first sound, not at the press of REC.
     pub wait_for_sound: bool,
     /// Write a .cue sheet and a .txt tracklist beside the recording.
@@ -70,6 +72,7 @@ impl Default for RecordSettings {
             folder: None,
             format: Format::Flac,
             bits: 24,
+            quality: Quality::High,
             wait_for_sound: true,
             tracklist: true,
             source: Source::Master,
@@ -171,7 +174,8 @@ pub fn cue_sheet(title: &str, parts: &[(String, f64)], entries: &[Entry]) -> Str
     let mut n = 0;
     for (k, (file, start)) in parts.iter().enumerate() {
         let end = parts.get(k + 1).map_or(f64::INFINITY, |p| p.1);
-        out += &format!("FILE \"{}\" WAVE\n", cue_text(file));
+        let kind = if file.ends_with(".mp3") { "MP3" } else { "WAVE" };
+        out += &format!("FILE \"{}\" {kind}\n", cue_text(file));
         let mut inside: Vec<&Entry> = entries.iter().filter(|e| e.secs >= *start && e.secs < end).collect();
         // Every part starts with a track: the first track, or the one still
         // playing from the part before.
@@ -360,6 +364,7 @@ struct Output {
     writer: Box<dyn encode::MixWriter>,
     format: Format,
     bits: u32,
+    quality: Quality,
     /// Start a new file before one passes this size (WAV only).
     part_bytes: u64,
     /// The microphone, mixed in.
@@ -373,6 +378,7 @@ struct Files<'a> {
     writer: Box<dyn encode::MixWriter>,
     format: Format,
     bits: u32,
+    quality: Quality,
     part_bytes: u64,
     /// Bytes in the files already closed.
     done_bytes: u64,
@@ -432,7 +438,7 @@ impl Files<'_> {
         let name = self.session.part_name(k, track);
         self.done_bytes += self.writer.bytes();
         std::mem::replace(&mut self.writer, Box::new(NullWriter)).finish()?;
-        self.writer = encode::create(&self.session.folder.join(&name), self.format, self.bits, self.session.sample_rate)?;
+        self.writer = encode::create_with(&self.session.folder.join(&name), self.format, self.bits, self.quality, self.session.sample_rate)?;
         self.part_start = self.written;
         self.session.parts.lock().unwrap().push((name, self.written as f64 / self.session.sample_rate as f64));
         Ok(())
@@ -442,8 +448,8 @@ impl Files<'_> {
 /// Move the master from the tap into files until the engine lets go of it,
 /// then close the last file. `stop` asks the engine to stop (after an error).
 fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> bool) {
-    let Output { writer, format, bits, part_bytes, mut mic } = out;
-    let mut files = Files { session, writer, format, bits, part_bytes, done_bytes: 0, written: 0, part_start: 0 };
+    let Output { writer, format, bits, quality, part_bytes, mut mic } = out;
+    let mut files = Files { session, writer, format, bits, quality, part_bytes, done_bytes: 0, written: 0, part_start: 0 };
     let delay = if session.split { (SPLIT_DELAY_SECS * session.sample_rate as f64) as u64 } else { 0 };
     let mut pending = VecDeque::new();
     let mut buf = Vec::with_capacity(1 << 16);
@@ -640,6 +646,15 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
         return Err("Звук не работает — запись не с чего делать".into());
     }
     let s = state.settings.lock().unwrap().record.clone();
+    if !s.format.available() {
+        return Err(format!("Формат {} на этой системе не пишется — выберите другой в настройках записи", s.format.extension()));
+    }
+    if matches!(s.format, Format::Aac | Format::Mp3) && !matches!(snap.sample_rate, 44100 | 48000) {
+        return Err(format!(
+            "AAC и MP3 пишутся при 44,1 или 48 кГц, а звук идёт на {} Гц: поменяйте частоту в настройках звука или формат записи",
+            snap.sample_rate
+        ));
+    }
     let dir = folder(&app, &s)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Папка для записи недоступна: {e}"))?;
     let ext = s.format.extension();
@@ -647,7 +662,7 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
     let bits = if s.bits >= 24 { 24 } else { 16 };
     let session = Arc::new(Session::new(dir.clone(), stem, &s, snap.sample_rate, snap.record_dropped));
     let first = session.first_file();
-    let writer = encode::create(&dir.join(&first), s.format, bits, snap.sample_rate).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    let writer = encode::create_with(&dir.join(&first), s.format, bits, s.quality, snap.sample_rate).map_err(|e| format!("Не удалось создать файл: {e}"))?;
     let mic = match s.microphone {
         true => Some(LiveInput::open().map_err(|e| format!("Микрофон не открылся ({e}). Снимите «микрофон» в настройках записи или подключите вход"))?),
         false => None,
@@ -656,7 +671,7 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
     let tap = state.engine.record_start().ok_or("Аудиопоток занят, попробуйте ещё раз")?;
     *cur = Some(session.clone());
     drop(cur);
-    let out = Output { writer, format: s.format, bits, part_bytes: WAV_PART_BYTES, mic };
+    let out = Output { writer, format: s.format, bits, quality: s.quality, part_bytes: WAV_PART_BYTES, mic };
     let app2 = app.clone();
     let spawned = thread::Builder::new()
         .name("recorder".into())
@@ -680,6 +695,8 @@ pub fn record_stop(state: State<AppState>) {
 pub struct RecordSettingsView {
     settings: RecordSettings,
     default_folder: String,
+    /// Formats this system can write.
+    formats: Vec<Format>,
 }
 
 #[tauri::command]
@@ -687,13 +704,15 @@ pub fn record_settings(app: AppHandle, state: State<AppState>) -> RecordSettings
     RecordSettingsView {
         settings: state.settings.lock().unwrap().record.clone(),
         default_folder: default_folder(&app).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        formats: Format::ALL.into_iter().filter(|f| f.available()).collect(),
     }
 }
 
 #[tauri::command]
 pub fn set_record_settings(state: State<AppState>, settings: RecordSettings) {
     let mut s = state.settings.lock().unwrap();
-    s.record = RecordSettings { bits: if settings.bits >= 24 { 24 } else { 16 }, ..settings };
+    let format = if settings.format.available() { settings.format } else { Format::Flac };
+    s.record = RecordSettings { bits: if settings.bits >= 24 { 24 } else { 16 }, format, ..settings };
     settings::save(&state.paths.data, &s);
 }
 
@@ -770,7 +789,7 @@ mod tests {
 
         let writer = encode::create(&dir.join("mix.wav"), Format::Wav, 16, 48000).unwrap();
         // Parts of about a second each.
-        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: 48000 * 4 + 44, mic: None }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, quality: Quality::High, part_bytes: 48000 * 4 + 44, mic: None }, &|| true);
         let done = wrap_up(&session);
 
         assert_eq!(done.error, None);
@@ -806,7 +825,7 @@ mod tests {
         }
         drop(tx);
         let writer = encode::create(&dir.join("mix.flac"), Format::Flac, 24, 44100).unwrap();
-        pump(&session, tap, Output { writer, format: Format::Flac, bits: 24, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Flac, bits: 24, quality: Quality::High, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
         let done = wrap_up(&session);
         assert_eq!((done.secs, done.error), (0.0, None));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
@@ -831,7 +850,7 @@ mod tests {
         // As the tracklist would ask, 8 s after the track came in at 15 s.
         session.splits.lock().unwrap().push((15_000, "Bob - Two: \"live\"".into()));
         let writer = encode::create(&dir.join("mix - 01.wav"), Format::Wav, 16, sr).unwrap();
-        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, quality: Quality::High, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
         let done = wrap_up(&session);
         assert_eq!(done.error, None);
         let parts = session.parts.lock().unwrap().clone();
@@ -858,7 +877,7 @@ mod tests {
         drop(tx);
         let mic = Some(mic);
         let writer = encode::create(&dir.join("mix.wav"), Format::Wav, 16, 48000).unwrap();
-        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES, mic }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, quality: Quality::High, part_bytes: WAV_PART_BYTES, mic }, &|| true);
         wrap_up(&session);
         let t = dj_engine::decode::decode_file(&dir.join("mix.wav")).unwrap();
         // All of it arrived at once, so only the last ~60 ms is kept (live,
