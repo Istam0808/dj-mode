@@ -44,6 +44,7 @@ pub(crate) struct Core {
     mfx_pos: f64,
     /// Where the master goes while recording.
     rec: Option<rtrb::Producer<f32>>,
+    capture: Option<Capture>,
     sr: f64,
     channels: usize,
     shared: Arc<Shared>,
@@ -103,6 +104,7 @@ impl Core {
             mfx_secs: 0.5,
             mfx_pos: 0.0,
             rec: None,
+            capture: None,
             sr,
             channels: 2,
             shared,
@@ -172,6 +174,7 @@ impl Core {
                 // (A replaced or stopped producer is never the last owner of
                 // its buffer: the writer holds on until it sees it go.)
                 Command::Record(p) => self.rec = p,
+                Command::Capture(c) => self.capture = c.map(|(tx, beats)| Capture { tx, beats, left: None }),
                 Command::Sampler(c) => {
                     let tempo = self.sampler_tempo();
                     let garbage = &mut self.garbage;
@@ -295,6 +298,15 @@ impl Core {
         phones.fill(0.0);
         let mut any_pfl = false;
 
+        // The sampler, first: it may play through a deck.
+        let garbage = &mut self.garbage;
+        let sampled = &mut self.sampler_buf[..n * 2];
+        let sampler_on = self.sampler.render(sampled, phones, tempo, &mut |t| {
+            let _ = garbage.push(t);
+        });
+        any_pfl |= self.sampler.pfl;
+        let route = self.sampler.route.filter(|&d| d < self.decks.len());
+
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.deck_bufs[i][..n * 2];
             // Mix FX: the further the crossfader is from the deck's side,
@@ -310,7 +322,7 @@ impl Core {
                 Some(ColorFx::Pitch) => deck.set_mix_transport(None, -12.0 * a as f64),
                 _ => deck.set_mix_transport(None, 0.0),
             }
-            deck.render(buf);
+            deck.render_with(buf, (route == Some(i)).then_some(&*sampled));
             let (mut pl, mut pr) = self.peaks[i];
             for f in buf.chunks_exact(2) {
                 pl = pl.max(f[0].abs());
@@ -349,15 +361,43 @@ impl Core {
             self.deck_gain[i] = g;
         }
 
-        // The sampler joins after the crossfader.
-        let garbage = &mut self.garbage;
-        self.sampler.process(&mut self.sampler_buf[..n * 2], master, phones, tempo, &mut |t| {
-            let _ = garbage.push(t);
-        });
-        any_pfl |= self.sampler.pfl;
+        // Otherwise the sampler joins after the crossfader.
+        if sampler_on && route.is_none() {
+            for (m, s) in master.iter_mut().zip(sampled.iter()) {
+                *m += s;
+            }
+        }
 
         // Master effects, on everything that goes out.
         self.master_fx.process(master, beat);
+
+        // A loop sample taken from the master: from the next beat (now, if
+        // nothing plays), before the master volume.
+        if let Some(c) = &mut self.capture {
+            let mut from = 0;
+            if c.left.is_none() {
+                let wait = if tempo.is_some() { ((beat.pos.ceil() - beat.pos) / step).round() as usize } else { 0 };
+                if wait < n {
+                    from = wait;
+                    c.left = Some((c.beats * beat.secs * self.sr).round() as usize);
+                }
+            }
+            if let Some(left) = c.left {
+                let k = left.min(n - from);
+                let ok = match c.tx.write_chunk_uninit(k * 2) {
+                    Ok(chunk) => {
+                        chunk.fill_from_iter(master[from * 2..(from + k) * 2].iter().copied());
+                        true
+                    }
+                    Err(_) => false,
+                };
+                c.left = Some(left - k);
+                if !ok || left == k {
+                    // Done (or the reader fell behind): letting go ends it.
+                    self.capture = None;
+                }
+            }
+        }
 
         // Master volume and limiter.
         let mv0 = self.master_vol_now;
@@ -455,9 +495,18 @@ impl Core {
     }
 }
 
+/// A loop sample being taken from the master.
+struct Capture {
+    tx: rtrb::Producer<f32>,
+    beats: f64,
+    /// Frames still to copy, once started.
+    left: Option<usize>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sampler::{PadSettings, SamplerCmd};
     use crate::track::Beatgrid;
 
     fn core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Arc<Track>>) {
@@ -654,6 +703,60 @@ mod tests {
         tx.push(Command::Mixer(MixerCmd::MixFx(None))).ok();
         c.process(&mut out);
         assert_eq!(c.decks[0].heard_shift(), 0.0);
+    }
+
+    /// A one-second sample of 0.5 DC on pad 0, playing (stutter).
+    fn sampler_pad(tx: &mut rtrb::Producer<Command>) {
+        let t = Arc::new(Track::new(48000, vec![0.5; 48000 * 2]));
+        let settings = PadSettings { volume: 1.0, ..PadSettings::default() };
+        tx.push(Command::Sampler(SamplerCmd::Volume(1.0))).ok();
+        tx.push(Command::Sampler(SamplerCmd::Load { pad: 0, sample: Some(t), settings })).ok();
+        tx.push(Command::Sampler(SamplerCmd::PadDown(0))).ok();
+    }
+
+    #[test]
+    fn sampler_through_a_deck_follows_its_fader() {
+        let (mut c, mut tx, _g) = core();
+        sampler_pad(&mut tx);
+        tx.push(Command::Mixer(MixerCmd::MasterVolume(1.0))).ok();
+        let mut out = vec![0.0; 4800];
+        c.process(&mut out);
+        assert!(out[4000].abs() > 0.2, "straight to the master: {}", out[4000]);
+        // Through deck B, with no track on it: B's fader shuts it.
+        tx.push(Command::Sampler(SamplerCmd::Route(Some(1)))).ok();
+        tx.push(Command::Deck(1, DeckCmd::SetVolume(0.0))).ok();
+        c.process(&mut out);
+        c.process(&mut out);
+        assert!(out[2000..].iter().all(|v| v.abs() < 1e-4), "B's fader is down");
+        tx.push(Command::Deck(1, DeckCmd::SetVolume(1.0))).ok();
+        c.process(&mut out);
+        c.process(&mut out);
+        assert!(out[4000].abs() > 0.2, "B's fader up: {}", out[4000]);
+    }
+
+    #[test]
+    fn capture_takes_whole_beats_from_the_next_beat() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Seek(0.3))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let mut out = vec![0.0; 512];
+        c.process(&mut out);
+        let (ptx, mut tap) = crate::engine::RecordTap::pair(48000 * 2 * 4);
+        tx.push(Command::Capture(Some((ptx, 2.0)))).ok();
+        let mut got = Vec::new();
+        let mut waited = 0;
+        while !tap.closed() && waited < 400 {
+            c.process(&mut out);
+            waited += 1;
+            tap.drain(&mut got, usize::MAX);
+        }
+        tap.drain(&mut got, usize::MAX);
+        assert!(tap.closed(), "the capture ends by itself");
+        assert_eq!(got.len() / 2, 48000, "two beats at 120 BPM");
+        // It started on beat 1 (0.5 s into the track, 0.2 s after we asked).
+        let p = c.decks[0].pos_secs();
+        assert!((p - 1.5).abs() < 0.02, "ended on beat 3: {p}");
     }
 
     #[test]

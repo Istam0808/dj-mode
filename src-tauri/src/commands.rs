@@ -303,7 +303,9 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
                 slot.analysis = None;
                 slot.waveform = None;
             }
+            let loaded_path = meta.path.clone();
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
+            crate::sampler::track_loaded(&app, &loaded_path);
 
             let (analysis, waveform) = match cache::load(&st.paths.cache, &p) {
                 Some(hit) => hit,

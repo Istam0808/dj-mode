@@ -75,6 +75,9 @@ export interface PadView {
   trigger: Trigger;
   volume: number;
   bpm: number | null;
+  /** The part that plays, as fractions of the sample. */
+  start: number;
+  end: number;
   /** The file is gone. */
   missing: boolean;
 }
@@ -83,12 +86,20 @@ export interface BankView {
   name: string;
   builtIn: boolean;
   pads: (PadView | null)[];
+  /** Name of the track the bank belongs to. */
+  track: string | null;
 }
 
 export interface SamplerView {
   banks: BankView[];
   active: number;
+  /** The deck the sampler plays through; null: the master. */
+  route: number | null;
+  /** A pad being recorded from the master or the microphone. */
+  recording: { bank: number; pad: number } | null;
 }
+
+export type RecordSource = { type: "deck"; value: number } | { type: "master" } | { type: "mic" };
 
 export type SamplerAction =
   | { type: "padDown" | "padUp" | "stop"; value: number }

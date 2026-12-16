@@ -22,6 +22,8 @@ use crate::track::Track;
 pub enum EngineError {
     #[error("no audio output device found")]
     NoDevice,
+    #[error("no audio input (microphone) found")]
+    NoInput,
     #[error("audio device error: {0}")]
     Device(String),
     #[error("the device's sample format {0} is not supported")]
@@ -218,6 +220,17 @@ impl Engine {
 
     pub fn record_stop(&self) -> bool {
         self.send(Command::Record(None))
+    }
+
+    /// Take `beats` beats of the master, from the next beat, for a loop
+    /// sample. The tap closes when they are in.
+    pub fn capture_start(&self, beats: f64) -> Option<RecordTap> {
+        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
+        self.send(Command::Capture(Some((tx, beats)))).then_some(tap)
+    }
+
+    pub fn capture_stop(&self) -> bool {
+        self.send(Command::Capture(None))
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {

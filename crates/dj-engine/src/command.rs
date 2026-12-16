@@ -16,6 +16,9 @@ pub enum Command {
     Sampler(SamplerCmd),
     /// Copy the master into this ring buffer (`None`: stop).
     Record(Option<rtrb::Producer<f32>>),
+    /// Copy this many beats of the master, from the next beat, into the
+    /// ring buffer, then let it go (`None`: stop early).
+    Capture(Option<(rtrb::Producer<f32>, f64)>),
 }
 
 /// A track's stored cue points, in seconds.

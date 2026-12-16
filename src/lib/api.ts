@@ -9,6 +9,7 @@ import type {
   Library,
   MixerAction,
   RecordSettings,
+  RecordSource,
   SampleMode,
   SamplerAction,
   SamplerView,
@@ -108,13 +109,22 @@ export const api = {
   samplerAssign(bank: number, pad: number, path: string) {
     return invoke<void>("sampler_assign", { bank, pad, path });
   },
-  samplerRecord(bank: number, pad: number, deck: number, beats: number) {
-    return invoke<void>("sampler_record", { bank, pad, deck, beats });
+  samplerRecord(bank: number, pad: number, source: RecordSource, beats: number) {
+    return invoke<void>("sampler_record", { bank, pad, source, beats });
+  },
+  samplerRoute(deck: number | null) {
+    return invoke<SamplerView>("sampler_route", { deck });
+  },
+  samplerLinkBank(bank: number, deck: number | null) {
+    return invoke<SamplerView>("sampler_link_bank", { bank, deck });
+  },
+  samplerPeaks(bank: number, pad: number, points: number) {
+    return invoke<number[]>("sampler_peaks", { bank, pad, points });
   },
   samplerClear(bank: number, pad: number) {
     return invoke<SamplerView>("sampler_clear", { bank, pad });
   },
-  samplerPadSettings(bank: number, pad: number, change: { mode: SampleMode; trigger: Trigger; volume: number }) {
+  samplerPadSettings(bank: number, pad: number, change: { mode: SampleMode; trigger: Trigger; volume: number; start?: number; end?: number }) {
     return invoke<SamplerView>("sampler_pad_settings", { bank, pad, change });
   },
 };

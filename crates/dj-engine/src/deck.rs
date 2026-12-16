@@ -972,14 +972,40 @@ impl Deck {
 
     /// Render one block of interleaved stereo, after gain, EQ and filter but
     /// before the channel fader.
+    #[cfg(test)]
     pub fn render(&mut self, out: &mut [f32]) {
-        let track = match &self.track {
-            Some(t) => Arc::clone(t),
+        self.render_with(out, None);
+    }
+
+    /// Render the deck, with `extra` (the sampler, when it plays through
+    /// this deck) mixed in ahead of the channel strip.
+    pub fn render_with(&mut self, out: &mut [f32], extra: Option<&[f32]>) {
+        let beat = match &self.track {
+            Some(t) => {
+                let t = Arc::clone(t);
+                self.render_source(&t, out)
+            }
+            None if extra.is_some() => {
+                out.fill(0.0);
+                self.met.begin(None);
+                Beat { secs: 0.5, pos: 0.0, step: 0.0 }
+            }
             None => {
                 out.fill(0.0);
                 return;
             }
         };
+        if let Some(x) = extra {
+            for (o, &s) in out.iter_mut().zip(x) {
+                *o += s;
+            }
+        }
+        self.strip(out, beat);
+    }
+
+    /// The track, played: speed, loops, key lock, scratching.
+    fn render_source(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
+        let track = Arc::clone(track);
         let base = track.sample_rate as f64 / self.out_sr;
         let normal = (1.0 + self.tempo) * (1.0 + self.bend);
         let frames = out.len() / 2;
@@ -1049,7 +1075,11 @@ impl Deck {
             }
             self.render_varispeed(&track, out, base * speed, end);
         }
-        // Channel strip: gain, EQ, filter.
+        beat
+    }
+
+    /// Channel strip: gain, EQ, filter knob, effects.
+    fn strip(&mut self, out: &mut [f32], beat: Beat) {
         let target_gain = db_to_gain(self.gain_db);
         let g0 = self.gain_now;
         let inv = 1.0 / (out.len() / 2).max(1) as f32;

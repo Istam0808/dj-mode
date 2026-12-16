@@ -3,7 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::sampler::{PadSettings, SampleMode, Trigger};
+use crate::sampler::PadSettings;
 use crate::track::Track;
 
 const SR: f32 = 48000.0;
@@ -18,7 +18,7 @@ pub struct Sound {
 
 /// The eight built-in sounds, in pad order.
 pub fn builtin() -> Vec<Sound> {
-    let one_shot = PadSettings { mode: SampleMode::Drop, trigger: Trigger::Stutter, volume: 1.0, bpm: None };
+    let one_shot = PadSettings::default();
     [
         ("HORN", horn()),
         ("SIREN", siren()),

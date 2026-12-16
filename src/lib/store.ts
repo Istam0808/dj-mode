@@ -97,8 +97,11 @@ export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" 
 export interface SamplerUi {
   volume: number;
   pfl: boolean;
-  /** Beats a deck's sampler pad records when no loop is on. */
+  /** Beats a recording takes (from a deck with no loop on, the master or
+   *  the microphone). */
   recBeats: number;
+  /** The next pad pressed records from here. */
+  arm: "master" | "mic" | null;
 }
 
 export interface DeckUi {
@@ -217,7 +220,7 @@ export const useStore = create<State>()((set, get) => ({
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
 
   sampler: null,
-  samplerUi: { volume: 0.8, pfl: false, recBeats: 4 },
+  samplerUi: { volume: 0.8, pfl: false, recBeats: 4, arm: null },
   setSamplerUi(patch) {
     const next = { ...get().samplerUi, ...patch };
     set({ samplerUi: next });

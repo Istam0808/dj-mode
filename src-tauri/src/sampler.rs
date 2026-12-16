@@ -4,13 +4,14 @@
 //! the engine.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dj_engine::decode::decode_file;
 use dj_engine::sampler::loop_bpm;
-use dj_engine::{DeckSnapshot, PadSettings, SampleMode, SamplerCmd, Track, Trigger, SAMPLER_PADS};
+use dj_engine::{record_input, DeckSnapshot, EngineSnapshot, PadSettings, SampleMode, SamplerCmd, Track, Trigger, MAX_DECKS, SAMPLER_PADS};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -39,11 +40,15 @@ pub struct PadFile {
 pub struct Bank {
     pub name: String,
     pub pads: Vec<Option<PadFile>>,
+    /// The track (file path) this bank belongs to: loading it onto a deck
+    /// makes the bank active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
 }
 
 impl Bank {
     fn new(name: String) -> Self {
-        Bank { name, pads: vec![None; SAMPLER_PADS] }
+        Bank { name, pads: vec![None; SAMPLER_PADS], track: None }
     }
 }
 
@@ -54,11 +59,13 @@ impl Bank {
 pub struct Banks {
     pub banks: Vec<Bank>,
     pub active: usize,
+    /// The deck the sampler plays through (`None`: straight to the master).
+    pub route: Option<usize>,
 }
 
 impl Default for Banks {
     fn default() -> Self {
-        Banks { banks: vec![Bank::new("МОЙ БАНК".into())], active: 0 }
+        Banks { banks: vec![Bank::new("МОЙ БАНК".into())], active: 0, route: None }
     }
 }
 
@@ -80,6 +87,15 @@ pub struct SamplerState {
     /// Bumped whenever the active bank changes, so a slow load of the
     /// previous one stops sending pads.
     generation: u64,
+    /// A recording from the master or the microphone is under way.
+    recording: Option<Recording>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recording {
+    pub bank: usize,
+    pub pad: usize,
 }
 
 impl SamplerState {
@@ -94,7 +110,8 @@ impl SamplerState {
         if banks.active > banks.banks.len() {
             banks.active = 0;
         }
-        SamplerState { banks, generation: 0 }
+        banks.route = banks.route.filter(|&d| d < MAX_DECKS);
+        SamplerState { banks, generation: 0, recording: None }
     }
 }
 
@@ -143,6 +160,8 @@ pub struct BankView {
     pub name: String,
     pub built_in: bool,
     pub pads: Vec<Option<PadView>>,
+    /// Name of the track the bank belongs to.
+    pub track: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -150,12 +169,16 @@ pub struct BankView {
 pub struct SamplerView {
     pub banks: Vec<BankView>,
     pub active: usize,
+    pub route: Option<usize>,
+    pub recording: Option<Recording>,
 }
 
-fn view(banks: &Banks) -> SamplerView {
+fn view(s: &SamplerState) -> SamplerView {
+    let banks = &s.banks;
     let built = BankView {
         name: BUILT_IN_NAME.into(),
         built_in: true,
+        track: None,
         pads: built_in()
             .iter()
             .map(|s| Some(PadView { name: s.name.into(), settings: s.settings, missing: false }))
@@ -164,6 +187,7 @@ fn view(banks: &Banks) -> SamplerView {
     let user = banks.banks.iter().map(|b| BankView {
         name: b.name.clone(),
         built_in: false,
+        track: b.track.as_deref().map(|p| file_name(Path::new(p))),
         pads: b
             .pads
             .iter()
@@ -176,11 +200,11 @@ fn view(banks: &Banks) -> SamplerView {
             })
             .collect(),
     });
-    SamplerView { banks: std::iter::once(built).chain(user).collect(), active: banks.active }
+    SamplerView { banks: std::iter::once(built).chain(user).collect(), active: banks.active, route: banks.route, recording: s.recording }
 }
 
-fn changed(app: &AppHandle, banks: &Banks) -> SamplerView {
-    let v = view(banks);
+fn changed(app: &AppHandle, s: &SamplerState) -> SamplerView {
+    let v = view(s);
     let _ = app.emit("sampler-changed", &v);
     v
 }
@@ -206,6 +230,7 @@ pub fn activate(app: &AppHandle) {
     let (generation, bank, pads) = {
         let mut s = st.sampler.lock().unwrap();
         s.generation += 1;
+        st.engine.sampler(SamplerCmd::Route(s.banks.route));
         let pads = match s.banks.active {
             0 => None,
             b => Some(s.banks.banks[b - 1].pads.clone()),
@@ -275,7 +300,7 @@ fn assign(app: &AppHandle, bank: usize, pad: usize, file: PadFile, track: Track)
         forget_file(&st.paths.data, &s.banks, &old.path);
     }
     save(&st.paths.data, &s.banks);
-    changed(app, &s.banks);
+    changed(app, &s);
 }
 
 /// Delete a recording no pad uses any more (only ones in our own folder).
@@ -358,7 +383,7 @@ fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) -> std::io::Result<
 
 #[tauri::command]
 pub fn sampler_get(state: State<AppState>) -> SamplerView {
-    view(&state.sampler.lock().unwrap().banks)
+    view(&state.sampler.lock().unwrap())
 }
 
 #[tauri::command]
@@ -370,7 +395,7 @@ pub fn sampler_select_bank(app: AppHandle, state: State<AppState>, bank: usize) 
         }
         s.banks.active = bank;
         save(&state.paths.data, &s.banks);
-        changed(&app, &s.banks)
+        changed(&app, &s)
     };
     activate(&app);
     Ok(v)
@@ -385,7 +410,7 @@ pub fn sampler_add_bank(app: AppHandle, state: State<AppState>) -> SamplerView {
         s.banks.banks.push(Bank::new(name.unwrap_or_default()));
         s.banks.active = s.banks.banks.len();
         save(&state.paths.data, &s.banks);
-        changed(&app, &s.banks)
+        changed(&app, &s)
     };
     activate(&app);
     v
@@ -400,7 +425,7 @@ pub fn sampler_rename_bank(app: AppHandle, state: State<AppState>, bank: usize, 
     }
     s.banks.user(bank)?.name = name;
     save(&state.paths.data, &s.banks);
-    Ok(changed(&app, &s.banks))
+    Ok(changed(&app, &s))
 }
 
 #[tauri::command]
@@ -419,7 +444,7 @@ pub fn sampler_remove_bank(app: AppHandle, state: State<AppState>, bank: usize) 
             s.banks.active -= 1;
         }
         save(&state.paths.data, &s.banks);
-        (changed(&app, &s.banks), reload)
+        (changed(&app, &s), reload)
     };
     if reload {
         activate(&app);
@@ -450,15 +475,32 @@ pub fn sampler_assign(app: AppHandle, state: State<AppState>, bank: usize, pad: 
     Ok(())
 }
 
-/// Record a loop sample from a deck: its active loop, or `beats` beats from
-/// the playhead. Taken from the decoded track, so it is instant and clean.
+/// Where a recorded sample comes from.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum RecordSource {
+    Deck(usize),
+    /// What the audience hears (after the master effects).
+    Master,
+    /// The default input: a microphone or line in.
+    Mic,
+}
+
+/// Record a sample onto a pad. From a deck: its active loop, or `beats`
+/// beats from the playhead, taken from the decoded track (instant and
+/// clean). From the master: `beats` beats from the next beat. From the
+/// microphone: `beats` beats at the tempo playing, from now.
 #[tauri::command]
-pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: usize, deck: usize, beats: f64) -> CmdResult<()> {
+pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: usize, source: RecordSource, beats: f64) -> CmdResult<()> {
     check_pad(pad)?;
     if !(beats.is_finite() && beats > 0.0 && beats <= 64.0) {
         return Err("bad length".into());
     }
     state.sampler.lock().unwrap().banks.user(bank)?;
+    let deck = match source {
+        RecordSource::Deck(d) => d,
+        RecordSource::Master | RecordSource::Mic => return record_live(app, &state, bank, pad, source, beats),
+    };
     let snap = state.engine.snapshot().decks.into_iter().nth(deck).ok_or("Нет такой деки")?;
     let (start, end, bpm) = record_region(&snap, beats)?;
     let (track, title) = {
@@ -487,13 +529,206 @@ pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: 
             if let Err(e) = written {
                 return error(&app, format!("Не удалось сохранить запись: {e}"));
             }
-            let settings = PadSettings { mode: SampleMode::Loop, trigger: Trigger::OnOff, volume: 1.0, bpm };
+            let settings = PadSettings { mode: SampleMode::Loop, trigger: Trigger::OnOff, bpm, ..PadSettings::default() };
             let name = short(&format!("{} · {length}", short(&title)));
             let file = PadFile { path: path.to_string_lossy().into_owned(), name, settings };
             assign(&app, bank, pad, file, Track::new(sr as u32, samples));
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Tempo heard: that of the playing deck loudest in the master.
+pub fn heard_bpm(snap: &EngineSnapshot) -> Option<f64> {
+    snap.decks
+        .iter()
+        .filter(|d| d.playing && d.loaded)
+        .filter_map(|d| d.bpm.map(|b| (d.out_gain, b * (1.0 + d.tempo))))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, b)| b)
+}
+
+/// Record from the master or the microphone, on a thread of its own.
+fn record_live(app: AppHandle, state: &AppState, bank: usize, pad: usize, source: RecordSource, beats: f64) -> CmdResult<()> {
+    {
+        let mut s = state.sampler.lock().unwrap();
+        if s.recording.is_some() {
+            return Err("Уже идёт запись — дождитесь её конца".into());
+        }
+        s.recording = Some(Recording { bank, pad });
+        changed(&app, &s);
+    }
+    let snap = state.engine.snapshot();
+    let bpm = heard_bpm(&snap);
+    let tap = match source {
+        RecordSource::Master => match state.engine.capture_start(beats) {
+            Some(t) => Some(t),
+            None => {
+                finish_recording(&app);
+                return Err("Звуковой движок занят — попробуйте ещё раз".into());
+            }
+        },
+        _ => None,
+    };
+    let master_sr = snap.sample_rate;
+    let dir = state.paths.data.join(SAMPLES_DIR);
+    let fail = app.clone();
+    let spawned = thread::Builder::new().name("sampler-live".into()).spawn(move || {
+        let taken = match tap {
+            Some(mut tap) => {
+                // At most two seconds a beat, plus the wait for the first.
+                let deadline = Instant::now() + Duration::from_secs_f64(beats * 2.0 + 4.0);
+                let mut buf = Vec::new();
+                while !tap.closed() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(20));
+                    tap.drain(&mut buf, usize::MAX);
+                }
+                tap.drain(&mut buf, usize::MAX);
+                if !tap.closed() {
+                    app.state::<AppState>().engine.capture_stop();
+                    Err("С мастера не пришло звука — звуковой выход работает?".to_string())
+                } else if master_sr == 0 {
+                    Err("Звуковой выход не открыт".into())
+                } else {
+                    Ok((master_sr, buf))
+                }
+            }
+            None => {
+                let secs = beats * 60.0 / bpm.unwrap_or(120.0);
+                let stop = AtomicBool::new(false);
+                record_input(|sr| (secs * sr as f64).round() as usize, &stop).map_err(|e| format!("Микрофон: {e}"))
+            }
+        };
+        let result = taken.and_then(|(sr, samples)| {
+            let loud = samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            if samples.len() < 64 {
+                return Err("Запись пустая".into());
+            }
+            if loud < 1e-4 {
+                return Err(match source {
+                    RecordSource::Mic => "Микрофон молчит. На Mac проверьте доступ: Системные настройки → Конфиденциальность и безопасность → Микрофон".into(),
+                    _ => "На мастере тишина — записывать нечего".into(),
+                });
+            }
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let path = dir.join(format!("rec-{stamp}.wav"));
+            std::fs::create_dir_all(&dir).and_then(|_| write_wav(&path, sr, &samples)).map_err(|e| format!("Не удалось сохранить запись: {e}"))?;
+            let secs = samples.len() as f64 / 2.0 / sr as f64;
+            let (settings, length) = match (source, bpm) {
+                // The master capture is whole beats long, whatever played.
+                (RecordSource::Master, _) => {
+                    let b = beats * 60.0 / secs;
+                    (PadSettings { mode: SampleMode::Loop, trigger: Trigger::OnOff, bpm: Some(b), ..PadSettings::default() }, format!("{beats}"))
+                }
+                (_, Some(b)) => (PadSettings { mode: SampleMode::Loop, trigger: Trigger::OnOff, bpm: Some(b), ..PadSettings::default() }, format!("{beats}")),
+                (_, None) => (PadSettings::default(), format!("{secs:.1} с")),
+            };
+            let label = if matches!(source, RecordSource::Master) { "МАСТЕР" } else { "МИКРОФОН" };
+            let file = PadFile { path: path.to_string_lossy().into_owned(), name: short(&format!("{label} · {length}")), settings };
+            Ok((file, Track::new(sr, samples)))
+        });
+        finish_recording(&app);
+        match result {
+            Ok((file, track)) => assign(&app, bank, pad, file, track),
+            Err(e) => error(&app, e),
+        }
+    });
+    if let Err(e) = spawned {
+        finish_recording(&fail);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+fn finish_recording(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let mut s = st.sampler.lock().unwrap();
+    s.recording = None;
+    changed(app, &s);
+}
+
+/// Play the sampler through a deck's channel (EQ, filter, effects, fader
+/// and crossfader), or straight into the master.
+#[tauri::command]
+pub fn sampler_route(app: AppHandle, state: State<AppState>, deck: Option<usize>) -> CmdResult<SamplerView> {
+    if deck.is_some_and(|d| d >= MAX_DECKS) {
+        return Err("Нет такой деки".into());
+    }
+    let mut s = state.sampler.lock().unwrap();
+    s.banks.route = deck;
+    state.engine.sampler(SamplerCmd::Route(deck));
+    save(&state.paths.data, &s.banks);
+    Ok(changed(&app, &s))
+}
+
+/// Tie a bank to the track on `deck` (one bank per track), or untie it.
+#[tauri::command]
+pub fn sampler_link_bank(app: AppHandle, state: State<AppState>, bank: usize, deck: Option<usize>) -> CmdResult<SamplerView> {
+    let path = match deck {
+        Some(d) => {
+            let decks = state.decks.lock().unwrap();
+            let meta = decks.get(d).and_then(|slot| slot.meta.as_ref()).ok_or("На деке нет трека")?;
+            Some(meta.path.clone())
+        }
+        None => None,
+    };
+    let mut s = state.sampler.lock().unwrap();
+    s.banks.user(bank)?;
+    if let Some(p) = &path {
+        for b in &mut s.banks.banks {
+            if b.track.as_ref() == Some(p) {
+                b.track = None;
+            }
+        }
+    }
+    s.banks.user(bank)?.track = path;
+    save(&state.paths.data, &s.banks);
+    Ok(changed(&app, &s))
+}
+
+/// A track went onto a deck: the bank that belongs to it takes over.
+pub fn track_loaded(app: &AppHandle, path: &str) {
+    let st = app.state::<AppState>();
+    {
+        let mut s = st.sampler.lock().unwrap();
+        let Some(i) = s.banks.banks.iter().position(|b| b.track.as_deref() == Some(path)) else { return };
+        if s.banks.active == i + 1 {
+            return;
+        }
+        s.banks.active = i + 1;
+        save(&st.paths.data, &s.banks);
+        changed(app, &s);
+    }
+    activate(app);
+}
+
+/// The sample on a pad as `points` peaks (0 … 1), for the trim editor.
+#[tauri::command]
+pub async fn sampler_peaks(state: State<'_, AppState>, bank: usize, pad: usize, points: usize) -> CmdResult<Vec<f32>> {
+    check_pad(pad)?;
+    let track = match bank {
+        0 => built_in()[pad].track.clone(),
+        b => {
+            let path = {
+                let s = state.sampler.lock().unwrap();
+                let bank = s.banks.banks.get(b.wrapping_sub(1)).ok_or("Нет такого банка")?;
+                bank.pads[pad].as_ref().ok_or("Пэд пустой")?.path.clone()
+            };
+            Arc::new(decode_sample(Path::new(&path))?)
+        }
+    };
+    Ok(peaks(&track, points.clamp(16, 2000)))
+}
+
+fn peaks(t: &Track, points: usize) -> Vec<f32> {
+    let per = (t.frames as f64 / points as f64).max(1.0);
+    (0..points)
+        .map(|i| {
+            let a = ((i as f64 * per) as usize).min(t.frames);
+            let b = (((i + 1) as f64 * per) as usize).clamp(a, t.frames);
+            t.samples[a * 2..b * 2].iter().fold(0.0f32, |m, v| m.max(v.abs())).min(1.0)
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -508,7 +743,7 @@ pub fn sampler_clear(app: AppHandle, state: State<AppState>, bank: usize, pad: u
         forget_file(&state.paths.data, &s.banks, &old.path);
     }
     save(&state.paths.data, &s.banks);
-    Ok(changed(&app, &s.banks))
+    Ok(changed(&app, &s))
 }
 
 #[derive(Debug, Deserialize)]
@@ -517,6 +752,11 @@ pub struct PadChange {
     pub mode: SampleMode,
     pub trigger: Trigger,
     pub volume: f32,
+    /// The trimmed part, as fractions of the sample.
+    #[serde(default)]
+    pub start: Option<f32>,
+    #[serde(default)]
+    pub end: Option<f32>,
 }
 
 #[tauri::command]
@@ -525,13 +765,18 @@ pub fn sampler_pad_settings(app: AppHandle, state: State<AppState>, bank: usize,
     let mut s = state.sampler.lock().unwrap();
     let active = s.banks.active == bank;
     let p = s.banks.user(bank)?.pads[pad].as_mut().ok_or("Пэд пустой")?;
-    p.settings = PadSettings { mode: change.mode, trigger: change.trigger, volume: change.volume.clamp(0.0, 1.0), ..p.settings };
+    let fin = |v: Option<f32>, d: f32| v.filter(|v| v.is_finite()).map_or(d, |v| v.clamp(0.0, 1.0));
+    let (start, end) = (fin(change.start, p.settings.start), fin(change.end, p.settings.end));
+    if end - start < 0.005 {
+        return Err("Слишком короткий кусок".into());
+    }
+    p.settings = PadSettings { mode: change.mode, trigger: change.trigger, volume: change.volume.clamp(0.0, 1.0), start, end, ..p.settings };
     let settings = p.settings;
     if active {
         state.engine.sampler(SamplerCmd::Settings { pad, settings });
     }
     save(&state.paths.data, &s.banks);
-    Ok(changed(&app, &s.banks))
+    Ok(changed(&app, &s))
 }
 
 /// Playing the pads: goes straight to the audio thread.
@@ -621,7 +866,7 @@ mod tests {
         b.user(1).unwrap().pads[2] = Some(PadFile {
             path: "/x/a.wav".into(),
             name: "a".into(),
-            settings: PadSettings { mode: SampleMode::Loop, trigger: Trigger::Hold, volume: 0.5, bpm: Some(124.0) },
+            settings: PadSettings { mode: SampleMode::Loop, trigger: Trigger::Hold, volume: 0.5, bpm: Some(124.0), ..PadSettings::default() },
         });
         let json = serde_json::to_string(&b).unwrap();
         assert!(json.contains(r#""trigger":"hold""#), "{json}");
@@ -629,4 +874,19 @@ mod tests {
         assert_eq!(back, b);
         assert!(back.referenced("/x/a.wav"));
     }
+
+    #[test]
+    fn old_banks_file_still_loads_and_peaks_fit() {
+        let old = r#"{"banks":[{"name":"A","pads":[null,{"path":"/a.wav","name":"a","mode":"drop","trigger":"stutter","volume":1.0,"bpm":null}]}],"active":1}"#;
+        let b: Banks = serde_json::from_str(old).unwrap();
+        assert_eq!((b.route, b.banks[0].track.as_deref()), (None, None));
+        let s = b.banks[0].pads[1].as_ref().unwrap().settings;
+        assert_eq!((s.start, s.end), (0.0, 1.0), "untrimmed");
+
+        let t = Track::new(100, (0..200).flat_map(|i| [if i == 150 { -0.8 } else { 0.1 }, 0.0]).collect());
+        let p = peaks(&t, 4);
+        assert_eq!(p.len(), 4);
+        assert!((p[3] - 0.8).abs() < 1e-6 && (p[0] - 0.1).abs() < 1e-6, "{p:?}");
+    }
+
 }

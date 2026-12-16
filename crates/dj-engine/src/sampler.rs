@@ -55,11 +55,30 @@ pub struct PadSettings {
     pub volume: f32,
     /// Tempo of a loop sample, to match it to the playing deck.
     pub bpm: Option<f64>,
+    /// The part of the sample that plays, as fractions of its length.
+    #[serde(default)]
+    pub start: f32,
+    #[serde(default = "whole")]
+    pub end: f32,
+}
+
+fn whole() -> f32 {
+    1.0
 }
 
 impl Default for PadSettings {
     fn default() -> Self {
-        PadSettings { mode: SampleMode::Drop, trigger: Trigger::Stutter, volume: 1.0, bpm: None }
+        PadSettings { mode: SampleMode::Drop, trigger: Trigger::Stutter, volume: 1.0, bpm: None, start: 0.0, end: 1.0 }
+    }
+}
+
+impl PadSettings {
+    /// The trimmed part of a sample `frames` long, in frames.
+    pub fn span(&self, frames: usize) -> (f64, f64) {
+        let f = frames as f64;
+        let lo = (self.start as f64 * f).floor().clamp(0.0, (f - 2.0).max(0.0));
+        let hi = (self.end as f64 * f).round().clamp(lo + 2.0_f64.min(f), f);
+        (lo, hi)
     }
 }
 
@@ -75,6 +94,9 @@ pub enum SamplerCmd {
     Volume(f32),
     /// Sampler in the headphones.
     Pfl(bool),
+    /// Play through this deck's channel (EQ, filter, effects, fader), or
+    /// straight into the master.
+    Route(Option<usize>),
 }
 
 /// The deck loop samples follow, at the start of a block.
@@ -102,8 +124,10 @@ pub fn loop_bpm(secs: f64) -> Option<f64> {
 
 struct Voice {
     sample: Arc<Track>,
-    /// Position in sample frames.
+    /// Position in sample frames, within `lo .. hi` (the trimmed part).
     pos: f64,
+    lo: f64,
+    hi: f64,
     gain: f32,
     /// 1 = heard, 0 = fading out (or muted, if `keep`).
     target: f32,
@@ -124,8 +148,8 @@ impl Voice {
 
     /// Add this voice into `out`; false once it has finished.
     fn render(&mut self, out: &mut [f32], out_sr: f32, vol: f32, tempo: Option<Tempo>) -> bool {
-        let frames = self.sample.frames as f64;
-        if frames < 2.0 {
+        let (lo, hi) = (self.lo, self.hi);
+        if hi - lo < 2.0 {
             return false;
         }
         let n = out.len() / 2;
@@ -133,7 +157,7 @@ impl Voice {
         let step = match tempo {
             Some(t) if self.beat_frames > 0.0 => {
                 // Follow the deck, easing back onto its beat.
-                let mut err = (t.beat - self.pos / self.beat_frames).rem_euclid(1.0);
+                let mut err = (t.beat - (self.pos - lo) / self.beat_frames).rem_euclid(1.0);
                 if err > 0.5 {
                     err -= 1.0;
                 }
@@ -159,16 +183,17 @@ impl Voice {
             if self.gain > 0.0 {
                 let i = self.pos as usize;
                 let frac = (self.pos - i as f64) as f32;
-                let j = if i + 1 < frames as usize { i + 1 } else if self.looping { 0 } else { i };
+                let j = if ((i + 1) as f64) < hi { i + 1 } else if self.looping { lo as usize } else { i };
                 let (a, b) = (i * 2, j * 2);
                 let g = self.gain * self.vol;
                 f[0] += (samples[a] + (samples[b] - samples[a]) * frac) * g;
                 f[1] += (samples[a + 1] + (samples[b + 1] - samples[a + 1]) * frac) * g;
             }
             self.pos += step;
-            if self.pos >= frames {
+            if self.pos >= hi {
                 if self.looping {
-                    self.pos -= frames * (self.pos / frames).floor();
+                    let len = hi - lo;
+                    self.pos = lo + (self.pos - lo).rem_euclid(len);
                 } else {
                     return false;
                 }
@@ -194,6 +219,7 @@ pub(crate) struct Sampler {
     releasing: [Option<Voice>; RELEASING],
     pub volume: f32,
     pub pfl: bool,
+    pub route: Option<usize>,
     sr: f32,
     peak: (f32, f32),
 }
@@ -209,6 +235,7 @@ impl Sampler {
             releasing: Default::default(),
             volume: 0.8,
             pfl: false,
+            route: None,
             sr: sr as f32,
             peak: (0.0, 0.0),
         }
@@ -233,12 +260,20 @@ impl Sampler {
                 let s = sanitize(settings);
                 if let Some(v) = &mut p.voice {
                     v.looping = s.mode == SampleMode::Loop;
+                    let (lo, hi) = s.span(v.sample.frames);
+                    v.lo = lo;
+                    v.hi = hi;
+                    if !(lo..hi).contains(&v.pos) {
+                        v.pos = lo;
+                    }
                     if s.trigger != Trigger::Unmute && v.keep {
                         v.keep = false;
                         v.target = 1.0;
                     }
                 }
-                let relock = p.settings.mode != s.mode || p.settings.bpm != s.bpm;
+                let relock = p.settings.mode != s.mode
+                    || p.settings.bpm != s.bpm
+                    || (s.mode == SampleMode::Loop && (p.settings.start, p.settings.end) != (s.start, s.end));
                 p.settings = s;
                 if relock && p.voice.is_some() {
                     self.start(pad, tempo, trash);
@@ -276,6 +311,7 @@ impl Sampler {
             }
             SamplerCmd::Volume(v) => self.volume = v.clamp(0.0, 1.0),
             SamplerCmd::Pfl(on) => self.pfl = on,
+            SamplerCmd::Route(deck) => self.route = deck,
             _ => {}
         }
     }
@@ -288,18 +324,21 @@ impl Sampler {
         let Some(sample) = &p.sample else { return };
         let s = p.settings;
         let looping = s.mode == SampleMode::Loop;
-        let frames = sample.frames as f64;
-        let (mut beat_frames, mut pos) = (0.0, 0.0);
+        let (lo, hi) = s.span(sample.frames);
+        let (mut beat_frames, mut pos) = (0.0, lo);
         if let (true, Some(bpm)) = (looping, s.bpm) {
-            let beats = (sample.duration() * bpm / 60.0).round().max(1.0);
-            beat_frames = frames / beats;
+            let secs = (hi - lo) / sample.sample_rate.max(1) as f64;
+            let beats = (secs * bpm / 60.0).round().max(1.0);
+            beat_frames = (hi - lo) / beats;
             if let Some(t) = tempo {
-                pos = t.beat.rem_euclid(beats) * beat_frames;
+                pos = lo + t.beat.rem_euclid(beats) * beat_frames;
             }
         }
         p.voice = Some(Voice {
             sample: sample.clone(),
             pos,
+            lo,
+            hi,
             gain: 0.0,
             target: 1.0,
             keep: s.trigger == Trigger::Unmute,
@@ -338,15 +377,9 @@ impl Sampler {
         self.releasing[slot] = Some(v);
     }
 
-    /// Add the sampler into the master and (with PFL) the cue bus.
-    pub fn process(
-        &mut self,
-        mix: &mut [f32],
-        master: &mut [f32],
-        phones: &mut [f32],
-        tempo: Option<Tempo>,
-        trash: &mut impl FnMut(Arc<Track>),
-    ) {
+    /// Render the sampler into `mix` (at its volume) and, with PFL, add it
+    /// to the cue bus. False when nothing plays (`mix` is then silent).
+    pub fn render(&mut self, mix: &mut [f32], phones: &mut [f32], tempo: Option<Tempo>, trash: &mut impl FnMut(Arc<Track>)) -> bool {
         mix.fill(0.0);
         let mut any = false;
         for p in &mut self.pads {
@@ -371,22 +404,39 @@ impl Sampler {
             }
         }
         if !any {
-            return;
+            return false;
         }
         let g = gain(self.volume);
         let (mut pl, mut pr) = self.peak;
-        for ((m, h), s) in master.chunks_exact_mut(2).zip(phones.chunks_exact_mut(2)).zip(mix.chunks_exact(2)) {
-            let (l, r) = (s[0] * g, s[1] * g);
-            pl = pl.max(l.abs());
-            pr = pr.max(r.abs());
-            m[0] += l;
-            m[1] += r;
+        for (h, s) in phones.chunks_exact_mut(2).zip(mix.chunks_exact_mut(2)) {
+            s[0] *= g;
+            s[1] *= g;
+            pl = pl.max(s[0].abs());
+            pr = pr.max(s[1].abs());
             if self.pfl {
-                h[0] += l;
-                h[1] += r;
+                h[0] += s[0];
+                h[1] += s[1];
             }
         }
         self.peak = (pl, pr);
+        true
+    }
+
+    /// Add the sampler into the master and (with PFL) the cue bus.
+    #[cfg(test)]
+    pub fn process(
+        &mut self,
+        mix: &mut [f32],
+        master: &mut [f32],
+        phones: &mut [f32],
+        tempo: Option<Tempo>,
+        trash: &mut impl FnMut(Arc<Track>),
+    ) {
+        if self.render(mix, phones, tempo, trash) {
+            for (m, s) in master.iter_mut().zip(mix.iter()) {
+                *m += s;
+            }
+        }
     }
 
     pub fn publish(&mut self, s: &Shared) {
@@ -398,7 +448,7 @@ impl Sampler {
                     if v.target > 0.0 {
                         audible |= 1 << i;
                     }
-                    (v.pos / v.sample.frames.max(1) as f64) as f32
+                    ((v.pos - v.lo) / (v.hi - v.lo).max(1.0)) as f32
                 }
                 None => 0.0,
             };
@@ -417,6 +467,12 @@ impl Sampler {
 fn sanitize(mut s: PadSettings) -> PadSettings {
     s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
     s.bpm = s.bpm.filter(|b| b.is_finite() && (20.0..=400.0).contains(b));
+    let fin = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
+    s.start = fin(s.start, 0.0);
+    s.end = fin(s.end, 1.0);
+    if s.end <= s.start {
+        (s.start, s.end) = (0.0, 1.0);
+    }
     s
 }
 
@@ -482,7 +538,7 @@ mod tests {
     }
 
     fn settings(mode: SampleMode, trigger: Trigger) -> PadSettings {
-        PadSettings { mode, trigger, volume: 1.0, bpm: None }
+        PadSettings { mode, trigger, ..PadSettings::default() }
     }
 
     #[test]
@@ -612,4 +668,24 @@ mod tests {
         assert!((loop_bpm(0.5).unwrap() - 120.0).abs() < 1e-9); // 1 beat
         assert_eq!(loop_bpm(0.05), None);
     }
+
+    #[test]
+    fn trimmed_sample_plays_and_loops_only_its_part() {
+        let mut r = Rig::new();
+        let s = PadSettings { start: 0.25, end: 0.5, ..settings(SampleMode::Loop, Trigger::OnOff) };
+        r.load(0, ramp(1.0), s);
+        r.cmd(SamplerCmd::PadDown(0));
+        let (l, _) = r.run(0.6, None);
+        // Past the fade-in: always inside the trimmed quarter.
+        assert!(l[200..].iter().all(|&v| (0.249..0.501).contains(&v)), "outside the trim");
+        let wraps = l.windows(2).filter(|w| w[1] < w[0] - 0.1).count();
+        assert_eq!(wraps, 2, "a quarter second loop, twice in 0.6 s");
+        // Trimming a one-shot stops it at the end mark.
+        let mut r = Rig::new();
+        r.load(1, ramp(1.0), PadSettings { end: 0.1, ..PadSettings::default() });
+        r.cmd(SamplerCmd::PadDown(1));
+        r.run(0.15, None);
+        assert!(!r.playing(1));
+    }
+
 }

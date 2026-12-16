@@ -1,8 +1,19 @@
 // The sampler panel: a bank of 8 pads beside the music browser.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { chooseFile, emptyPadHelp, MODES, SAMPLER_PADS, samplerPadDown, samplerPadUp, TRIGGERS, triggerLabel } from "../lib/sampler";
-import { useStore } from "../lib/store";
+import {
+  chooseFile,
+  emptyPadHelp,
+  LIVE_SOURCES,
+  MODES,
+  REC_BEATS,
+  SAMPLER_PADS,
+  samplerPadDown,
+  samplerPadUp,
+  TRIGGERS,
+  triggerLabel,
+} from "../lib/sampler";
+import { DECK_NAMES, useStore } from "../lib/store";
 import type { BankView, PadView, SamplerSnapshot } from "../lib/types";
 import { Knob } from "./Knob";
 
@@ -35,7 +46,14 @@ export function Sampler() {
   return (
     <section className="sampler" aria-label="Сэмплер">
       <div className="sampler-head">
-        <span className="sampler-title">SAMPLER</span>
+        <span className="sampler-title">
+          SAMPLER
+          {sampler.route != null && (
+            <span className="sampler-route" title={`Сэмплер играет через деку ${DECK_NAMES[sampler.route]}`}>
+              →{DECK_NAMES[sampler.route]}
+            </span>
+          )}
+        </span>
         <BankPicker banks={sampler.banks} active={index} />
         <Knob
           value={ui.volume}
@@ -54,10 +72,19 @@ export function Sampler() {
         <button className="sampler-stop" onClick={() => api.sampler({ type: "stopAll" })} title="Остановить все сэмплы" aria-label="Остановить все сэмплы">
           ■
         </button>
+        <SamplerMenu route={sampler.route} builtIn={bank.builtIn} />
       </div>
-      <div className={`sampler-pads ${dragging && !bank.builtIn ? "dropping" : ""}`}>
+      <div className={`sampler-pads ${dragging && !bank.builtIn ? "dropping" : ""} ${ui.arm && !bank.builtIn ? "armed" : ""}`}>
         {Array.from({ length: SAMPLER_PADS }, (_, i) => (
-          <SamplerPad key={`${index}-${i}`} bank={bank} index={index} pad={i} status={status} onEdit={() => setEdit(i)} />
+          <SamplerPad
+            key={`${index}-${i}`}
+            bank={bank}
+            index={index}
+            pad={i}
+            status={status}
+            recording={sampler.recording?.bank === index && sampler.recording.pad === i}
+            onEdit={() => setEdit(i)}
+          />
         ))}
       </div>
       {edit != null && bank.pads[edit] && !bank.builtIn && (
@@ -67,17 +94,96 @@ export function Sampler() {
   );
 }
 
+/** Where the sampler plays, and recording from the master or the mic. */
+function SamplerMenu({ route, builtIn }: { route: number | null; builtIn: boolean }) {
+  const notify = useStore((s) => s.notify);
+  const ui = useStore((s) => s.samplerUi);
+  const setSamplerUi = useStore((s) => s.setSamplerUi);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useOutside(open, box, () => setOpen(false));
+  useEffect(() => {
+    if (!ui.arm) return;
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setSamplerUi({ arm: null });
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [ui.arm, setSamplerUi]);
+  return (
+    <div className="sampler-more" ref={box}>
+      <button
+        className={`sampler-stop sampler-rec ${ui.arm ? "armed" : ""}`}
+        onClick={() => (ui.arm ? setSamplerUi({ arm: null }) : setOpen(!open))}
+        title={ui.arm ? "Отменить запись (Esc)" : "Запись на пэд и выход сэмплера"}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        ●
+      </button>
+      {open && (
+        <div className="sampler-menu sampler-more-menu" role="menu">
+          <span className="sampler-menu-label">ЗАПИСАТЬ НА ПЭД</span>
+          <div className="sampler-seg">
+            {REC_BEATS.map((b) => (
+              <button key={b} className={ui.recBeats === b ? "on" : ""} onClick={() => setSamplerUi({ recBeats: b })} title={`${b} ${b === 1 ? "доля" : b < 5 ? "доли" : "долей"}`}>
+                {b}
+              </button>
+            ))}
+          </div>
+          {LIVE_SOURCES.map((s) => (
+            <button
+              key={s.id}
+              role="menuitem"
+              title={s.help}
+              onClick={() => {
+                setOpen(false);
+                if (builtIn) return notify("Встроенный банк не меняется — выберите или создайте свой банк");
+                setSamplerUi({ arm: s.id });
+                notify(`Нажмите пэд — запись ${s.id === "master" ? "с мастера" : "с микрофона"}, ${ui.recBeats} дол. (Esc — отмена)`);
+              }}
+            >
+              ● {s.label}
+            </button>
+          ))}
+          <hr />
+          <span className="sampler-menu-label">ВЫХОД</span>
+          <div className="sampler-seg">
+            <button
+              className={route == null ? "on" : ""}
+              onClick={() => api.samplerRoute(null).catch((e) => notify(String(e)))}
+              title="Сразу в мастер, мимо кроссфейдера"
+            >
+              МАСТЕР
+            </button>
+            {DECK_NAMES.map((n, d) => (
+              <button
+                key={n}
+                className={route === d ? "on" : ""}
+                onClick={() => api.samplerRoute(d).catch((e) => notify(String(e)))}
+                title={`Через канал деки ${n}: её эквалайзер, фильтр, эффекты, фейдер и кроссфейдер`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SamplerPad({
   bank,
   index,
   pad,
   status,
+  recording,
   onEdit,
 }: {
   bank: BankView;
   index: number;
   pad: number;
   status: SamplerSnapshot | undefined;
+  recording: boolean;
   onEdit(): void;
 }) {
   const notify = useStore((s) => s.notify);
@@ -85,7 +191,9 @@ function SamplerPad({
   const playing = status?.playing[pad] ?? false;
   const muted = playing && !(status?.audible[pad] ?? false);
   const progress = status?.progress[pad] ?? 0;
-  const cls = ["spad", p && "loaded", playing && "playing", muted && "muted", p?.missing && "missing"].filter(Boolean).join(" ");
+  const cls = ["spad", p && "loaded", playing && "playing", muted && "muted", p?.missing && "missing", recording && "recording"]
+    .filter(Boolean)
+    .join(" ");
   const help = p
     ? `${p.name}\n${MODES.find((m) => m.id === p.mode)?.label} · ${triggerLabel(p.trigger)}${p.missing ? "\nФайл не найден" : ""}\nShift — стоп${bank.builtIn ? "" : ", правый клик — настройки"}`
     : emptyPadHelp(bank.builtIn);
@@ -112,7 +220,7 @@ function SamplerPad({
         <span className="spad-num">{pad + 1}</span>
         {p?.mode === "loop" && <span className="spad-tag">LOOP</span>}
       </span>
-      <span className="spad-name">{p ? (p.missing ? "нет файла" : p.name) : bank.builtIn ? "" : "+"}</span>
+      <span className="spad-name">{recording ? "запись…" : p ? (p.missing ? "нет файла" : p.name) : bank.builtIn ? "" : "+"}</span>
       {playing && <span className="spad-progress" style={{ width: `${Math.min(1, progress) * 100}%` }} />}
     </button>
   );
@@ -120,6 +228,7 @@ function SamplerPad({
 
 function BankPicker({ banks, active }: { banks: BankView[]; active: number }) {
   const notify = useStore((s) => s.notify);
+  const decks = useStore((s) => s.decks);
   const [menu, setMenu] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -157,7 +266,14 @@ function BankPicker({ banks, active }: { banks: BankView[]; active: number }) {
 
   return (
     <div className="sampler-bank-box" ref={box}>
-      <button className="sampler-bank" onClick={() => setMenu(!menu)} title="Банк сэмплов" aria-haspopup="menu" aria-expanded={menu}>
+      <button
+        className="sampler-bank"
+        onClick={() => setMenu(!menu)}
+        title={bank.track ? `Банк сэмплов трека «${bank.track}»` : "Банк сэмплов"}
+        aria-haspopup="menu"
+        aria-expanded={menu}
+      >
+        {bank.track && <span className="sampler-linked">♪ </span>}
         {bank.name} ▾
       </button>
       {menu && (
@@ -173,6 +289,7 @@ function BankPicker({ banks, active }: { banks: BankView[]; active: number }) {
                 if (i !== active) run(api.samplerSelectBank(i));
               }}
             >
+              {b.track && <span className="sampler-linked">♪ </span>}
               {b.name}
             </button>
           ))}
@@ -197,6 +314,33 @@ function BankPicker({ banks, active }: { banks: BankView[]; active: number }) {
               >
                 ПЕРЕИМЕНОВАТЬ
               </button>
+              {decks.map((d, i) =>
+                d.meta ? (
+                  <button
+                    key={i}
+                    role="menuitem"
+                    title={`Банк будет включаться сам, когда «${d.meta.title || d.meta.path}» загружается на деку`}
+                    onClick={() => {
+                      close();
+                      run(api.samplerLinkBank(active, i));
+                    }}
+                  >
+                    ♪ ПРИВЯЗАТЬ К ТРЕКУ ДЕКИ {DECK_NAMES[i]}
+                  </button>
+                ) : null,
+              )}
+              {bank.track && (
+                <button
+                  role="menuitem"
+                  title={`Сейчас: «${bank.track}»`}
+                  onClick={() => {
+                    close();
+                    run(api.samplerLinkBank(active, null));
+                  }}
+                >
+                  ОТВЯЗАТЬ ОТ ТРЕКА
+                </button>
+              )}
               <button
                 role="menuitem"
                 className="danger"
@@ -222,7 +366,7 @@ function PadEditor({ index, pad, p, onClose }: { index: number; pad: number; p: 
   const box = useRef<HTMLDivElement>(null);
   const [volume, setVolume] = useState(p.volume);
   useOutside(true, box, onClose);
-  const change = (patch: Partial<Pick<PadView, "mode" | "trigger" | "volume">>) => {
+  const change = (patch: Partial<Pick<PadView, "mode" | "trigger" | "volume" | "start" | "end">>) => {
     api.samplerPadSettings(index, pad, { mode: p.mode, trigger: p.trigger, volume, ...patch }).catch((e) => notify(String(e)));
   };
   return (
@@ -272,6 +416,7 @@ function PadEditor({ index, pad, p, onClose }: { index: number; pad: number; p: 
         />
         <span className="pad-editor-num">{Math.round(volume * 100)}%</span>
       </div>
+      <TrimEditor index={index} pad={pad} p={p} onTrim={(start, end) => change({ start, end })} />
       <div className="pad-editor-foot">
         <button
           onClick={() => {
@@ -291,6 +436,83 @@ function PadEditor({ index, pad, p, onClose }: { index: number; pad: number; p: 
           ОЧИСТИТЬ
         </button>
       </div>
+    </div>
+  );
+}
+
+const TRIM_POINTS = 240;
+
+/** The sample's waveform with two handles: the part between them plays. */
+function TrimEditor({ index, pad, p, onTrim }: { index: number; pad: number; p: PadView; onTrim(start: number, end: number): void }) {
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  const [range, setRange] = useState<[number, number]>([p.start, p.end]);
+  const drag = useRef<0 | 1 | null>(null);
+  const area = useRef<HTMLDivElement>(null);
+  useEffect(() => setRange([p.start, p.end]), [p.start, p.end]);
+  useEffect(() => {
+    let live = true;
+    api.samplerPeaks(index, pad, TRIM_POINTS).then(
+      (v) => live && setPeaks(v),
+      () => live && setPeaks([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [index, pad, p.name]);
+
+  const at = (e: React.PointerEvent) => {
+    const r = area.current!.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  };
+  const move = (e: React.PointerEvent) => {
+    if (drag.current == null) return;
+    const x = at(e);
+    const MIN = 0.01;
+    setRange(([a, b]) => (drag.current === 0 ? [Math.min(x, b - MIN), b] : [a, Math.max(x, a + MIN)]));
+  };
+  const done = () => {
+    if (drag.current == null) return;
+    drag.current = null;
+    if (range[0] !== p.start || range[1] !== p.end) onTrim(range[0], range[1]);
+  };
+  const [a, b] = range;
+  const max = Math.max(1e-3, ...(peaks ?? []));
+  return (
+    <div className="pad-editor-row pad-trim-row">
+      <span>ОБРЕЗКА</span>
+      <div
+        className="pad-trim"
+        ref={area}
+        onPointerDown={(e) => {
+          const x = at(e);
+          drag.current = Math.abs(x - a) <= Math.abs(x - b) ? 0 : 1;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          move(e);
+        }}
+        onPointerMove={move}
+        onPointerUp={done}
+        onPointerCancel={done}
+        onDoubleClick={() => {
+          setRange([0, 1]);
+          onTrim(0, 1);
+        }}
+        title="Тяните края: играет только кусок между ними. Двойной клик — весь сэмпл"
+        role="group"
+        aria-label="Обрезка сэмпла"
+      >
+        {peaks?.length ? (
+          <svg viewBox={`0 0 ${peaks.length} 2`} preserveAspectRatio="none" aria-hidden="true">
+            <path d={peaks.map((v, i) => `M${i + 0.5} ${1 - v / max} V${1 + v / max}`).join("")} />
+          </svg>
+        ) : (
+          <span className="pad-trim-empty">{peaks ? "нет волны" : "…"}</span>
+        )}
+        <div className="pad-trim-out" style={{ left: 0, width: `${a * 100}%` }} />
+        <div className="pad-trim-out" style={{ left: `${b * 100}%`, right: 0 }} />
+        <div className="pad-trim-handle" style={{ left: `${a * 100}%` }} />
+        <div className="pad-trim-handle" style={{ left: `${b * 100}%` }} />
+      </div>
+      <span className="pad-editor-num">{Math.round((b - a) * 100)}%</span>
     </div>
   );
 }
