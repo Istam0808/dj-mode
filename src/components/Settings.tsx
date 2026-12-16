@@ -12,6 +12,7 @@ import type {
   RecordQuality,
   RecordSettings,
   Routing,
+  StemsMode,
   StreamInfo,
   TimecodeConfig,
   TimecodeDeck,
@@ -166,6 +167,8 @@ export function Settings() {
 
         <TimecodeSection />
 
+        <StemsSection />
+
         <RecordSection />
 
         <BroadcastSection />
@@ -194,6 +197,40 @@ const CAST_TARGETS: { id: CastTarget; label: string }[] = [
   { id: "icecast", label: "Радиосервер Icecast" },
   { id: "shoutcast", label: "Радиосервер Shoutcast" },
 ];
+
+const STEMS_MODES: { id: StemsMode; label: string }[] = [
+  { id: "load", label: "Готовить сразу при загрузке трека" },
+  { id: "demand", label: "Готовить, когда стем впервые выключают" },
+  { id: "off", label: "Выключены" },
+];
+
+/** When tracks are split into stems; saved at once. */
+function StemsSection() {
+  const mode = useStore((s) => s.stemsMode);
+  const change = (m: StemsMode) => {
+    useStore.setState({ stemsMode: m });
+    api.stemsSetMode(m).catch((e) => useStore.getState().notify(String(e)));
+  };
+  return (
+    <section className="record-settings">
+      <h3>Стемы</h3>
+      <label>
+        Вокал, мелодия, бас, бочка и хэт по отдельности
+        <select value={mode} onChange={(e) => change(e.target.value as StemsMode)}>
+          {STEMS_MODES.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="hint">
+        Трек делится по спектру прямо на компьютере: пара секунд на трек, около 40 МБ памяти на минуту звука. Это не нейросеть: в
+        вокале остаётся часть того, что звучит по центру вместе с голосом.
+      </p>
+    </section>
+  );
+}
 
 /** Broadcast options; saved as soon as they change, used at the next start. */
 function BroadcastSection() {

@@ -28,6 +28,7 @@ pub mod meta;
 mod metronome;
 pub mod sampler;
 pub mod sounds;
+pub mod stems;
 mod status;
 pub mod stretch;
 pub mod stream;

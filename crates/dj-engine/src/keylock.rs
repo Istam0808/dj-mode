@@ -8,7 +8,7 @@
 
 use crate::dsp::hermite;
 use crate::stretch::Stretcher;
-use crate::track::Track;
+use crate::stems::Source;
 
 /// Fastest and slowest speeds the stretcher handles; outside this range the
 /// deck falls back to plain varispeed.
@@ -88,7 +88,7 @@ impl KeyLock {
     ///
     /// `step` is source frames per stretcher input sample (track rate over
     /// output rate); `speed` is the playback speed.
-    pub fn seek(&mut self, track: &Track, pos: f64, step: f64, speed: f64, lp: Option<(f64, f64)>) {
+    pub fn seek(&mut self, src: &Source, pos: f64, step: f64, speed: f64, lp: Option<(f64, f64)>) {
         self.st.reset();
         self.xf_left = 0;
         self.frac = 0.0;
@@ -96,12 +96,12 @@ impl KeyLock {
         // input, so prime it with audio ending that far past `pos`.
         self.feed = pos + (self.in_latency as f64 - self.preroll as f64) * step;
         let n = self.preroll;
-        self.fill(track, n, step, lp);
+        self.fill(src, n, step, lp);
         self.st.seek(&self.input[..n * 2], speed);
         // Its first `out_latency` output samples are a fade-in from the
         // reset; run through them now so playback starts at full level.
         let m = (self.out_latency as f64 * speed).round() as usize;
-        self.fill(track, m, step, lp);
+        self.fill(src, m, step, lp);
         let lo = self.out_latency;
         self.st.process(&self.input[..m * 2], &mut self.scratch[..lo * 2]);
         self.ahead = (self.in_latency + m) as f64 * step;
@@ -112,7 +112,7 @@ impl KeyLock {
     /// how far the playhead moved during these frames (source frames).
     pub fn render(
         &mut self,
-        track: &Track,
+        src: &Source,
         out: &mut [f32],
         step: f64,
         speed: f64,
@@ -130,17 +130,17 @@ impl KeyLock {
         let want = exact.clamp(nominal - limit, nominal + limit) + self.frac;
         let m = (want.floor().max(0.0) as usize).min(self.input.len() / 2);
         self.frac = want - m as f64;
-        self.fill(track, m, step, lp);
+        self.fill(src, m, step, lp);
         self.st.process(&self.input[..m * 2], out);
         self.ahead += m as f64 * step - advanced;
     }
 
     /// Keep playing the current stream into `out` without moving the
     /// playhead: the tail used to crossfade into whatever plays next.
-    pub fn tail(&mut self, track: &Track, out: &mut [f32], step: f64, speed: f64, lp: Option<(f64, f64)>) {
+    pub fn tail(&mut self, src: &Source, out: &mut [f32], step: f64, speed: f64, lp: Option<(f64, f64)>) {
         for chunk in out.chunks_mut(CHUNK * 2) {
             let m = ((chunk.len() / 2) as f64 * speed).round() as usize;
-            self.fill(track, m, step, lp);
+            self.fill(src, m, step, lp);
             self.st.process(&self.input[..m * 2], chunk);
         }
         self.active = false;
@@ -148,13 +148,13 @@ impl KeyLock {
 
     /// Read `n` input samples from the feed into `self.input`, wrapping
     /// (with a short crossfade) at the loop end.
-    fn fill(&mut self, track: &Track, n: usize, step: f64, lp: Option<(f64, f64)>) {
+    fn fill(&mut self, src: &Source, n: usize, step: f64, lp: Option<(f64, f64)>) {
         let inv = 1.0 / self.xf_len as f32;
         for i in 0..n {
-            let (mut l, mut r) = read(track, self.feed);
+            let (mut l, mut r) = read(src, self.feed);
             if self.xf_left > 0 {
                 let g = self.xf_left as f32 * inv;
-                let (ol, or) = read(track, self.xf_pos);
+                let (ol, or) = read(src, self.xf_pos);
                 l = l * (1.0 - g) + ol * g;
                 r = r * (1.0 - g) + or * g;
                 self.xf_pos += step;
@@ -177,13 +177,13 @@ impl KeyLock {
 
 /// Read a stereo frame at a fractional position.
 #[inline]
-pub(crate) fn read(track: &Track, pos: f64) -> (f32, f32) {
+pub(crate) fn read(src: &Source, pos: f64) -> (f32, f32) {
     let i = pos.floor();
     let t = (pos - i) as f32;
     let i = i as isize;
-    let a = track.frame(i - 1);
-    let b = track.frame(i);
-    let c = track.frame(i + 1);
-    let d = track.frame(i + 2);
+    let a = src.frame(i - 1);
+    let b = src.frame(i);
+    let c = src.frame(i + 1);
+    let d = src.frame(i + 2);
     (hermite(a.0, b.0, c.0, d.0, t), hermite(a.1, b.1, c.1, d.1, t))
 }

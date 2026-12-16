@@ -38,6 +38,27 @@ pub struct DeckView {
     pub saved_loops: [bool; SAVED_LOOPS],
     pub fx_on: [bool; FX_SLOTS],
     pub roll: Option<f64>,
+    pub stems: StemLevels,
+}
+
+/// Stem levels, 0…1 (all on by default).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StemLevels(pub [f32; dj_engine::stems::STEMS]);
+
+impl Default for StemLevels {
+    fn default() -> Self {
+        StemLevels(dj_engine::stems::ALL_ON)
+    }
+}
+
+fn stem_index(args: &[Arg]) -> Option<usize> {
+    let name = args.first()?.word()?;
+    dj_engine::stems::NAMES.iter().position(|n| *n == name)
+}
+
+/// Only stem `k` on.
+fn only(k: usize) -> [f32; dj_engine::stems::STEMS] {
+    std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 })
 }
 
 /// What the window sets and the engine does not report, kept so that
@@ -321,6 +342,11 @@ impl Run<'_> {
         self.emit(Effect::Deck(d, a));
     }
 
+    fn stems(&mut self, d: usize, g: [f32; dj_engine::stems::STEMS]) {
+        self.w.decks[d].stems = StemLevels(g);
+        self.deck(d, DeckAction::SetStemGains(g));
+    }
+
     fn on_release(&mut self, d: usize, a: DeckAction) {
         self.release.push(Release::Effect(Effect::Deck(d, a)));
     }
@@ -402,6 +428,31 @@ impl Run<'_> {
             "slip" if press => self.deck(d, DeckAction::SetSlip(switch(args, view.slip))),
             "metronome" if press => self.deck(d, DeckAction::SetMetronome(switch(args, view.metronome))),
             "pfl" if press => self.deck(d, DeckAction::SetPfl(switch(args, view.pfl))),
+            "stem" => {
+                let Some(k) = stem_index(args) else { return };
+                let cur = view.stems.0[k] as f64;
+                let level = match (args.get(1), self.input) {
+                    (Some(Arg::Word(w)), Input::Press) if w == "on" => Some(1.0),
+                    (Some(Arg::Word(w)), Input::Press) if w == "off" => Some(0.0),
+                    (Some(Arg::Word(_)), Input::Press) | (None, Input::Press) => Some(if cur > 0.0 { 0.0 } else { 1.0 }),
+                    (Some(Arg::Word(_)), _) => None,
+                    (rest, _) => self.level(c.verb, rest.map(std::slice::from_ref).unwrap_or(&[]), cur * 100.0).map(|v| v / 100.0),
+                };
+                if let Some(v) = level {
+                    let mut g = view.stems.0;
+                    g[k] = v as f32;
+                    self.stems(d, g);
+                }
+            }
+            "only_stem" if press => {
+                let Some(k) = stem_index(args) else { return };
+                let g = only(k);
+                self.stems(d, if view.stems.0 == g { dj_engine::stems::ALL_ON } else { g });
+            }
+            "stems" if press => {
+                let Some(g) = args.first().and_then(Arg::word).and_then(crate::stems::preset) else { return };
+                self.stems(d, if view.stems.0 == g { dj_engine::stems::ALL_ON } else { g });
+            }
             "vinyl" if press => {
                 let on = switch(args, self.w.mirror.decks[d].vinyl);
                 self.w.mirror.decks[d].vinyl = on;
@@ -782,6 +833,9 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "loop" | "loop_exit" | "reloop" | "loop_halve" | "loop_double" | "loop_in" | "loop_out" => view.looping,
                 "roll" => view.roll.is_some(),
                 "saved_loop" | "saved_loop_jump" => view.saved_loops.get(slot).copied().unwrap_or(false),
+                "stem" => stem_index(&c.args).is_some_and(|k| view.stems.0[k] > 0.0),
+                "only_stem" => stem_index(&c.args).is_some_and(|k| view.stems.0 == only(k)),
+                "stems" => crate::stems::preset(word).is_some_and(|g| view.stems.0 == g),
                 "kill_low" => m.killed[0].is_some(),
                 "kill_mid" => m.killed[1].is_some(),
                 "kill_high" => m.killed[2].is_some(),
@@ -811,6 +865,11 @@ pub fn position(w: &World, s: &Stmt, deck: usize) -> Option<f64> {
             }
         }
         Stmt::Call(c) => {
+            // "stem vocal" from a fader: the part's level.
+            if c.verb.name == "stem" && c.args.len() == 1 {
+                let d = resolve(c.deck, deck)?;
+                return Some(w.decks[d].stems.0[stem_index(&c.args)?] as f64);
+            }
             // Only a bare level follows the fader; "volume 50" is a button.
             if !c.args.is_empty() {
                 return None;
@@ -855,6 +914,43 @@ mod tests {
         let Stmt::Seq(list) = s else { panic!() };
         let decks: Vec<DeckRef> = list.iter().map(|s| if let Stmt::Call(c) = s { c.deck } else { panic!() }).collect();
         assert_eq!(decks, [DeckRef::Fixed(2), DeckRef::Fixed(3), DeckRef::Other]);
+    }
+
+    #[test]
+    fn stems_mute_solo_and_follow_a_fader() {
+        let mut w = world();
+        let gains = |e: &[Effect]| match decks(e).last() {
+            Some((_, DeckAction::SetStemGains(g))) => *g,
+            other => panic!("{other:?}"),
+        };
+        let lit = |w: &World, src: &str| light(w, &parse(src).unwrap(), 0);
+        assert_eq!(lit(&w, "stem vocal"), Some(true));
+        let (e, _) = run(&mut w, "stem vocal", 0, Input::Press);
+        assert_eq!(gains(&e), [0.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(lit(&w, "stem vocal"), Some(false));
+        assert_eq!(lit(&w, "stems instrumental"), Some(true));
+        let (e, _) = run(&mut w, "stem vocal", 0, Input::Press);
+        assert_eq!(gains(&e), dj_engine::stems::ALL_ON);
+        // Solo, and again: all back.
+        let (e, _) = run(&mut w, "only_stem bass", 0, Input::Press);
+        assert_eq!(gains(&e), [0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(lit(&w, "only_stem bass"), Some(true));
+        let (e, _) = run(&mut w, "only_stem bass", 0, Input::Press);
+        assert_eq!(gains(&e), dj_engine::stems::ALL_ON);
+        // Presets, levels, a knob, the other deck untouched.
+        let (e, _) = run(&mut w, "stems acapella", 0, Input::Press);
+        assert_eq!(gains(&e), [1.0, 0.0, 0.0, 0.0, 0.0]);
+        let (e, _) = run(&mut w, "stems all; stem kick 50; stem hihat off", 0, Input::Press);
+        assert_eq!(gains(&e), [1.0, 1.0, 1.0, 0.5, 0.0]);
+        let (e, _) = run(&mut w, "stem melody", 0, Input::Abs(0.25));
+        assert_eq!(gains(&e)[1], 0.25);
+        assert_eq!(position(&w, &parse("stem melody").unwrap(), 0), Some(0.25));
+        assert_eq!(w.decks[1].stems, StemLevels::default());
+        // Not a part's name, or a level where a switch should be.
+        assert!(parse("stem drums").is_err());
+        assert!(parse("stem vocal loud").is_err());
+        assert!(parse("only_stem").is_err());
+        assert!(parse("stems kick").is_err());
     }
 
     #[test]

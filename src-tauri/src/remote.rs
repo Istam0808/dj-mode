@@ -519,6 +519,7 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
     let (sampler_bank, sampler_names) = crate::sampler::pad_names(&st.sampler.lock().unwrap());
     let recording = st.recorder.lock().unwrap().is_some();
     let broadcasting = st.broadcast.lock().unwrap().is_some();
+    let stems_off = st.settings.lock().unwrap().stems == crate::stems::Mode::Off;
     let mut rt = st.control.lock().unwrap();
     let decks: Vec<Value> = snap
         .decks
@@ -550,6 +551,8 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
                 "fx": d.fx_on.iter().take(dj_engine::FX_SLOTS).collect::<Vec<_>>(),
                 "lv": levels,
                 "pads": pads,
+                "stems": d.stems,
+                "sm": d.stem_gains.iter().map(|g| *g > 0.0).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -570,6 +573,7 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
         "userPads": user_pads,
         "bank": sampler_bank,
         "sampler": sampler,
+        "stemsOff": stems_off,
     })
     .to_string()
 }

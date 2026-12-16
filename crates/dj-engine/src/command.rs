@@ -58,6 +58,10 @@ impl CueSet {
 pub enum DeckCmd {
     Load(Arc<Track>),
     Unload,
+    /// The track's parts (see [`crate::stems`]), if the deck still holds it.
+    SetStems(Arc<crate::stems::Stems>),
+    /// How loud each part plays, 0…1: vocal, melody, bass, kick, hi-hat.
+    SetStemGains(crate::stems::Gains),
     /// Set the beat grid, but only if the deck still holds track `track_id`.
     /// `auto_cue` (seconds) becomes the cue point if the deck is still
     /// parked at the start.

@@ -43,6 +43,24 @@ export interface DeckSnapshot {
   /** Timecode vinyl in use: the record's speed (1 = normal). */
   timecode: number | null;
   timecodeLevel: number;
+  /** The track's stems are ready. */
+  stems: boolean;
+  /** Stem levels 0 … 1: vocal, melody, bass, kick, hi-hat. */
+  stemGains: number[];
+}
+
+/** When tracks are split into stems. */
+export type StemsMode = "load" | "demand" | "off";
+export type StemsState = "working" | "ready" | "long" | "none";
+export interface StemsEvent {
+  deck: number;
+  trackId: number;
+  state: StemsState;
+  progress: number;
+}
+export interface StemsInfo {
+  mode: StemsMode;
+  decks: StemsState[];
 }
 
 export interface EngineSnapshot {
@@ -343,7 +361,8 @@ export type DeckAction =
   | { type: "setColorFx"; value: ColorFx }
   | { type: "setFilterResonance"; value: number }
   | { type: "setEq"; value: { band: number; value: number } }
-  | { type: "setXfAssign"; value: XfAssign };
+  | { type: "setXfAssign"; value: XfAssign }
+  | { type: "setStemGains"; value: number[] };
 
 export type MixerAction =
   | { type: "crossfader" | "masterVolume" | "headphoneVolume" | "headphoneMix"; value: number }

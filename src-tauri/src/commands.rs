@@ -17,9 +17,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{cache, cues, library, settings, AppState, UI_DECKS};
 
-type CmdResult<T> = Result<T, String>;
+pub(crate) type CmdResult<T> = Result<T, String>;
 
-fn check_deck(deck: usize) -> CmdResult<()> {
+pub(crate) fn check_deck(deck: usize) -> CmdResult<()> {
     if deck < UI_DECKS {
         Ok(())
     } else {
@@ -119,6 +119,8 @@ pub enum DeckAction {
     SetFilterResonance(f32),
     SetPfl(bool),
     SetXfAssign(XfAssign),
+    /// Stem levels 0…1: vocal, melody, bass, kick, hi-hat.
+    SetStemGains([f32; dj_engine::stems::STEMS]),
 }
 
 impl From<DeckAction> for DeckCmd {
@@ -171,12 +173,16 @@ impl From<DeckAction> for DeckCmd {
             A::SetFilterResonance(r) => DeckCmd::SetFilterResonance(r),
             A::SetPfl(on) => DeckCmd::SetPfl(on),
             A::SetXfAssign(x) => DeckCmd::SetXfAssign(x),
+            A::SetStemGains(g) => DeckCmd::SetStemGains(g),
         }
     }
 }
 
 #[tauri::command]
-pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> CmdResult<()> {
+pub fn deck_action(app: AppHandle, state: State<AppState>, deck: usize, action: DeckAction) -> CmdResult<()> {
+    if matches!(action, DeckAction::SetStemGains(_)) {
+        crate::stems::wanted(&app, deck);
+    }
     send_deck(&state, deck, action)
 }
 
@@ -295,6 +301,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
         let mut decks = state.decks.lock().unwrap();
         decks[deck].generation = generation;
         decks[deck].failed = None;
+        crate::stems::cancel(&mut decks[deck]);
     }
     let app = app.clone();
 
@@ -335,6 +342,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 slot.meta = Some(meta.clone());
                 slot.analysis = None;
                 slot.waveform = None;
+                crate::stems::cancel(slot);
             }
             let loaded_path = meta.path.clone();
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
@@ -392,6 +400,8 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             if let Some(t) = st.db.set_analysis(&path, bpm, key, camelot) {
                 let _ = app.emit("library-track-updated", t);
             }
+
+            crate::stems::track_loaded(&app, deck, generation);
         })
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -460,6 +470,7 @@ pub fn eject(state: State<AppState>, deck: usize) -> CmdResult<()> {
     check_deck(deck)?;
     not_heard_in_sandbox(&state, deck)?;
     let mut decks = state.decks.lock().unwrap();
+    crate::stems::cancel(&mut decks[deck]);
     decks[deck] = crate::DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
     state.engine.deck(deck, DeckCmd::Unload);
     Ok(())

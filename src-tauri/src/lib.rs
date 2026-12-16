@@ -18,6 +18,7 @@ mod recorder;
 mod sampler;
 mod sandbox;
 mod settings;
+mod stems;
 mod tags;
 mod timecode;
 
@@ -50,6 +51,9 @@ pub struct DeckSlot {
     pub cues_dirty: Option<Instant>,
     /// The file whose last load on this deck failed.
     pub failed: Option<String>,
+    /// Splitting the track into stems, and whether the engine has them.
+    pub stems_job: Option<Arc<dj_engine::stems::Job>>,
+    pub stems_ready: bool,
 }
 
 pub struct Paths {
@@ -281,6 +285,9 @@ pub fn run() {
             remote::remote_set,
             remote::remote_new_key,
             remote::remote_decks,
+            stems::stems_get,
+            stems::stems_set_mode,
+            stems::stems_split,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,

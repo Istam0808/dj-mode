@@ -28,6 +28,8 @@ import type {
   CastStatus,
   RecordStopped,
   SamplerView,
+  StemsEvent,
+  StemsMode,
   TrackMeta,
 } from "./types";
 
@@ -267,6 +269,9 @@ interface State {
   record: RecordStatus;
   /** The live stream. */
   cast: CastStatus;
+  stemsMode: StemsMode;
+  /** Per deck: the latest word on splitting its track. */
+  stems: (StemsEvent | null)[];
   /** Recording starts by itself when music starts. */
   recordAutoStart: boolean;
 
@@ -420,6 +425,8 @@ export const useStore = create<State>()((set, get) => ({
 
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
   cast: { live: false, state: "off", error: null, secs: 0, bytes: 0, listeners: 0, title: "", links: [], target: "direct" },
+  stemsMode: "load",
+  stems: Array.from({ length: DECKS }, () => null),
   recordAutoStart: false,
 
   sampler: null,
@@ -632,6 +639,10 @@ export async function startBridge() {
 
   await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));
   api.remoteDecks(useStore.getState().fourDecks ? 4 : 2);
+  await listen<StemsEvent>("deck-stems", (e) => {
+    useStore.setState({ stems: useStore.getState().stems.map((x, i) => (i === e.payload.deck ? e.payload : x)) });
+  });
+  api.stemsGet().then((info) => useStore.setState({ stemsMode: info.mode }), console.warn);
   await listen<{ device: string; ip: string; joined: boolean }>("remote-phone", (e) => {
     const p = e.payload;
     useStore.getState().notify(`${p.joined ? "Подключился пульт" : "Отключился пульт"}: ${p.device} (${p.ip})`);

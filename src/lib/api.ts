@@ -46,6 +46,8 @@ import type {
   TransitionInfo,
   Trigger,
   UserPad,
+  StemsInfo,
+  StemsMode,
 } from "./types";
 
 function report(e: unknown) {
@@ -320,6 +322,15 @@ export const api = {
   },
   remoteDecks(decks: number) {
     invoke("remote_decks", { decks }).catch(report);
+  },
+  stemsGet() {
+    return invoke<StemsInfo>("stems_get");
+  },
+  stemsSetMode(mode: StemsMode) {
+    return invoke<void>("stems_set_mode", { mode });
+  },
+  stemsSplit(deck: number) {
+    invoke("stems_split", { deck }).catch(report);
   },
 
   sampler(action: SamplerAction) {

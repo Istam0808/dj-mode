@@ -10,8 +10,15 @@ use crate::dsp::Limiter;
 use crate::fx::{Beat, FxKind, FxRack};
 use crate::sampler::{Sampler, Tempo};
 use crate::status::Shared;
+use crate::stems::Stems;
 use crate::track::Track;
 use crate::MAX_DECKS;
+
+/// What the audio thread lets go of, freed on another thread.
+pub(crate) enum Garbage {
+    Track(#[allow(dead_code)] Arc<Track>),
+    Stems(#[allow(dead_code)] Arc<Stems>),
+}
 
 /// Internal processing block, in frames.
 const BLOCK: usize = 256;
@@ -27,7 +34,7 @@ struct Sandbox {
 
 pub(crate) struct Core {
     cmds: rtrb::Consumer<Command>,
-    garbage: rtrb::Producer<Arc<Track>>,
+    garbage: rtrb::Producer<Garbage>,
     decks: Vec<Deck>,
     deck_bufs: Vec<Vec<f32>>,
     deck_gain: Vec<f32>,
@@ -93,7 +100,7 @@ fn mix_ramped(dst: &mut [f32], src: &[f32], g0: f32, g1: f32) {
 impl Core {
     pub fn new(
         cmds: rtrb::Consumer<Command>,
-        garbage: rtrb::Producer<Arc<Track>>,
+        garbage: rtrb::Producer<Garbage>,
         shared: Arc<Shared>,
     ) -> Self {
         let sr = 48000.0;
@@ -159,6 +166,7 @@ impl Core {
         self.cast = None;
         // Nor the sandbox.
         self.sandbox_end();
+        self.sweep_stems();
         self.shadow.set_sample_rate(sr);
     }
 
@@ -183,7 +191,16 @@ impl Core {
 
     fn dispose(&mut self, t: Arc<Track>) {
         // If the queue is somehow full we have no choice but to free here.
-        let _ = self.garbage.push(t);
+        let _ = self.garbage.push(Garbage::Track(t));
+    }
+
+    /// Parts the decks let go of, out to be freed.
+    fn sweep_stems(&mut self) {
+        for d in self.decks.iter_mut().chain(std::iter::once(&mut *self.shadow)) {
+            if let Some(s) = d.take_stems_out() {
+                let _ = self.garbage.push(Garbage::Stems(s));
+            }
+        }
     }
 
     fn drain_commands(&mut self) {
@@ -212,11 +229,12 @@ impl Core {
                     let tempo = self.sampler_tempo();
                     let garbage = &mut self.garbage;
                     self.sampler.handle(c, tempo, &mut |t| {
-                        let _ = garbage.push(t);
+                        let _ = garbage.push(Garbage::Track(t));
                     });
                 }
             }
         }
+        self.sweep_stems();
     }
 
     fn handle_mixer(&mut self, m: MixerCmd) {
@@ -394,7 +412,7 @@ impl Core {
         let garbage = &mut self.garbage;
         let sampled = &mut self.sampler_buf[..n * 2];
         let sampler_on = self.sampler.render(sampled, phones, tempo, &mut |t| {
-            let _ = garbage.push(t);
+            let _ = garbage.push(Garbage::Track(t));
         });
         any_pfl |= self.sampler.pfl;
         let route = self.sampler.route.filter(|&d| d < self.decks.len());
@@ -656,7 +674,7 @@ mod tests {
     use crate::sampler::{PadSettings, SamplerCmd};
     use crate::track::Beatgrid;
 
-    fn core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Arc<Track>>) {
+    fn core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Garbage>) {
         let (tx, rx) = rtrb::RingBuffer::new(256);
         let (gtx, grx) = rtrb::RingBuffer::new(16);
         let mut c = Core::new(rx, gtx, Arc::new(Shared::default()));
@@ -974,7 +992,7 @@ mod tests {
     }
 
     /// A deck playing a rising ramp: the level tells where in the track it is.
-    fn sandbox_core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Arc<Track>>) {
+    fn sandbox_core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Garbage>) {
         let (mut c, mut tx, g) = core();
         c.set_format(48000.0, 4);
         c.set_routing(Routing::MasterHeadphones);
@@ -1040,6 +1058,46 @@ mod tests {
         assert!(snap.decks[0].playing);
         assert!(snap.decks[0].hot_cues[3] == Some(15.0), "the cue set in the rehearsal stays");
         assert!((last as f64 - snap.decks[0].position * per_sec).abs() < 0.01, "the deck is where the copy was");
+    }
+
+    #[test]
+    fn stems_reach_the_rehearsal_and_go_out_to_be_freed() {
+        let (mut c, mut tx, mut g) = sandbox_core();
+        let tone: Vec<f32> = (0..48000 * 3).flat_map(|i| [(i as f32 * 0.05).sin() * 0.3; 2]).collect();
+        let track = Arc::new(Track::new(48000, tone));
+        tx.push(Command::Deck(0, DeckCmd::Load(track.clone()))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        c.process(&mut vec![0.0; 4 * 256]);
+        let parts = Arc::new(crate::stems::separate(&track, 2, &crate::stems::Job::default()).unwrap());
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        // Parts arriving during the rehearsal stay with the deck after it.
+        tx.push(Command::Deck(0, DeckCmd::SetStems(parts.clone()))).ok();
+        let mut g0 = crate::stems::ALL_ON;
+        g0[2] = 0.0;
+        tx.push(Command::Deck(0, DeckCmd::SetStemGains(g0))).ok();
+        c.process(&mut vec![0.0; 4 * 256]);
+        let snap = c.shared.snapshot();
+        assert!(snap.decks[0].stems && snap.decks[0].stem_gains[2] == 0.0);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(false))).ok();
+        c.process(&mut vec![0.0; 4 * 256]);
+        let snap = c.shared.snapshot();
+        assert!(snap.decks[0].stems && snap.decks[0].stem_gains[2] == 0.0, "kept after the rehearsal");
+        // The copy's parts went out; the deck still holds its own.
+        let mut freed = 0;
+        while let Ok(x) = g.pop() {
+            if matches!(x, Garbage::Stems(_)) {
+                freed += 1;
+            }
+        }
+        assert_eq!(freed, 1);
+        assert_eq!(Arc::strong_count(&parts), 2);
+        // A new track: the parts go out too, levels back to all on.
+        tx.push(Command::Deck(0, DeckCmd::Load(Arc::new(Track::new(48000, vec![0.0; 960]))))).ok();
+        c.process(&mut vec![0.0; 4 * 256]);
+        while g.pop().is_ok() {}
+        assert_eq!(Arc::strong_count(&parts), 1);
+        let snap = c.shared.snapshot();
+        assert!(!snap.decks[0].stems && snap.decks[0].stem_gains == crate::stems::ALL_ON);
     }
 
     #[test]

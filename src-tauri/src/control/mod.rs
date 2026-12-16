@@ -372,6 +372,9 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
     for e in effects {
         match e {
             Effect::Deck(d, a) => {
+                if matches!(a, crate::commands::DeckAction::SetStemGains(_)) {
+                    crate::stems::wanted(app, d);
+                }
                 let _ = crate::commands::send_deck(&st, d, a);
             }
             Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
@@ -404,6 +407,7 @@ fn view(s: &DeckSnapshot) -> DeckView {
         position: s.position,
         duration: s.duration,
         roll: s.roll,
+        stems: run::StemLevels(s.stem_gains),
         ..DeckView::default()
     };
     for (i, h) in s.hot_cues.iter().take(HOT_CUES).enumerate() {

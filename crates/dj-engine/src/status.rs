@@ -82,6 +82,10 @@ pub(crate) struct DeckStatus {
     /// in use) and the tone's level (f32 bits).
     pub timecode: AtomicF64,
     pub timecode_level: AtomicU32,
+    /// The track's parts are there.
+    pub stems: AtomicBool,
+    /// Each part's level, f32 bits.
+    pub stem_gains: [AtomicU32; crate::stems::STEMS],
 }
 
 impl Default for DeckStatus {
@@ -118,6 +122,8 @@ impl Default for DeckStatus {
             peak: Default::default(),
             timecode: AtomicF64::new(f64::NAN),
             timecode_level: AtomicU32::new(0),
+            stems: AtomicBool::new(false),
+            stem_gains: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
         }
     }
 }
@@ -257,6 +263,10 @@ pub struct DeckSnapshot {
     pub timecode: Option<f64>,
     /// The timecode tone's level, 0 … 1.
     pub timecode_level: f32,
+    /// The track's parts are ready to play with.
+    pub stems: bool,
+    /// Each part's level (vocal, melody, bass, kick, hi-hat).
+    pub stem_gains: [f32; crate::stems::STEMS],
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -372,6 +382,8 @@ impl Shared {
                     peak: [d.peak[0].take(), d.peak[1].take()],
                     timecode: opt(d.timecode.get()),
                     timecode_level: f32::from_bits(d.timecode_level.load(Relaxed)),
+                    stems: d.stems.load(Relaxed),
+                    stem_gains: std::array::from_fn(|k| f32::from_bits(d.stem_gains[k].load(Relaxed))),
                 }
             })
             .collect();

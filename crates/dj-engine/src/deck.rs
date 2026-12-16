@@ -11,6 +11,7 @@ use crate::keylock::{self, read, KeyLock};
 use crate::fx::{Beat, FxKind, FxRack, FX_SLOTS};
 use crate::metronome::Metronome;
 use crate::status::DeckStatus;
+use crate::stems::{self, Gains, Source, Stems};
 use crate::track::{Beatgrid, Track};
 use crate::command::CuePoint;
 use crate::{HOT_CUES, SAVED_LOOPS, SLICES};
@@ -121,6 +122,13 @@ pub(crate) struct Deck {
     tail_at: usize,
     /// Fade length for jumps, wraps, play and pause, in frames.
     xf_len: usize,
+    /// The track's parts, once split, and how loud each plays (`stem_to`:
+    /// asked for, taken up at the next block with a short fade).
+    stems: Option<Arc<Stems>>,
+    stem_gains: Gains,
+    stem_to: Gains,
+    /// Parts let go of, to be freed off the audio thread.
+    stems_out: Option<Arc<Stems>>,
 
     /// Slip mode: scratching, held hot cues and loops are temporary.
     slip: bool,
@@ -197,6 +205,10 @@ impl Deck {
             tail_len: 0,
             tail_at: 0,
             xf_len: 1,
+            stems: None,
+            stem_gains: stems::ALL_ON,
+            stem_to: stems::ALL_ON,
+            stems_out: None,
             slip: false,
             slip_ghost: None,
             slip_scratch: false,
@@ -304,7 +316,9 @@ impl Deck {
             self.kl_seek = true;
         } else if self.moving() {
             if let Some(t) = self.track.clone() {
-                self.capture_from(&t, self.pos, self.prev_v, self.xf_len);
+                let parts = self.stems.clone();
+                let src = Source::new(&t, parts.as_deref(), self.stem_gains);
+                self.capture_from(&src, self.pos, self.prev_v, self.xf_len);
             }
         }
         self.pos = frames;
@@ -679,6 +693,7 @@ impl Deck {
         match cmd {
             DeckCmd::Load(track) => {
                 self.drop_temporary();
+                self.let_go_of_stems();
                 let old = self.track.replace(track);
                 self.grid = None;
                 self.pos = 0.0;
@@ -697,8 +712,21 @@ impl Deck {
                 self.stop_stretch();
                 return old;
             }
+            DeckCmd::SetStems(s) => {
+                // Late parts of a track no longer here go straight out.
+                if self.track.as_ref().is_some_and(|t| t.id == s.track_id) {
+                    self.stems_out = self.stems.replace(s);
+                    // Until now the whole track was heard: fade from it to
+                    // the levels already asked for.
+                    self.stem_gains = stems::ALL_ON;
+                } else {
+                    self.stems_out = Some(s);
+                }
+            }
+            DeckCmd::SetStemGains(g) => self.stem_to = g.map(|x| x.clamp(0.0, 1.0)),
             DeckCmd::Unload => {
                 self.drop_temporary();
+                self.let_go_of_stems();
                 self.playing = false;
                 self.prev_v = 0.0;
                 self.stop_stretch();
@@ -1052,6 +1080,8 @@ impl Deck {
     /// audio thread.
     pub fn stand_in_for(&mut self, o: &mut Deck) -> Option<Arc<Track>> {
         let old = std::mem::replace(&mut self.track, o.track.clone());
+        self.stems_out = std::mem::replace(&mut self.stems, o.stems.clone());
+        (self.stem_gains, self.stem_to) = (o.stem_gains, o.stem_to);
         self.grid = o.grid;
         self.pos = o.pos;
         self.playing = o.playing;
@@ -1110,18 +1140,47 @@ impl Deck {
         self.color.set_resonance(r.color.resonance());
         std::mem::swap(&mut self.fx, &mut r.fx);
         self.met.on = r.met.on;
+        // Parts that came during the rehearsal, and the levels it left.
+        if self.stems.is_none() && r.stems.as_ref().is_some_and(|p| self.track.as_ref().is_some_and(|t| t.id == p.track_id)) {
+            self.stems = r.stems.clone();
+        }
+        self.stem_to = r.stem_to;
     }
 
     /// The stand-in is done with: hand back its track, to be freed off the
     /// audio thread.
     pub fn drop_copy(&mut self) -> Option<Arc<Track>> {
         self.playing = false;
+        self.let_go_of_stems();
         self.track.take()
+    }
+
+    fn let_go_of_stems(&mut self) {
+        if let Some(s) = self.stems.take() {
+            self.stems_out = Some(s);
+        }
+        (self.stem_gains, self.stem_to) = (stems::ALL_ON, stems::ALL_ON);
+    }
+
+    /// Parts this deck let go of, to be freed elsewhere.
+    pub fn take_stems_out(&mut self) -> Option<Arc<Stems>> {
+        self.stems_out.take()
     }
 
     /// The track, played: speed, loops, key lock, scratching.
     fn render_source(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
         let track = Arc::clone(track);
+        let parts = self.stems.clone();
+        if self.stem_to != self.stem_gains {
+            // Fade from the old mix of parts. Under key lock the stretcher's
+            // overlapping windows already smooth the change.
+            if !self.kl.active && self.prev_v != 0.0 {
+                let old = Source::new(&track, parts.as_deref(), self.stem_gains);
+                self.capture_from(&old, self.pos, self.prev_v, self.xf_len);
+            }
+            self.stem_gains = self.stem_to;
+        }
+        let src = Source::new(&track, parts.as_deref(), self.stem_gains);
         let base = track.sample_rate as f64 / self.out_sr;
         // The record decides the speed, or the tempo fader and pitch bend.
         let steady = (1.0 + self.tempo) * (1.0 + self.bend);
@@ -1161,8 +1220,8 @@ impl Deck {
 
         if stretch {
             if !self.kl.active || self.kl_seek {
-                self.capture(&track, base, lp, self.tail.len() / 2);
-                self.kl.seek(&track, self.pos, base, speed, lp);
+                self.capture(&src, base, lp, self.tail.len() / 2);
+                self.kl.seek(&src, self.pos, base, speed, lp);
                 self.kl_seek = false;
             }
             let shift = 2f64.powf(shift_semis / 12.0);
@@ -1178,7 +1237,7 @@ impl Deck {
                     self.step(v, end, c * keylock::CHUNK + j);
                     advanced += v;
                 }
-                self.kl.render(&track, chunk, base, speed, advanced, lp);
+                self.kl.render(&src, chunk, base, speed, advanced, lp);
             }
             self.prev_v = v;
             self.mix_tail(out);
@@ -1186,12 +1245,12 @@ impl Deck {
             if self.kl.active {
                 // Leaving key lock (pause, scratch, extreme speed): fade its
                 // output out while varispeed takes over.
-                self.capture(&track, base, lp, self.tail.len() / 2);
+                self.capture(&src, base, lp, self.tail.len() / 2);
                 if !self.playing {
                     self.prev_v = 0.0;
                 }
             }
-            self.render_varispeed(&track, out, base * speed, end);
+            self.render_varispeed(&src, out, base * speed, end);
         }
         beat
     }
@@ -1218,7 +1277,7 @@ impl Deck {
         self.met.mix(out);
     }
 
-    fn render_varispeed(&mut self, track: &Track, out: &mut [f32], play_step: f64, end: f64) {
+    fn render_varispeed(&mut self, track: &Source, out: &mut [f32], play_step: f64, end: f64) {
         let chase = 1.0 / (SCRATCH_CHASE_SECS * self.out_sr);
         for (i, frame) in out.chunks_exact_mut(2).enumerate() {
             let v = if self.scratching {
@@ -1305,7 +1364,7 @@ impl Deck {
 
     /// Record how the sound would go on for `len` frames if nothing changed
     /// (key lock or varispeed), to fade it out against what plays next.
-    fn capture(&mut self, track: &Track, base: f64, lp: Option<(f64, f64)>, len: usize) {
+    fn capture(&mut self, track: &Source, base: f64, lp: Option<(f64, f64)>, len: usize) {
         let len = len.min(self.tail.len() / 2);
         if self.kl.active {
             let speed = (self.prev_v / base).clamp(keylock::MIN_SPEED, keylock::MAX_SPEED);
@@ -1317,7 +1376,7 @@ impl Deck {
     }
 
     /// Record `len` frames of the track from `from` at speed `step`.
-    fn capture_from(&mut self, track: &Track, from: f64, step: f64, len: usize) {
+    fn capture_from(&mut self, track: &Source, from: f64, step: f64, len: usize) {
         let len = len.min(self.tail.len() / 2);
         let buf = &mut self.tail_new[..len * 2];
         if step == 0.0 {
@@ -1457,6 +1516,11 @@ impl Deck {
         }
         s.peak[0].raise(peak.0);
         s.peak[1].raise(peak.1);
+        let ready = self.stems.as_ref().is_some_and(|p| self.track.as_ref().is_some_and(|t| t.id == p.track_id));
+        s.stems.store(ready, Relaxed);
+        for (a, g) in s.stem_gains.iter().zip(self.stem_to) {
+            a.store(g.to_bits(), Relaxed);
+        }
     }
 }
 
@@ -1546,6 +1610,60 @@ mod tests {
     }
 
     // ---------------------------------------------------------- key lock --
+
+    /// Level of `freq` in the left channel.
+    fn level_at(x: &[f32], freq: f64) -> f64 {
+        let w = std::f64::consts::TAU * freq / SR;
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for f in x.chunks_exact(2) {
+            let s0 = f[0] as f64 + 2.0 * w.cos() * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2).sqrt() / (x.len() / 2) as f64
+    }
+
+    #[test]
+    fn a_muted_part_goes_quiet_without_a_click() {
+        use std::f64::consts::TAU;
+        // A tone in the voice's range, in the middle, over a bass.
+        let tune = |t: f64| (0.2 * (TAU * 440.0 * t).sin() + 0.3 * (TAU * 55.0 * t).sin()) as f32;
+        let mut d = deck_with(6.0, tune);
+        let mut plain = deck_with(6.0, tune);
+        let track = d.track.clone().unwrap();
+        let parts = Arc::new(stems::separate(&track, 2, &stems::Job::default()).unwrap());
+        d.handle(DeckCmd::SetStems(parts.clone()));
+        for x in [&mut d, &mut plain] {
+            x.handle(DeckCmd::Seek(2.0));
+            x.handle(DeckCmd::Play);
+        }
+        // All parts on: the track itself.
+        let (mut a, mut b) = (vec![0.0f32; 8192], vec![0.0f32; 8192]);
+        d.render(&mut a);
+        plain.render(&mut b);
+        assert_eq!(a, b);
+        let (voice, bass) = (level_at(&a, 440.0), level_at(&a, 55.0));
+
+        let mut g = stems::ALL_ON;
+        g[0] = 0.0;
+        d.handle(DeckCmd::SetStemGains(g));
+        let mut fade = vec![0.0f32; 1024];
+        d.render(&mut fade);
+        let jump = fade.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.03, "a click: {jump}");
+        let mut after = vec![0.0f32; 16384];
+        d.render(&mut after);
+        assert!(level_at(&after, 440.0) < voice * 0.1, "{} vs {voice}", level_at(&after, 440.0));
+        assert!((level_at(&after, 55.0) / bass - 1.0).abs() < 0.12, "{} vs {bass}", level_at(&after, 55.0));
+
+        // Another track: the parts go out to be freed elsewhere.
+        assert!(d.take_stems_out().is_none());
+        d.handle(DeckCmd::Load(Arc::new(Track::new(SR as u32, vec![0.0; 9600]))));
+        assert!(d.take_stems_out().is_some_and(|p| Arc::ptr_eq(&p, &parts)));
+        // Parts of a track no longer here are not taken up.
+        d.handle(DeckCmd::SetStems(parts.clone()));
+        assert!(d.stems.is_none() && d.take_stems_out().is_some());
+    }
 
     fn deck_with(secs: f64, f: impl Fn(f64) -> f32) -> Deck {
         let frames = (secs * SR) as usize;

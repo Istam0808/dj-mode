@@ -134,6 +134,9 @@ pub enum Sig {
     /// A variable name, then a number (`set`, `cycle`) or nothing.
     VarNum,
     VarOnly,
+    /// A stem's name, then `on`, `off`, `toggle` or a level; none: toggle
+    /// (a fader or knob: its position).
+    Stem,
 }
 
 #[derive(Debug, PartialEq)]
@@ -169,6 +172,11 @@ const FX: &str = "Эффекты";
 const UI: &str = "Браузер и пэды";
 const VARS: &str = "Переменные";
 const SYNC: &str = "Синхронизация";
+const STEMS: &str = "Стемы";
+
+/// Stem names, in the engine's order.
+pub const STEM_NAMES: &[&str] = &dj_engine::stems::NAMES;
+pub const STEM_PRESETS: &[&str] = &["all", "acapella", "instrumental", "drums", "no_drums"];
 
 pub const PAD_PAGES: &[&str] = &["cues", "cueloop", "keycue", "roll", "loop", "saved", "jump", "slicer", "sampler", "user", "next", "prev"];
 
@@ -214,6 +222,9 @@ pub static VERBS: &[Verb] = &[
     level("filter", -100.0, 100.0, 100.0, false, MIX, "Ручка фильтра (Color FX): −100…0 (выкл)…100"),
     v("pfl", Sig::Switch, MIX, "Прослушка канала в наушниках"),
     v("xf_assign", Sig::Words(&["left", "right", "thru"]), MIX, "Сторона кроссфейдера для деки"),
+    Verb { name: "stem", sig: Sig::Stem, range: (0.0, 100.0), per: 100.0, global: false, group: STEMS, help: "Стем деки: stem vocal — убрать / вернуть вокал; stem bass off; stem kick 50 — громкость 0…100; от ручки — по ручке. Стемы: vocal, melody, bass, kick, hihat" },
+    v("only_stem", Sig::Words(STEM_NAMES), STEMS, "Только этот стем (only_stem vocal); повторно — все"),
+    v("stems", Sig::Words(STEM_PRESETS), STEMS, "Набор: all — все, acapella — только вокал, instrumental — без вокала, drums — только ударные, no_drums — без ударных; повторно — все"),
     level("crossfader", -100.0, 100.0, 100.0, true, MIX, "Кроссфейдер: −100 (A)…0…100 (B)"),
     level("master_volume", 0.0, 120.0, 100.0, true, MIX, "Мастер, 0…120"),
     level("phones_volume", 0.0, 100.0, 100.0, true, MIX, "Громкость наушников"),
@@ -637,6 +648,20 @@ impl Parser {
                     None => return err(at, format!("У «{name}» нужно одно из: {}", words.join(", "))),
                 }
                 too_many(&raw, 1)?;
+            }
+            Sig::Stem => {
+                match raw.first() {
+                    Some((_, Arg::Word(w))) if STEM_NAMES.contains(&w.as_str()) => {}
+                    Some((p, _)) => return err(*p, format!("У «{name}» можно: {}", STEM_NAMES.join(", "))),
+                    None => return err(at, format!("У «{name}» нужно одно из: {}", STEM_NAMES.join(", "))),
+                }
+                match raw.get(1) {
+                    None => {}
+                    Some((_, Arg::Word(w))) if ["on", "off", "toggle"].contains(&w.as_str()) => {}
+                    Some((_, a)) if a.num().is_some() => {}
+                    Some((p, _)) => return err(*p, "После стема — on, off, toggle или громкость 0…100"),
+                }
+                too_many(&raw, 2)?;
             }
             Sig::OptNum => {
                 if let Some((p, a)) = raw.first() {
