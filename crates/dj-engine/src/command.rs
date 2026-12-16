@@ -194,6 +194,20 @@ pub enum Routing {
     MasterHeadphones,
     /// Y-cable: master in mono on the left, headphones in mono on the right.
     SplitMono,
+    /// A hardware mixer does the mixing: deck A on 1-2, deck B on 3-4, each
+    /// before its channel fader and the crossfader (EQ and deck effects
+    /// stay on).
+    ExternalMixer,
+}
+
+impl Routing {
+    /// Output channels it needs.
+    pub fn channels(self) -> u16 {
+        match self {
+            Routing::MasterHeadphones | Routing::ExternalMixer => 4,
+            _ => 2,
+        }
+    }
 }
 
 impl CrossfaderCurve {

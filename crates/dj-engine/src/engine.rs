@@ -380,7 +380,7 @@ fn open_stream(
 
     let default = device.default_output_config()?;
     let rate = cfg.sample_rate.unwrap_or(default.sample_rate());
-    let want_channels: u16 = if cfg.routing == Routing::MasterHeadphones { 4 } else { 2 };
+    let want_channels = cfg.routing.channels();
 
     // Prefer: the requested rate, the right channel count, then float output.
     let ranges: Vec<_> = device.supported_output_configs()?.collect();

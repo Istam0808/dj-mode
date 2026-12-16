@@ -546,6 +546,14 @@ pub fn reveal_file(path: String) -> CmdResult<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn routing_names_match_the_window() {
+        let c: AudioConfig = serde_json::from_str(r#"{"device":"DJ-Card 4","routing":"externalMixer"}"#).unwrap();
+        assert_eq!(c.routing, dj_engine::Routing::ExternalMixer);
+        assert_eq!(c.routing.channels(), 4);
+        assert_eq!(serde_json::to_value(dj_engine::Routing::MasterHeadphones).unwrap(), "masterHeadphones");
+    }
+
     fn cmd(json: &str) -> DeckCmd {
         serde_json::from_str::<DeckAction>(json).expect(json).into()
     }

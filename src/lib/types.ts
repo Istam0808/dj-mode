@@ -255,7 +255,7 @@ export interface Library {
   tracks: LibraryTrack[];
 }
 
-export type Routing = "master" | "masterHeadphones" | "splitMono";
+export type Routing = "master" | "masterHeadphones" | "splitMono" | "externalMixer";
 export type CrossfaderCurve = "smooth" | "full" | "cut";
 export type XfAssign = "thru" | "left" | "right";
 

@@ -218,6 +218,8 @@ interface State {
   settingsOpen: boolean;
   helpOpen: boolean;
   midiOpen: boolean;
+  /** Decks go out separately to a hardware mixer. */
+  externalMixer: boolean;
   midiDevices: MidiDevice[];
   toast: string | null;
 
@@ -311,6 +313,7 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   helpOpen: false,
   midiOpen: false,
+  externalMixer: false,
   midiDevices: [],
   keys: [],
   userPads: [],
@@ -611,6 +614,10 @@ export async function startBridge() {
   api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
   api.midiDevices().then((midiDevices) => useStore.setState({ midiDevices }), console.warn);
   api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
+  api
+    .audioStatus()
+    .then((s) => useStore.setState({ externalMixer: s.config.routing === "externalMixer" }))
+    .catch(console.warn);
 
   // The engine starts with its own defaults: send ours.
   const s = useStore.getState();

@@ -34,6 +34,8 @@ pub(crate) struct Core {
     limiter: Limiter,
     sampler: Sampler,
     sampler_buf: Vec<f32>,
+    /// The sampler plays on its own (not through a deck) this block.
+    sampler_free: bool,
     master_fx: FxRack,
     mix_fx: Option<ColorFx>,
     /// Each deck's Mix FX, after its fader and crossfader.
@@ -99,6 +101,7 @@ impl Core {
             limiter: Limiter::new(sr),
             sampler: Sampler::new(sr),
             sampler_buf: vec![0.0; BLOCK * 2],
+            sampler_free: false,
             master_fx: FxRack::new(sr),
             mix_fx: None,
             mix_units: (0..MAX_DECKS).map(|_| Color::new(sr)).collect(),
@@ -309,12 +312,17 @@ impl Core {
         });
         any_pfl |= self.sampler.pfl;
         let route = self.sampler.route.filter(|&d| d < self.decks.len());
+        self.sampler_free = sampler_on && route.is_none();
+        // With an external mixer each deck goes out as it is: the deck
+        // buffers must stay untouched by the fader stage.
+        let external = self.routing == Routing::ExternalMixer;
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.deck_bufs[i][..n * 2];
             // Mix FX: the further the crossfader is from the deck's side,
             // the more of it.
             let away = match deck.xf {
+                _ if external => None,
                 XfAssign::Thru => None,
                 XfAssign::Left => Some(self.crossfader.max(0.0)),
                 XfAssign::Right => Some((-self.crossfader).max(0.0)),
@@ -467,6 +475,19 @@ impl Core {
                     o[0] = 0.5 * (ml + mr);
                     o[1] = 0.5 * (hl + hr);
                 }
+                Routing::ExternalMixer => {
+                    // Deck A (and a sampler of its own) on 1-2, deck B on 3-4.
+                    for (d, pair) in o.chunks_exact_mut(2).enumerate().take(self.decks.len()) {
+                        let b = &self.deck_bufs[d];
+                        let (mut l, mut r) = (b[f * 2], b[f * 2 + 1]);
+                        if d == 0 && self.sampler_free {
+                            l += self.sampler_buf[f * 2];
+                            r += self.sampler_buf[f * 2 + 1];
+                        }
+                        pair[0] = l.clamp(-1.0, 1.0);
+                        pair[1] = r.clamp(-1.0, 1.0);
+                    }
+                }
             }
         }
         let s = &self.shared;
@@ -474,7 +495,7 @@ impl Core {
             s.master_peak[0].raise(f[0]);
             s.master_peak[1].raise(f[1]);
         }
-        if self.routing != Routing::Master {
+        if matches!(self.routing, Routing::MasterHeadphones | Routing::SplitMono) {
             for f in phones.chunks_exact(2) {
                 s.headphone_peak[0].raise(f[0]);
                 s.headphone_peak[1].raise(f[1]);
@@ -754,6 +775,37 @@ mod tests {
         c.process(&mut out);
         c.process(&mut out);
         assert!(out[4000].abs() > 0.2, "B's fader up: {}", out[4000]);
+    }
+
+    #[test]
+    fn external_mixer_sends_each_deck_to_its_own_pair() {
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::ExternalMixer);
+        load(&mut tx, 0, 120.0);
+        let b = Arc::new(Track::new(48000, vec![0.3f32; 48000 * 2 * 5]));
+        tx.push(Command::Deck(1, DeckCmd::Load(b))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Deck(1, DeckCmd::Play)).ok();
+        // The program's fader, crossfader and Mix FX do not touch what goes out.
+        tx.push(Command::Mixer(MixerCmd::Crossfader(1.0))).ok();
+        tx.push(Command::Mixer(MixerCmd::MixFx(Some(ColorFx::Echo)))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetVolume(0.0))).ok();
+        tx.push(Command::Deck(1, DeckCmd::SetPfl(true))).ok();
+        let mut out = vec![0.0; 4 * 2048];
+        for _ in 0..3 {
+            c.process(&mut out);
+        }
+        let f = 2000 * 4;
+        assert!((out[f] - 0.1).abs() < 1e-3 && (out[f + 1] - 0.1).abs() < 1e-3, "A on 1-2: {}", out[f]);
+        assert!((out[f + 2] - 0.3).abs() < 1e-3 && (out[f + 3] - 0.3).abs() < 1e-3, "B on 3-4: {}", out[f + 2]);
+        // A sampler of its own joins deck A's pair.
+        sampler_pad(&mut tx);
+        c.process(&mut out);
+        c.process(&mut out);
+        assert!(out[f] > 0.3, "sampler with A: {}", out[f]);
+        assert!((out[f + 2] - 0.3).abs() < 1e-3, "not with B");
+        assert_eq!(c.shared.snapshot().headphone_peak, [0.0, 0.0], "no headphones out");
     }
 
     #[test]

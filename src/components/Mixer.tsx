@@ -241,9 +241,10 @@ export function Mixer() {
   const limiting = useStore((s) => (s.status?.limiterGain ?? 1) < 0.97);
   const fxOpen = useStore((s) => s.masterFxOpen);
   const fxOn = useStore((s) => s.status?.masterFxOn?.some(Boolean) ?? false);
+  const external = useStore((s) => s.externalMixer);
   const st = useStore.getState();
   return (
-    <section className="mixer">
+    <section className={`mixer ${external ? "external" : ""}`}>
       <MasterFxPanel />
       <div className="mixer-top">
         <Channel deck={0} />
@@ -285,6 +286,11 @@ export function Mixer() {
         </div>
         <Channel deck={1} />
       </div>
+      {external && (
+        <div className="external-note" title="Настройки звука → Схема подключения. Фейдеры и кроссфейдер здесь влияют только на запись микса">
+          Внешний микшер: A → выходы 1–2, B → 3–4
+        </div>
+      )}
       <div className="crossfader-row">
         <span className="xf-label" style={{ color: DECK_COLORS[0] }}>
           A

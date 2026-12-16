@@ -3791,3 +3791,23 @@ button.danger {
   color: var(--text);
   white-space: nowrap;
 }
+
+/* External mixer: the program's faders do not reach the outputs */
+.mixer.external .channel-fader,
+.mixer.external .crossfader-row,
+.mixer.external .master .knob,
+.mixer.external .pfl {
+  opacity: 0.4;
+}
+
+.external-note {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

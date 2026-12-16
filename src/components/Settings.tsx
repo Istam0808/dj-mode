@@ -26,7 +26,14 @@ const ROUTINGS: { id: Routing; label: string; hint: string }[] = [
   { id: "master", label: "Только колонки", hint: "Мастер на выходах 1–2" },
   { id: "masterHeadphones", label: "Колонки + наушники", hint: "Мастер на 1–2, наушники на 3–4 (контроллер или 4-канальная карта)" },
   { id: "splitMono", label: "Сплит-кабель (моно)", hint: "Левый канал — мастер, правый — наушники (Y-кабель)" },
+  {
+    id: "externalMixer",
+    label: "Внешний микшер",
+    hint: "Дека A на выходах 1–2, дека B на 3–4 — до фейдеров и кроссфейдера: сводите на своём микшере, наушники — тоже на нём. EQ и эффекты дек работают. Сэмплер без своей деки — на 1–2. Запись микса пишет микс программы.",
+  },
 ];
+
+const FOUR_CHANNELS: Routing[] = ["masterHeadphones", "externalMixer"];
 
 export function Settings() {
   const open = useStore((s) => s.settingsOpen);
@@ -57,6 +64,7 @@ export function Settings() {
     setError(null);
     try {
       setStream(await api.audioApply(config));
+      useStore.setState({ externalMixer: config.routing === "externalMixer" });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -93,7 +101,7 @@ export function Settings() {
           Схема подключения
           <select value={config.routing} onChange={(e) => setConfig({ ...config, routing: e.target.value as Routing })}>
             {ROUTINGS.map((r) => (
-              <option key={r.id} value={r.id} disabled={r.id === "masterHeadphones" && (device?.maxChannels ?? 2) < 4}>
+              <option key={r.id} value={r.id} disabled={FOUR_CHANNELS.includes(r.id) && (device?.maxChannels ?? 2) < 4}>
                 {r.label}
               </option>
             ))}
