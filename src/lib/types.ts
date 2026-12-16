@@ -241,6 +241,8 @@ export interface RecordSettings {
   split: boolean;
   /** Start recording when music starts. */
   autoStart: boolean;
+  /** Mix the microphone into the recording. */
+  microphone: boolean;
 }
 
 export interface RecordStatus {

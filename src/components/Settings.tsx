@@ -205,6 +205,10 @@ function RecordSection() {
         <input type="checkbox" checked={s.waitForSound} onChange={(e) => change({ waitForSound: e.target.checked })} />
         Начинать файл с первого звука
       </label>
+      <label className="check" title="Вход по умолчанию в системе: встроенный микрофон, гарнитура или линейный вход звуковой карты">
+        <input type="checkbox" checked={s.microphone} onChange={(e) => change({ microphone: e.target.checked })} />
+        Подмешивать микрофон в запись
+      </label>
       <label className="check">
         <input type="checkbox" checked={s.autoStart} onChange={(e) => change({ autoStart: e.target.checked })} />
         Автозапуск: начинать запись, когда заиграет музыка

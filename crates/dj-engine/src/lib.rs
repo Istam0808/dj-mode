@@ -34,7 +34,7 @@ pub mod track;
 
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};
-pub use input::record_input;
+pub use input::{record_input, LiveInput};
 pub use color::ColorFx;
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};

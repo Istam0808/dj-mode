@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use dj_engine::encode::{self, Format};
 use dj_engine::meta::TrackMeta;
-use dj_engine::{EngineSnapshot, MixerCmd, RecordTap};
+use dj_engine::{EngineSnapshot, LiveInput, MixerCmd, RecordTap};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -60,6 +60,8 @@ pub struct RecordSettings {
     pub split: bool,
     /// Start recording when music starts playing (the UI does this).
     pub auto_start: bool,
+    /// Mix the default input (a microphone) into the recording.
+    pub microphone: bool,
 }
 
 impl Default for RecordSettings {
@@ -73,6 +75,7 @@ impl Default for RecordSettings {
             source: Source::Master,
             split: false,
             auto_start: false,
+            microphone: false,
         }
     }
 }
@@ -359,6 +362,8 @@ struct Output {
     bits: u32,
     /// Start a new file before one passes this size (WAV only).
     part_bytes: u64,
+    /// The microphone, mixed in.
+    mic: Option<LiveInput>,
 }
 
 /// The files of a recording: writes in order, starting a new file at a
@@ -437,7 +442,7 @@ impl Files<'_> {
 /// Move the master from the tap into files until the engine lets go of it,
 /// then close the last file. `stop` asks the engine to stop (after an error).
 fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> bool) {
-    let Output { writer, format, bits, part_bytes } = out;
+    let Output { writer, format, bits, part_bytes, mut mic } = out;
     let mut files = Files { session, writer, format, bits, part_bytes, done_bytes: 0, written: 0, part_start: 0 };
     let delay = if session.split { (SPLIT_DELAY_SECS * session.sample_rate as f64) as u64 } else { 0 };
     let mut pending = VecDeque::new();
@@ -465,16 +470,19 @@ fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> b
             stopped = stopped || stop();
             continue;
         }
-        let mut data = &buf[..];
-        if session.waiting.load(Relaxed) {
-            match data.iter().position(|x| x.abs() > SOUND) {
-                Some(i) => {
-                    data = &data[i & !1..];
-                    session.waiting.store(false, Relaxed);
-                }
-                None => continue,
-            }
+        // The first sound is the music's; the microphone is mixed in
+        // either way, so it never falls behind.
+        let sound_at = if session.waiting.load(Relaxed) { buf.iter().position(|x| x.abs() > SOUND) } else { Some(0) };
+        if let Some(m) = &mut mic {
+            m.mix_into(&mut buf, session.sample_rate, 1.0);
         }
+        let data = match sound_at {
+            Some(i) => {
+                session.waiting.store(false, Relaxed);
+                &buf[i & !1..]
+            }
+            None => continue,
+        };
         // The recording's timeline runs on as audio comes in; the files
         // follow `delay` behind.
         let now = session.frames.fetch_add(data.len() as u64 / 2, Relaxed) + data.len() as u64 / 2;
@@ -640,11 +648,15 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
     let session = Arc::new(Session::new(dir.clone(), stem, &s, snap.sample_rate, snap.record_dropped));
     let first = session.first_file();
     let writer = encode::create(&dir.join(&first), s.format, bits, snap.sample_rate).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    let mic = match s.microphone {
+        true => Some(LiveInput::open().map_err(|e| format!("Микрофон не открылся ({e}). Снимите «микрофон» в настройках записи или подключите вход"))?),
+        false => None,
+    };
     state.engine.mixer(MixerCmd::RecordHeadphones(s.source == Source::Headphones));
     let tap = state.engine.record_start().ok_or("Аудиопоток занят, попробуйте ещё раз")?;
     *cur = Some(session.clone());
     drop(cur);
-    let out = Output { writer, format: s.format, bits, part_bytes: WAV_PART_BYTES };
+    let out = Output { writer, format: s.format, bits, part_bytes: WAV_PART_BYTES, mic };
     let app2 = app.clone();
     let spawned = thread::Builder::new()
         .name("recorder".into())
@@ -758,7 +770,7 @@ mod tests {
 
         let writer = encode::create(&dir.join("mix.wav"), Format::Wav, 16, 48000).unwrap();
         // Parts of about a second each.
-        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: 48000 * 4 + 44 }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: 48000 * 4 + 44, mic: None }, &|| true);
         let done = wrap_up(&session);
 
         assert_eq!(done.error, None);
@@ -794,7 +806,7 @@ mod tests {
         }
         drop(tx);
         let writer = encode::create(&dir.join("mix.flac"), Format::Flac, 24, 44100).unwrap();
-        pump(&session, tap, Output { writer, format: Format::Flac, bits: 24, part_bytes: WAV_PART_BYTES }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Flac, bits: 24, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
         let done = wrap_up(&session);
         assert_eq!((done.secs, done.error), (0.0, None));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
@@ -819,13 +831,40 @@ mod tests {
         // As the tracklist would ask, 8 s after the track came in at 15 s.
         session.splits.lock().unwrap().push((15_000, "Bob - Two: \"live\"".into()));
         let writer = encode::create(&dir.join("mix - 01.wav"), Format::Wav, 16, sr).unwrap();
-        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES }, &|| true);
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES, mic: None }, &|| true);
         let done = wrap_up(&session);
         assert_eq!(done.error, None);
         let parts = session.parts.lock().unwrap().clone();
         assert_eq!(parts, [("mix - 01.wav".to_string(), 0.0), ("mix - 02 - Bob - Two live.wav".to_string(), 15.0)]);
         let frames: Vec<usize> = parts.iter().map(|p| dj_engine::decode::decode_file(&dir.join(&p.0)).unwrap().frames).collect();
         assert_eq!(frames, [15_000, 15_000]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_microphone_is_mixed_in() {
+        let dir = std::env::temp_dir().join(format!("djmode-rec-mic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = RecordSettings { format: Format::Wav, bits: 16, wait_for_sound: false, ..RecordSettings::default() };
+        let session = Session::new(dir.clone(), "mix".into(), &settings, 48000, 0);
+        let (mut tx, tap) = RecordTap::pair(48000 * 2);
+        let (mut mtx, mic) = LiveInput::pair(48000);
+        for _ in 0..24_000 {
+            tx.push(0.0).unwrap();
+            tx.push(0.0).unwrap();
+            mtx.push(0.25).unwrap();
+            mtx.push(0.25).unwrap();
+        }
+        drop(tx);
+        let mic = Some(mic);
+        let writer = encode::create(&dir.join("mix.wav"), Format::Wav, 16, 48000).unwrap();
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES, mic }, &|| true);
+        wrap_up(&session);
+        let t = dj_engine::decode::decode_file(&dir.join("mix.wav")).unwrap();
+        // All of it arrived at once, so only the last ~60 ms is kept (live,
+        // a backlog is skipped to keep the voice close).
+        let voiced = t.samples.iter().filter(|v| (*v - 0.25).abs() < 0.01).count() / 2;
+        assert!((2000..4000).contains(&voiced), "the voice is in the file: {voiced} frames");
         std::fs::remove_dir_all(&dir).ok();
     }
 
