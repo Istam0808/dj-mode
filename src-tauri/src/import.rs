@@ -219,6 +219,7 @@ pub fn parse_rekordbox(bytes: &[u8]) -> Result<Imported, String> {
     let mut nodes: Vec<(bool, String)> = Vec::new();
     let mut list: Option<(List, bool)> = None;
     loop {
+        buf.clear();
         let ev = r.read_event_into(&mut buf).map_err(|e| xml_error("XML Rekordbox", e))?;
         let (start, empty) = match &ev {
             Event::Start(e) => (Some(e), false),
@@ -307,7 +308,6 @@ pub fn parse_rekordbox(bytes: &[u8]) -> Result<Imported, String> {
             Event::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
     if !seen_root {
         return Err("Не похоже на XML-экспорт Rekordbox".into());
@@ -347,6 +347,7 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
     let mut nodes: Vec<(bool, String)> = Vec::new();
     let mut list: Option<List> = None;
     loop {
+        buf.clear();
         let ev = r.read_event_into(&mut buf).map_err(|e| xml_error("NML Traktor", e))?;
         let start = match &ev {
             Event::Start(e) | Event::Empty(e) => Some((e, matches!(ev, Event::Empty(_)))),
@@ -443,7 +444,6 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
             Event::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
     if !seen_root {
         return Err("Не похоже на коллекцию Traktor (.nml)".into());

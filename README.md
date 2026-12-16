@@ -8,7 +8,9 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 (фильтр, эхо, реверб, шум, крашер, «самолёт», луп-ролл, тональность), мастер-эффекты, сэмплер с банками
 (в том числе на трек), выходом через деку, записью с деки, мастера и микрофона и обрезкой; запись микса
 в FLAC/WAV/OGG/AAC (и MP3 на Windows) с треклистом (.cue), микрофоном и файлом на каждый трек;
-цветные волны, браузер музыки.
+цветные волны. Библиотека на SQLite: пакетный анализ, плейлисты, Sidelist, история, умные папки
+и быстрые фильтры, редактор тегов и точек трека, Automix (сведение по долям, кроссфейд, подряд)
+с редактором переходов, импорт из iTunes, Rekordbox, Traktor и Serato.
 Открытый исходный код.
 
 > Проект в активной разработке. План — в [ROADMAP.md](ROADMAP.md).
@@ -24,6 +26,7 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 | Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
 | Теги | [Lofty](https://github.com/Serial-ATA/lofty-rs) | Название, артист, BPM, обложка |
 | Библиотека | [SQLite](https://sqlite.org) через [rusqlite](https://github.com/rusqlite/rusqlite) | Треки, папки, плейлисты и история в одном файле `library.db`; каждое изменение — маленькая запись, а не перезапись всей библиотеки |
+| Импорт | [plist](https://github.com/ebarnard/rust-plist), [quick-xml](https://github.com/tafia/quick-xml) | Библиотеки iTunes, Rekordbox и Traktor; крейты Serato читаются своим кодом |
 | Запись микса | Свой кодер FLAC и WAV; OGG через libvorbis (BSD); AAC и MP3 — кодерами системы | Без потерь — без внешних библиотек, проверяется через Symphonia бит в бит. AAC: AudioToolbox на Mac, Media Foundation на Windows; MP3: только Windows (у LAME лицензия LGPL) |
 | Интерфейс | React + TypeScript + Vite | Волны и джоги на Canvas, 60 кадров в секунду |
 
