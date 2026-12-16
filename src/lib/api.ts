@@ -2,6 +2,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { FxPreset } from "./fx";
 import type {
+  ImportFound,
+  ImportPreview,
+  ImportReport,
+  ImportSource,
   AudioConfig,
   AudioStatus,
   AutomixSettings,
@@ -111,6 +115,15 @@ export const api = {
     return invoke<void>("automix_settings", { settings });
   },
   /** Put files in the Automix queue: at the end, or `next` to play. */
+  importSources() {
+    return invoke<ImportFound[]>("import_sources");
+  },
+  importPreview(source: ImportSource, path: string) {
+    return invoke<ImportPreview>("import_preview", { source, path });
+  },
+  importLibrary(source: ImportSource, path: string, whole: boolean) {
+    return invoke<ImportReport>("import_library", { source, path, whole });
+  },
   automixAdd(paths: string[], next: boolean) {
     return invoke<number>("automix_add", { paths, next });
   },

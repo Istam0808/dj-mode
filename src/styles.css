@@ -3225,3 +3225,69 @@ kbd {
   white-space: nowrap;
   flex: none;
 }
+
+/* Import from other DJ apps */
+.import-sources {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.import-source {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.import-source span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.import-source i {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--green);
+}
+
+.import-source.on {
+  border-color: var(--green);
+  background: rgba(62, 224, 143, 0.08);
+}
+
+.import-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.import-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+}
+
+.import-missing {
+  color: var(--yellow);
+}
+
+.import-error {
+  font-size: 12px;
+  color: var(--red);
+}

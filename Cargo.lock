@@ -750,7 +750,11 @@ version = "0.1.0"
 dependencies = [
  "dj-engine",
  "env_logger",
+ "icu_normalizer",
  "log",
+ "percent-encoding",
+ "plist",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",

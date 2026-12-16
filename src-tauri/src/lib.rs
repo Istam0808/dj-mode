@@ -6,6 +6,7 @@ mod cache;
 mod commands;
 mod cues;
 mod db;
+mod import;
 mod library;
 mod lists;
 mod presets;
@@ -182,6 +183,9 @@ pub fn run() {
             automix::automix_add,
             automix::transition_get,
             automix::transition_set,
+            import::import_sources,
+            import::import_preview,
+            import::import_library,
             tags::poi_get,
             tags::poi_set,
             tags::track_waveform,

@@ -380,3 +380,25 @@ export interface RecordStopped {
   tracks: number;
   error: string | null;
 }
+
+export type ImportSource = "itunes" | "rekordbox" | "traktor" | "serato";
+
+export interface ImportFound {
+  source: ImportSource;
+  path: string;
+}
+
+export interface ImportPreview {
+  tracks: number;
+  lists: number;
+  found: number;
+  missing: number;
+}
+
+export interface ImportReport {
+  lists: number;
+  added: number;
+  missing: number;
+  tagged: number;
+  points: number;
+}

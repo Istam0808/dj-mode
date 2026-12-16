@@ -371,6 +371,19 @@ impl Db {
             .flatten()
     }
 
+    /// Every file the library has.
+    pub fn paths(&self) -> Vec<String> {
+        self.run("paths", |c| c.prepare("SELECT path FROM tracks")?.query_map([], |r| r.get(0))?.collect()).unwrap_or_default()
+    }
+
+    /// The playlist with this name, if any.
+    pub fn playlist_named(&self, name: &str) -> Option<i64> {
+        self.run("playlist by name", |c| {
+            c.query_row("SELECT id FROM lists WHERE kind = 'playlist' AND name = ?1 ORDER BY id LIMIT 1", [name], |r| r.get(0)).optional()
+        })
+        .flatten()
+    }
+
     /// The Automix queue.
     pub fn automix_list(&self) -> Option<i64> {
         self.run("automix", |c| c.query_row("SELECT id FROM lists WHERE kind = 'automix'", [], |r| r.get(0)).optional())

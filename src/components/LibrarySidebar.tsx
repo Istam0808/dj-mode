@@ -7,6 +7,7 @@ import type { HistoryDay, ListView } from "../lib/types";
 import { decades, genres, parseRule, SMART, EMPTY_RULE } from "../lib/filters";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
+import { ImportDialog } from "./ImportDialog";
 
 function same(a: Source, b: Source): boolean {
   if (a.kind !== b.kind) return false;
@@ -54,6 +55,7 @@ export function LibrarySidebar() {
   const dragging = useStore((s) => s.drag != null);
   const openSource = useStore((s) => s.openSource);
   const [editing, setEditing] = useState<number | null>(null);
+  const [importing, setImporting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [smartOpen, setSmartOpen] = useState(true);
   const [group, setGroup] = useState<"genre" | "decade" | null>(null);
@@ -220,6 +222,9 @@ export function LibrarySidebar() {
         <button className="small" onClick={addFolder}>
           + Папка
         </button>
+        <button className="small" onClick={() => setImporting(true)} title="Плейлисты и метки из iTunes, Rekordbox, Traktor, Serato">
+          Импорт…
+        </button>
         <button className="small" onClick={() => api.rescan()} title="Пересканировать все папки" disabled={!library.folders.length}>
           ⟳
         </button>
@@ -361,6 +366,7 @@ export function LibrarySidebar() {
 
       <AnalyzeBar />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+      {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {draft && (
         <FilterEditor
           draft={draft}
