@@ -13,8 +13,10 @@ import type {
   DeckLoadedEvent,
   EngineSnapshot,
   AnalyzeProgress,
+  HistoryDay,
   Library,
   LibraryTrack,
+  ListView,
   RecordStatus,
   RecordStopped,
   SamplerView,
@@ -124,10 +126,27 @@ export interface DeckUi {
   fx: FxSlotUi[];
 }
 
-export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
+/** "pos": the order of a playlist or of the history. */
+export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added" | "pos";
+
+/** What the browser lists. */
+export type Source =
+  | { kind: "all" }
+  | { kind: "folder"; path: string }
+  | { kind: "list"; id: number }
+  | { kind: "history"; day: string };
+
+/** A file of a playlist or of the history, in order. */
+export interface SourceItem {
+  path: string;
+  /** For the history: when it came in (Unix seconds). */
+  played?: number;
+}
 
 export interface DragState {
   track: LibraryTrack;
+  /** All tracks being dragged (the selection), in list order. */
+  paths: string[];
   x: number;
   y: number;
 }
@@ -154,7 +173,13 @@ interface State {
   library: Library;
   scanning: string | null;
   search: string;
-  folder: string | null;
+  source: Source;
+  /** The files of a playlist / history day, in order (null for folders). */
+  sourceItems: SourceItem[] | null;
+  openSource(src: Source): void;
+  refreshSource(): void;
+  lists: ListView[];
+  historyDays: HistoryDay[];
   sort: { key: SortKey; desc: boolean };
   /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
@@ -215,7 +240,30 @@ export const useStore = create<State>()((set, get) => ({
   library: { folders: [], tracks: [] },
   scanning: null,
   search: "",
-  folder: null,
+  source: { kind: "all" },
+  sourceItems: null,
+  openSource(src) {
+    const ordered = src.kind === "list" || src.kind === "history";
+    const sort = get().sort;
+    set({
+      source: src,
+      sourceItems: ordered ? [] : null,
+      sort: ordered ? { key: "pos", desc: false } : sort.key === "pos" ? { key: "artist", desc: false } : sort,
+      selection: [],
+    });
+    get().refreshSource();
+  },
+  refreshSource() {
+    const src = get().source;
+    const done = (items: SourceItem[]) => {
+      if (get().source === src) set({ sourceItems: items });
+    };
+    const fail = (e: unknown) => get().notify(String(e));
+    if (src.kind === "list") api.listPaths(src.id).then((ps) => done(ps.map((path) => ({ path }))), fail);
+    else if (src.kind === "history") api.historyDay(src.day).then((ps) => done(ps), fail);
+  },
+  lists: [],
+  historyDays: [],
   sort: { key: "artist", desc: false },
   selected: null,
   selection: [],
@@ -424,7 +472,26 @@ export async function startBridge() {
     useStore.setState({ library: await api.library() });
   });
 
+  await listen<ListView[]>("lists-changed", (e) => {
+    const s = useStore.getState();
+    useStore.setState({ lists: e.payload });
+    if (s.source.kind === "list" && !e.payload.some((l) => l.id === (s.source as { id: number }).id)) {
+      s.openSource({ kind: "all" });
+    }
+  });
+  await listen<number>("list-items-changed", (e) => {
+    const s = useStore.getState();
+    if (s.source.kind === "list" && s.source.id === e.payload) s.refreshSource();
+  });
+  await listen("history-changed", async () => {
+    useStore.setState({ historyDays: await api.historyDays() });
+    const s = useStore.getState();
+    if (s.source.kind === "history") s.refreshSource();
+  });
+
   useStore.setState({ library: await api.library() });
+  api.lists().then((lists) => useStore.setState({ lists }), console.warn);
+  api.historyDays().then((historyDays) => useStore.setState({ historyDays }), console.warn);
 
   // The engine starts with its own defaults: send ours.
   const s = useStore.getState();

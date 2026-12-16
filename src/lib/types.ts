@@ -145,6 +145,26 @@ export interface LibraryTrack {
   lastPlayed: number | null;
 }
 
+/** A playlist (or the Sidelist) in the sidebar. */
+export interface ListView {
+  id: number;
+  name: string;
+  kind: "sidelist" | "playlist";
+  count: number;
+}
+
+/** A day with plays, "2026-12-16" in local time. */
+export interface HistoryDay {
+  day: string;
+  count: number;
+}
+
+export interface Play {
+  path: string;
+  /** Unix seconds when it came in. */
+  played: number;
+}
+
 /** Batch analysis progress. */
 export interface AnalyzeProgress {
   done: number;

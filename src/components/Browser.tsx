@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
-import { folderName, formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
-import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey } from "../lib/store";
+import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
+import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey, type SourceItem } from "../lib/store";
 import type { LibraryTrack } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { LibrarySidebar } from "./LibrarySidebar";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 
 const ROW = 28;
+/** "Already played" means within the last 12 hours. */
+const SESSION_SECS = 12 * 3600;
 
 const COLUMNS: { key: SortKey; label: string; className: string }[] = [
   { key: "title", label: "Название", className: "c-title" },
@@ -20,19 +23,64 @@ const COLUMNS: { key: SortKey; label: string; className: string }[] = [
   { key: "genre", label: "Жанр", className: "c-genre" },
 ];
 
-function compare(a: LibraryTrack, b: LibraryTrack, key: SortKey): number {
+/** A row of the browser: a track and, in a playlist / history, its place. */
+interface Row {
+  t: LibraryTrack;
+  /** Position in the playlist / history, from 0. */
+  pos: number;
+  /** History: when it came in. */
+  played?: number;
+  /** Not in the library (moved, deleted, on a drive that is not there). */
+  missing?: boolean;
+}
+
+function compare(a: Row, b: Row, key: SortKey): number {
+  const x = a.t;
+  const y = b.t;
   switch (key) {
+    case "pos":
+      return a.pos - b.pos;
     case "bpm":
-      return (a.bpm ?? 0) - (b.bpm ?? 0);
+      return (x.bpm ?? 0) - (y.bpm ?? 0);
     case "duration":
-      return a.duration - b.duration;
+      return x.duration - y.duration;
     case "added":
-      return a.added - b.added;
+      return x.added - y.added;
     case "key":
-      return (a.camelot ?? a.key ?? "").localeCompare(b.camelot ?? b.key ?? "", undefined, { numeric: true });
+      return (x.camelot ?? x.key ?? "").localeCompare(y.camelot ?? y.key ?? "", undefined, { numeric: true });
     default:
-      return (a[key] || "￿").localeCompare(b[key] || "￿", undefined, { sensitivity: "base" });
+      return (x[key] || "￿").localeCompare(y[key] || "￿", undefined, { sensitivity: "base" });
   }
+}
+
+/** A file the library does not know: show its name. */
+function placeholder(path: string): LibraryTrack {
+  const file = path.split(/[\\/]/).pop() ?? path;
+  return {
+    path,
+    title: file.replace(/\.[^.]+$/, ""),
+    artist: "",
+    album: "",
+    genre: "",
+    year: null,
+    duration: 0,
+    bpm: null,
+    key: null,
+    camelot: null,
+    folder: "",
+    added: 0,
+    analyzed: true,
+    rating: 0,
+    color: null,
+    comment: "",
+    plays: 0,
+    lastPlayed: null,
+  };
+}
+
+function clock(unix: number): string {
+  const d = new Date(unix * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 /** Effective BPM and key of the deck the DJ is most likely mixing into. */
@@ -52,36 +100,56 @@ function useReference() {
   return { bpm: d.bpm ? d.bpm * (1 + tempo) : null, camelot };
 }
 
+/** The rows a source shows, before search and sorting. */
+function sourceRows(library: LibraryTrack[], items: SourceItem[] | null, folder: string | null): Row[] {
+  if (!items) {
+    const out: Row[] = [];
+    library.forEach((t, i) => {
+      if (folder == null || t.folder === folder) out.push({ t, pos: i });
+    });
+    return out;
+  }
+  const byPath = new Map(library.map((t) => [t.path, t]));
+  return items.map((it, pos) => {
+    const t = byPath.get(it.path);
+    return { t: t ?? placeholder(it.path), pos, played: it.played, missing: !t };
+  });
+}
+
 export function Browser() {
   const library = useStore((s) => s.library);
   const search = useStore((s) => s.search);
-  const folder = useStore((s) => s.folder);
+  const source = useStore((s) => s.source);
+  const items = useStore((s) => s.sourceItems);
+  const lists = useStore((s) => s.lists);
   const sort = useStore((s) => s.sort);
   const selected = useStore((s) => s.selected);
   const selection = useStore((s) => s.selection);
-  const scanning = useStore((s) => s.scanning);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const picked = useMemo(() => new Set(selection), [selection]);
-  const unanalyzed = useMemo(() => library.tracks.reduce((n, t) => n + (t.analyzed ? 0 : 1), 0), [library]);
   const reference = useReference();
   const list = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(300);
+  const [dropBefore, setDropBefore] = useState<string | null>(null);
+  const listId = source.kind === "list" ? source.id : null;
+  const ordered = items != null;
+  const sessionStart = Date.now() / 1000 - SESSION_SECS;
 
-  const tracks = useMemo(() => {
+  const rows = useMemo(() => {
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    let out = library.tracks.filter((t) => folder == null || t.folder === folder);
+    let out = sourceRows(library.tracks, items, source.kind === "folder" ? source.path : null);
     if (words.length) {
-      out = out.filter((t) => {
+      out = out.filter(({ t }) => {
         const hay = `${t.title} ${t.artist} ${t.album} ${t.genre} ${t.camelot ?? ""} ${t.key ?? ""}`.toLowerCase();
         return words.every((w) => hay.includes(w));
       });
     }
-    out = [...out].sort((a, b) => compare(a, b, sort.key) * (sort.desc ? -1 : 1));
-    return out;
-  }, [library, search, folder, sort]);
+    return [...out].sort((a, b) => compare(a, b, sort.key) * (sort.desc ? -1 : 1));
+  }, [library, items, source, search, sort]);
+  const tracks = useMemo(() => rows.map((r) => r.t), [rows]);
 
   // Expose the visible list for keyboard navigation.
   useEffect(() => {
@@ -113,7 +181,7 @@ export function Browser() {
   }, []);
 
   const first = Math.max(0, Math.floor(scroll / ROW) - 5);
-  const last = Math.min(tracks.length, Math.ceil((scroll + height) / ROW) + 5);
+  const last = Math.min(rows.length, Math.ceil((scroll + height) / ROW) + 5);
 
   const addFolder = async () => {
     const dir = await open({ directory: true, multiple: false, title: "Добавить папку с музыкой" });
@@ -155,7 +223,10 @@ export function Browser() {
       paths = [t.path];
       useStore.setState({ selected: t.path, selection: paths });
     }
-    setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(paths) });
+    // In the order shown.
+    const set = new Set(paths);
+    const inOrder = tracks.filter((x) => set.has(x.path)).map((x) => x.path);
+    setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(inOrder, listId) });
   };
 
   const startDrag = (e: React.PointerEvent, t: LibraryTrack) => {
@@ -164,19 +235,44 @@ export function Browser() {
     const x0 = e.clientX;
     const y0 = e.clientY;
     let dragging = false;
+    let paths: string[] = [t.path];
+    // Reordering a playlist: only in its own order, without a search.
+    const canMove = listId != null && sort.key === "pos" && !sort.desc && !search.trim();
+    const rowUnder = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-row]");
     const move = (ev: PointerEvent) => {
-      if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 6) dragging = true;
-      if (dragging) useStore.setState({ drag: { track: t, x: ev.clientX, y: ev.clientY } });
+      if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 6) {
+        dragging = true;
+        const sel = new Set(useStore.getState().selection);
+        paths = sel.has(t.path) ? tracks.filter((x) => sel.has(x.path)).map((x) => x.path) : [t.path];
+      }
+      if (dragging) {
+        useStore.setState({ drag: { track: t, paths, x: ev.clientX, y: ev.clientY } });
+        if (canMove) setDropBefore(rowUnder(ev.clientX, ev.clientY)?.dataset.row ?? null);
+      }
     };
     const up = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      setDropBefore(null);
       if (dragging) {
         useStore.setState({ drag: null });
+        const st = useStore.getState();
         const el = document.elementFromPoint(ev.clientX, ev.clientY);
         if (dropOnSamplerPad(el, t.path)) return;
-        const target = el?.closest("[data-deck]");
-        if (target) useStore.getState().loadTrack(Number(target.getAttribute("data-deck")), t.path);
+        const deck = el?.closest("[data-deck]");
+        if (deck) {
+          st.loadTrack(Number(deck.getAttribute("data-deck")), t.path);
+          return;
+        }
+        const target = el?.closest<HTMLElement>("[data-list]");
+        if (target) {
+          addToList(Number(target.dataset.list), paths);
+          return;
+        }
+        if (canMove && listId != null && el?.closest(".tracks-list")) {
+          const before = rowUnder(ev.clientX, ev.clientY)?.dataset.row ?? null;
+          if (before == null || !paths.includes(before)) api.listMove(listId, paths, before).catch((e) => st.notify(String(e)));
+        }
       } else if (plain) {
         useStore.setState({ selected: t.path, selection: [t.path] });
       }
@@ -185,43 +281,20 @@ export function Browser() {
     window.addEventListener("pointerup", up);
   };
 
+  const title =
+    source.kind === "list"
+      ? lists.find((l) => l.id === source.id)?.name
+      : source.kind === "history"
+        ? "История"
+        : null;
+
   return (
     <section className="browser">
-      <aside className="folders">
-        <button className={`folder ${folder == null ? "on" : ""}`} onClick={() => useStore.setState({ folder: null })}>
-          <span className="folder-icon">♫</span> Вся музыка <span className="count">{library.tracks.length}</span>
-        </button>
-        {library.folders.map((f) => (
-          <div key={f} className={`folder ${folder === f ? "on" : ""}`} title={f}>
-            <button className="folder-main" onClick={() => useStore.setState({ folder: f })}>
-              <span className="folder-icon">▸</span> {folderName(f)}
-            </button>
-            <button
-              className="folder-remove"
-              title="Убрать папку из библиотеки (файлы не удаляются)"
-              onClick={async () => {
-                const lib = await api.removeFolder(f);
-                useStore.setState({ library: lib, folder: folder === f ? null : folder });
-              }}
-            >
-              ×
-            </button>
-          </div>
-        ))}
-        <div className="folder-actions">
-          <button className="small" onClick={addFolder}>
-            + Папка
-          </button>
-          <button className="small" onClick={() => api.rescan()} title="Пересканировать все папки" disabled={!library.folders.length}>
-            ⟳
-          </button>
-        </div>
-        {scanning && <div className="scanning">Сканирую {folderName(scanning)}…</div>}
-        <AnalyzeBar unanalyzed={unanalyzed} />
-      </aside>
+      <LibrarySidebar />
 
-      <div className="tracks">
+      <div className={`tracks ${ordered ? "numbered" : ""}`}>
         <div className="tracks-bar">
+          {title && <span className="tracks-title">{title}</span>}
           <input
             ref={searchBox}
             className="search"
@@ -235,9 +308,18 @@ export function Browser() {
               }
             }}
           />
-          <span className="tracks-count">{tracks.length} треков</span>
+          <span className="tracks-count">{rows.length} треков</span>
         </div>
         <div className="tracks-head">
+          {ordered && (
+            <button
+              className={`th c-pos ${sort.key === "pos" ? "sorted" : ""}`}
+              title={source.kind === "history" ? "Когда прозвучал" : "Порядок в плейлисте"}
+              onClick={() => useStore.setState({ sort: { key: "pos", desc: sort.key === "pos" ? !sort.desc : false } })}
+            >
+              {source.kind === "history" ? "Когда" : "#"}
+            </button>
+          )}
           {COLUMNS.map((c) => (
             <button
               key={c.key}
@@ -251,9 +333,9 @@ export function Browser() {
           <span className="th c-load" />
         </div>
         <div ref={list} className="tracks-list" onScroll={(e) => setScroll(e.currentTarget.scrollTop)}>
-          {tracks.length === 0 ? (
+          {rows.length === 0 ? (
             <div className="empty">
-              {library.tracks.length === 0 ? (
+              {library.tracks.length === 0 && source.kind === "all" ? (
                 <>
                   <p>Библиотека пуста.</p>
                   <button className="small" onClick={addFolder}>
@@ -261,29 +343,49 @@ export function Browser() {
                   </button>
                   <p className="hint">или перетащите аудиофайл прямо на деку</p>
                 </>
-              ) : (
+              ) : search.trim() ? (
                 <p>Ничего не найдено</p>
+              ) : source.kind === "list" ? (
+                <p className="hint">Перетащите сюда треки или выберите «Добавить в плейлист» в меню трека</p>
+              ) : (
+                <p>Пусто</p>
               )}
             </div>
           ) : (
-            <div style={{ height: tracks.length * ROW, position: "relative" }}>
-              {tracks.slice(first, last).map((t, k) => {
+            <div style={{ height: rows.length * ROW, position: "relative" }}>
+              {rows.slice(first, last).map((r, k) => {
+                const { t } = r;
                 const i = first + k;
                 const bpmMatch = reference?.bpm && t.bpm && Math.abs(t.bpm / reference.bpm - 1) < 0.04;
                 const keyMatch = reference?.camelot && keysCompatible(t.camelot, reference.camelot);
+                const played = t.lastPlayed != null && t.lastPlayed >= sessionStart;
+                const cls = [
+                  "tr",
+                  picked.has(t.path) && "selected",
+                  selected === t.path && "cursor",
+                  i % 2 && "odd",
+                  !t.analyzed && "raw",
+                  played && source.kind !== "history" && "played",
+                  r.missing && "missing",
+                  dropBefore === t.path && "drop-before",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
                 return (
                   <div
-                    key={t.path}
-                    className={`tr ${picked.has(t.path) ? "selected" : ""} ${selected === t.path ? "cursor" : ""} ${i % 2 ? "odd" : ""} ${t.analyzed ? "" : "raw"}`}
+                    key={`${t.path}#${r.pos}`}
+                    data-row={t.path}
+                    className={cls}
                     style={{ top: i * ROW, height: ROW }}
                     onPointerDown={(e) => {
                       if (e.button === 0) pick(e, t);
                       startDrag(e, t);
                     }}
                     onContextMenu={(e) => openMenu(e, t)}
-                    onDoubleClick={() => loadToFreeDeck(t.path)}
-                    title={t.path}
+                    onDoubleClick={() => !r.missing && loadToFreeDeck(t.path)}
+                    title={r.missing ? `Нет в библиотеке: ${t.path}` : played ? `${t.path}\nУже звучал сегодня` : t.path}
                   >
+                    {ordered && <span className="td c-pos">{r.played != null ? clock(r.played) : r.pos + 1}</span>}
                     <span className="td c-title">{t.title}</span>
                     <span className="td c-artist">{t.artist}</span>
                     <span className={`td c-bpm ${bpmMatch ? "match" : ""}`}>{t.bpm ? formatBpm(t.bpm) : ""}</span>
@@ -291,18 +393,19 @@ export function Browser() {
                     <span className="td c-time">{t.duration ? formatTime(t.duration) : ""}</span>
                     <span className="td c-genre">{t.genre}</span>
                     <span className="td c-load">
-                      {[0, 1].map((d) => (
-                        <button
-                          key={d}
-                          className="load-btn"
-                          style={{ "--deck": DECK_COLORS[d] } as React.CSSProperties}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={() => useStore.getState().loadTrack(d, t.path)}
-                          title={`Загрузить на деку ${DECK_NAMES[d]}`}
-                        >
-                          {DECK_NAMES[d]}
-                        </button>
-                      ))}
+                      {!r.missing &&
+                        [0, 1].map((d) => (
+                          <button
+                            key={d}
+                            className="load-btn"
+                            style={{ "--deck": DECK_COLORS[d] } as React.CSSProperties}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={() => useStore.getState().loadTrack(d, t.path)}
+                            title={`Загрузить на деку ${DECK_NAMES[d]}`}
+                          >
+                            {DECK_NAMES[d]}
+                          </button>
+                        ))}
                     </span>
                   </div>
                 );
@@ -316,11 +419,23 @@ export function Browser() {
   );
 }
 
-/** What can be done with the selected tracks. */
-function trackMenu(paths: string[]): MenuItem[] {
+/** Add files to a playlist and say how it went. */
+function addToList(id: number, paths: string[]) {
+  const st = useStore.getState();
+  const name = st.lists.find((l) => l.id === id)?.name ?? "плейлист";
+  api.listAdd(id, paths).then(
+    (n) => st.notify(n ? `«${name}»: +${n}` : `Уже в «${name}»`),
+    (e) => st.notify(String(e)),
+  );
+}
+
+/** What can be done with the selected tracks (`paths`, in order). */
+function trackMenu(paths: string[], listId: number | null): MenuItem[] {
   const one = paths.length === 1 ? paths[0] : null;
   const st = useStore.getState();
   const fail = (e: unknown) => st.notify(String(e));
+  const count = paths.length > 1 ? String(paths.length) : undefined;
+  const side = st.lists.find((l) => l.kind === "sidelist");
   return [
     ...[0, 1].map((d) => ({
       label: `На деку ${DECK_NAMES[d]}`,
@@ -328,8 +443,44 @@ function trackMenu(paths: string[]): MenuItem[] {
       onClick: () => one && st.loadTrack(d, one),
     })),
     {
+      label: "В Sidelist",
+      hint: count,
+      separator: true,
+      disabled: !side || listId === side.id,
+      onClick: () => side && addToList(side.id, paths),
+    },
+    {
+      label: "Добавить в плейлист",
+      sub: [
+        ...st.lists
+          .filter((l) => l.kind === "playlist")
+          .map((l) => ({ label: l.name, disabled: l.id === listId, onClick: () => addToList(l.id, paths) })),
+        {
+          label: "+ Новый плейлист",
+          separator: st.lists.some((l) => l.kind === "playlist"),
+          onClick: async () => {
+            const taken = new Set(st.lists.map((l) => l.name));
+            let name = "Новый плейлист";
+            for (let i = 2; taken.has(name); i++) name = `Новый плейлист ${i}`;
+            const id = await api.listCreate(name).catch(fail);
+            if (typeof id === "number") addToList(id, paths);
+          },
+        },
+      ],
+    },
+    ...(listId != null
+      ? [
+          {
+            label: "Убрать из списка",
+            hint: count,
+            danger: true,
+            onClick: () => api.listRemove(listId, paths).catch(fail),
+          },
+        ]
+      : []),
+    {
       label: "Анализировать",
-      hint: paths.length > 1 ? String(paths.length) : undefined,
+      hint: count,
       separator: true,
       disabled: !!st.analyze?.running,
       onClick: () => api.analyze(paths).catch(fail),
@@ -340,35 +491,6 @@ function trackMenu(paths: string[]): MenuItem[] {
       onClick: () => one && api.reveal(one).catch(fail),
     },
   ];
-}
-
-/** Batch analysis: start it for the tracks not analysed yet, or follow it. */
-function AnalyzeBar({ unanalyzed }: { unanalyzed: number }) {
-  const progress = useStore((s) => s.analyze);
-  if (progress?.running) {
-    const pct = progress.total ? (100 * progress.done) / progress.total : 0;
-    return (
-      <div className="analyze-bar running" title="Анализ темпа, сетки и тональности">
-        <div className="analyze-fill" style={{ width: `${pct}%` }} />
-        <span>
-          Анализ {progress.done} / {progress.total}
-        </span>
-        <button className="analyze-stop" title="Остановить" onClick={() => api.analyzeStop()}>
-          ×
-        </button>
-      </div>
-    );
-  }
-  if (!unanalyzed) return null;
-  return (
-    <button
-      className="analyze-bar"
-      title="Найти BPM, сетку и тональность треков, которые ещё не анализировались (в фоне)"
-      onClick={() => api.analyze().catch((e) => useStore.getState().notify(String(e)))}
-    >
-      Анализировать {unanalyzed}
-    </button>
-  );
 }
 
 /** Tracks currently shown in the browser, in order (for keyboard navigation). */
@@ -390,8 +512,9 @@ export function DragGhost() {
   if (!drag) return null;
   return (
     <div className="drag-ghost" style={{ left: drag.x + 12, top: drag.y + 8 }}>
-      {drag.track.artist ? `${drag.track.artist} — ` : ""}
-      {drag.track.title}
+      {drag.paths.length > 1
+        ? `${drag.paths.length} треков`
+        : `${drag.track.artist ? `${drag.track.artist} — ` : ""}${drag.track.title}`}
     </div>
   );
 }

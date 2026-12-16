@@ -6,6 +6,7 @@ mod commands;
 mod cues;
 mod db;
 mod library;
+mod lists;
 mod presets;
 mod recorder;
 mod sampler;
@@ -53,6 +54,8 @@ pub struct AppState {
     pub db: db::Db,
     /// Set to stop the batch analysis under way, if any.
     pub analyzing: Mutex<Option<Arc<AtomicBool>>>,
+    /// Play history: what each deck has been heard playing.
+    pub watch: Mutex<Vec<lists::DeckWatch>>,
     pub sampler: Mutex<sampler::SamplerState>,
     /// The recording under way, if any.
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
@@ -112,6 +115,7 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 db,
                 analyzing: Mutex::new(None),
+                watch: Mutex::new(Vec::new()),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
                 paths: Paths { data, cache },
@@ -129,6 +133,7 @@ pub fn run() {
                 let _ = handle.emit("engine-status", &snapshot);
                 save_changed_cues(&st, &snapshot.decks);
                 recorder::tick(&handle, &snapshot);
+                lists::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
             Ok(())
@@ -151,6 +156,21 @@ pub fn run() {
             commands::reveal_file,
             analyze::library_analyze,
             analyze::library_analyze_stop,
+            lists::lists_get,
+            lists::list_create,
+            lists::list_rename,
+            lists::list_delete,
+            lists::list_paths,
+            lists::list_add,
+            lists::list_remove,
+            lists::list_move,
+            lists::list_clear,
+            lists::list_shuffle,
+            lists::list_remove_played,
+            lists::list_save_as,
+            lists::list_export,
+            lists::history_days,
+            lists::history_day,
             sampler::sampler_get,
             sampler::sampler_route,
             sampler::sampler_link_bank,

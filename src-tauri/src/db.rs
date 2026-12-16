@@ -7,7 +7,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::Serialize;
 
 use crate::library::{self, Library, LibraryTrack};
 
@@ -41,7 +42,58 @@ const MIGRATIONS: &[&str] = &[
         last_played INTEGER
     );
     CREATE INDEX tracks_folder ON tracks(folder);",
+    // 2: playlists (and the Sidelist), play history.
+    "CREATE TABLE lists (
+        id      INTEGER PRIMARY KEY,
+        name    TEXT NOT NULL,
+        kind    TEXT NOT NULL DEFAULT 'playlist',
+        rule    TEXT,
+        pos     INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE list_items (
+        list INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        pos  INTEGER NOT NULL,
+        path TEXT NOT NULL
+    );
+    CREATE INDEX list_items_list ON list_items(list, pos);
+    CREATE INDEX list_items_path ON list_items(path);
+    CREATE TABLE history (
+        id     INTEGER PRIMARY KEY,
+        path   TEXT NOT NULL,
+        played INTEGER NOT NULL,
+        deck   INTEGER
+    );
+    CREATE INDEX history_played ON history(played);
+    INSERT INTO lists (name, kind, pos) VALUES ('Sidelist', 'sidelist', 0);",
 ];
+
+/// A playlist as the sidebar shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListView {
+    pub id: i64,
+    pub name: String,
+    /// "sidelist" or "playlist".
+    pub kind: String,
+    pub count: u32,
+}
+
+/// One play: the file and when it came in (Unix seconds).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Play {
+    pub path: String,
+    pub played: u64,
+}
+
+/// A day with plays ("2026-12-16", local time) and how many.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDay {
+    pub day: String,
+    pub count: u32,
+}
 
 const COLUMNS: &str = "path, title, artist, album, genre, year, duration, bpm, key, camelot, folder, added, \
                        analyzed, rating, color, comment, plays, last_played";
@@ -165,9 +217,14 @@ impl Db {
     }
 
     /// Forget a folder and its tracks (the files stay where they are).
+    /// Tracks in a playlist stay, on their own.
     pub fn remove_folder(&self, folder: &str) {
         self.run("remove folder", |c| {
             let tx = c.transaction()?;
+            tx.execute(
+                "UPDATE tracks SET folder = '' WHERE folder = ?1 AND path IN (SELECT path FROM list_items)",
+                [folder],
+            )?;
             tx.execute("DELETE FROM tracks WHERE folder = ?1", [folder])?;
             tx.execute("DELETE FROM folders WHERE path = ?1", [folder])?;
             tx.commit()
@@ -272,6 +329,213 @@ impl Db {
     }
 }
 
+impl Db {
+    // ------------------------------------------------------------ lists --
+
+    pub fn lists(&self) -> Vec<ListView> {
+        self.run("lists", |c| {
+            c.prepare(
+                "SELECT l.id, l.name, l.kind, (SELECT COUNT(*) FROM list_items i WHERE i.list = l.id)
+                 FROM lists l ORDER BY l.kind != 'sidelist', l.pos, l.id",
+            )?
+            .query_map([], |r| Ok(ListView { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, count: r.get(3)? }))?
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn sidelist(&self) -> Option<i64> {
+        self.run("sidelist", |c| c.query_row("SELECT id FROM lists WHERE kind = 'sidelist'", [], |r| r.get(0)).optional())
+            .flatten()
+    }
+
+    pub fn create_list(&self, name: &str) -> Option<i64> {
+        self.run("create list", |c| {
+            c.execute(
+                "INSERT INTO lists (name, kind, pos, created) VALUES (?1, 'playlist', (SELECT COALESCE(MAX(pos), 0) + 1 FROM lists), ?2)",
+                params![name, library::now()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// Rename a playlist (not the Sidelist).
+    pub fn rename_list(&self, id: i64, name: &str) -> bool {
+        self.run("rename list", |c| c.execute("UPDATE lists SET name = ?2 WHERE id = ?1 AND kind != 'sidelist'", params![id, name]))
+            .is_some_and(|n| n > 0)
+    }
+
+    /// Delete a playlist (not the Sidelist) and its items.
+    pub fn delete_list(&self, id: i64) -> bool {
+        self.run("delete list", |c| c.execute("DELETE FROM lists WHERE id = ?1 AND kind != 'sidelist'", [id]))
+            .is_some_and(|n| n > 0)
+    }
+
+    pub fn list_name(&self, id: i64) -> Option<String> {
+        self.run("list name", |c| c.query_row("SELECT name FROM lists WHERE id = ?1", [id], |r| r.get(0)).optional()).flatten()
+    }
+
+    /// The files of a list, in order.
+    pub fn list_paths(&self, id: i64) -> Vec<String> {
+        self.run("list items", |c| list_paths(c, id)).unwrap_or_default()
+    }
+
+    /// Of these files, those the library does not know yet.
+    pub fn unknown(&self, paths: &[String]) -> Vec<String> {
+        self.run("unknown", |c| {
+            let mut q = c.prepare("SELECT 1 FROM tracks WHERE path = ?1")?;
+            let mut out = Vec::new();
+            for p in paths {
+                if !q.exists([p])? {
+                    out.push(p.clone());
+                }
+            }
+            Ok(out)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Add files at the end of a list, skipping those already in it.
+    /// Returns how many were added.
+    pub fn list_add(&self, id: i64, paths: &[String]) -> usize {
+        self.run("add to list", |c| {
+            let tx = c.transaction()?;
+            let mut have: HashSet<String> = list_paths(&tx, id)?.into_iter().collect();
+            let fresh: Vec<&String> = paths.iter().filter(|p| have.insert((*p).clone())).collect();
+            {
+                let mut ins = tx.prepare(
+                    "INSERT INTO list_items (list, pos, path) VALUES (?1, (SELECT COALESCE(MAX(pos), 0) + 1 FROM list_items WHERE list = ?1), ?2)",
+                )?;
+                for p in &fresh {
+                    ins.execute(params![id, p])?;
+                }
+            }
+            tx.commit()?;
+            Ok(fresh.len())
+        })
+        .unwrap_or(0)
+    }
+
+    /// Take files out of a list.
+    pub fn list_remove(&self, id: i64, paths: &[String]) {
+        let gone: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        self.reorder(id, |items| items.retain(|p| !gone.contains(p.as_str())));
+    }
+
+    /// Move files (in their current order) to just before `before`, or to
+    /// the end.
+    pub fn list_move(&self, id: i64, paths: &[String], before: Option<&str>) {
+        let moving: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        self.reorder(id, |items| {
+            let (moved, mut rest): (Vec<String>, Vec<String>) = items.drain(..).partition(|p| moving.contains(p.as_str()));
+            let at = before.and_then(|b| rest.iter().position(|p| p == b)).unwrap_or(rest.len());
+            rest.splice(at..at, moved);
+            *items = rest;
+        });
+    }
+
+    pub fn list_clear(&self, id: i64) {
+        self.reorder(id, Vec::clear);
+    }
+
+    /// Shuffle a list once (a fair shuffle seeded from the clock).
+    pub fn list_shuffle(&self, id: i64) {
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+            | 1;
+        self.reorder(id, |items| {
+            for i in (1..items.len()).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                items.swap(i, (seed % (i as u64 + 1)) as usize);
+            }
+        });
+    }
+
+    /// Rewrite a list's order.
+    fn reorder(&self, id: i64, f: impl FnOnce(&mut Vec<String>)) {
+        self.run("reorder list", |c| {
+            let tx = c.transaction()?;
+            let mut items = list_paths(&tx, id)?;
+            f(&mut items);
+            write_list(&tx, id, &items)?;
+            tx.commit()
+        });
+    }
+
+    // ---------------------------------------------------------- history --
+
+    /// Note a play: history, play count, and out of the Sidelist. Returns
+    /// the updated track (if in the library) and whether the Sidelist changed.
+    pub fn log_play(&self, path: &str, when: u64, deck: usize) -> (Option<LibraryTrack>, bool) {
+        let side = self
+            .run("log play", |c| {
+                let tx = c.transaction()?;
+                tx.execute("INSERT INTO history (path, played, deck) VALUES (?1, ?2, ?3)", params![path, when, deck])?;
+                tx.execute(
+                    "UPDATE tracks SET plays = plays + 1, last_played = MAX(COALESCE(last_played, 0), ?2) WHERE path = ?1",
+                    params![path, when],
+                )?;
+                let n = tx.execute(
+                    "DELETE FROM list_items WHERE path = ?1 AND list IN (SELECT id FROM lists WHERE kind = 'sidelist')",
+                    [path],
+                )?;
+                tx.commit()?;
+                Ok(n > 0)
+            })
+            .unwrap_or(false);
+        (self.track(path), side)
+    }
+
+    /// Days with plays, newest first.
+    pub fn history_days(&self, limit: u32) -> Vec<HistoryDay> {
+        self.run("history days", |c| {
+            c.prepare(
+                "SELECT date(played, 'unixepoch', 'localtime') AS d, COUNT(*) FROM history GROUP BY d ORDER BY d DESC LIMIT ?1",
+            )?
+            .query_map([limit], |r| Ok(HistoryDay { day: r.get(0)?, count: r.get(1)? }))?
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The plays of one day ("2026-12-16"), in order.
+    pub fn history_day(&self, day: &str) -> Vec<Play> {
+        self.run("history day", |c| {
+            c.prepare(
+                "SELECT path, played FROM history WHERE date(played, 'unixepoch', 'localtime') = ?1 ORDER BY played, id",
+            )?
+            .query_map([day], |r| Ok(Play { path: r.get(0)?, played: r.get(1)? }))?
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Files played since `since` (Unix seconds).
+    pub fn played_since(&self, since: u64) -> HashSet<String> {
+        self.run("played since", |c| {
+            c.prepare("SELECT DISTINCT path FROM history WHERE played >= ?1")?.query_map([since], |r| r.get(0))?.collect()
+        })
+        .unwrap_or_default()
+    }
+}
+
+fn list_paths(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
+    c.prepare("SELECT path FROM list_items WHERE list = ?1 ORDER BY pos")?.query_map([id], |r| r.get(0))?.collect()
+}
+
+fn write_list(tx: &Transaction, id: i64, items: &[String]) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM list_items WHERE list = ?1", [id])?;
+    let mut ins = tx.prepare("INSERT INTO list_items (list, pos, path) VALUES (?1, ?2, ?3)")?;
+    for (i, p) in items.iter().enumerate() {
+        ins.execute(params![id, i as i64 + 1, p])?;
+    }
+    Ok(())
+}
+
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     let have: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(have) {
@@ -341,6 +605,70 @@ pub(crate) mod tests {
         assert!(db.set_analysis("/nowhere.mp3", None, None, None).is_none());
         assert!(db.set_bpm("/m/a.mp3", 124.0).is_none(), "no change, no event");
         assert_eq!(db.set_bpm("/m/a.mp3", 125.5).unwrap().bpm, Some(125.5));
+    }
+
+    #[test]
+    fn playlists_keep_order_and_skip_doubles() {
+        let db = memory();
+        let side = db.sidelist().unwrap();
+        let id = db.create_list("Warm-up").unwrap();
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(db.list_add(id, &p(&["/a", "/b", "/c", "/a"])), 3);
+        assert_eq!(db.list_add(id, &p(&["/b", "/d"])), 1);
+        assert_eq!(db.list_paths(id), ["/a", "/b", "/c", "/d"]);
+        db.list_move(id, &p(&["/d", "/a"]), Some("/c"));
+        assert_eq!(db.list_paths(id), ["/b", "/a", "/d", "/c"]);
+        db.list_move(id, &p(&["/b"]), None);
+        assert_eq!(db.list_paths(id), ["/a", "/d", "/c", "/b"]);
+        db.list_remove(id, &p(&["/d"]));
+        assert_eq!(db.list_paths(id), ["/a", "/c", "/b"]);
+        db.list_shuffle(id);
+        let mut s = db.list_paths(id);
+        s.sort();
+        assert_eq!(s, ["/a", "/b", "/c"]);
+
+        let lists = db.lists();
+        assert_eq!(lists[0].kind, "sidelist", "the Sidelist comes first");
+        assert_eq!((lists[1].name.as_str(), lists[1].count), ("Warm-up", 3));
+        assert!(!db.rename_list(side, "x") && !db.delete_list(side), "the Sidelist stays");
+        assert!(db.rename_list(id, "Peak"));
+        assert_eq!(db.list_name(id).as_deref(), Some("Peak"));
+        assert!(db.delete_list(id));
+        assert!(db.list_paths(id).is_empty(), "items go with the list");
+        assert_eq!(db.lists().len(), 1);
+    }
+
+    #[test]
+    fn a_play_is_logged_counted_and_leaves_the_sidelist() {
+        let db = memory();
+        db.merge_folder("/m", &[track("/m/a.mp3", "/m")]);
+        let side = db.sidelist().unwrap();
+        db.list_add(side, &["/m/a.mp3".to_string(), "/m/b.mp3".to_string()]);
+        let when = 1_800_000_000;
+        let (t, changed) = db.log_play("/m/a.mp3", when, 0);
+        let t = t.unwrap();
+        assert!(changed);
+        assert_eq!((t.plays, t.last_played), (1, Some(when)));
+        assert_eq!(db.list_paths(side), ["/m/b.mp3"]);
+        let (t, changed) = db.log_play("/m/b.mp3", when + 300, 1);
+        assert!(t.is_none() && changed, "files outside the library are logged too");
+        assert_eq!(db.history_days(10).iter().map(|d| d.count).sum::<u32>(), 2);
+        let day = &db.history_days(10)[0].day;
+        assert_eq!(db.history_day(day).len(), 2);
+        assert_eq!(db.played_since(when + 1).len(), 1);
+    }
+
+    #[test]
+    fn removing_a_folder_keeps_tracks_that_are_in_a_playlist() {
+        let db = memory();
+        db.merge_folder("/m", &[track("/m/a.mp3", "/m"), track("/m/b.mp3", "/m")]);
+        let id = db.create_list("Keep").unwrap();
+        db.list_add(id, &["/m/a.mp3".to_string()]);
+        db.remove_folder("/m");
+        let lib = db.library();
+        assert_eq!(lib.tracks.len(), 1);
+        assert_eq!((lib.tracks[0].path.as_str(), lib.tracks[0].folder.as_str()), ("/m/a.mp3", ""));
+        assert_eq!(db.unknown(&["/m/a.mp3".into(), "/m/b.mp3".into()]), ["/m/b.mp3"]);
     }
 
     #[test]

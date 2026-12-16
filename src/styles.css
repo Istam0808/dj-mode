@@ -2202,6 +2202,88 @@ button.folder {
   flex: 1;
 }
 
+.folder-note {
+  padding: 2px 8px 4px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 0 4px 2px 8px;
+  color: var(--dim);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.side-add,
+.side-toggle {
+  border: none;
+  background: none;
+  color: var(--dim);
+  padding: 0 4px;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+.side-toggle {
+  padding: 0;
+}
+
+.side-add {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.side-add:hover,
+.side-toggle:hover {
+  color: var(--text);
+}
+
+.list-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.list-item.sidelist .folder-icon {
+  color: var(--green);
+}
+
+/* While dragging tracks, playlists are drop targets. */
+.folders.dropping .list-item {
+  outline: 1px dashed var(--line);
+  outline-offset: -1px;
+}
+
+.folders.dropping .list-item:hover {
+  outline-color: var(--green);
+  background: var(--raised);
+  color: var(--text);
+}
+
+.rename-box {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--dim);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .scanning {
   font-size: 11px;
   color: var(--muted);
@@ -2256,6 +2338,30 @@ button.folder {
   padding: 0 10px;
 }
 
+.tracks.numbered .tracks-head,
+.tracks.numbered .tr {
+  grid-template-columns: 40px minmax(120px, 3fr) minmax(100px, 2fr) 64px 56px 56px minmax(70px, 1fr) 62px;
+}
+
+.c-pos {
+  color: var(--dim);
+  font-family: var(--font-num);
+  font-size: 11px;
+  text-align: right;
+}
+
+.th.c-pos {
+  text-align: right;
+}
+
+.tracks-title {
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 700;
+}
+
 .tracks-head {
   border-bottom: 1px solid var(--line);
   height: 26px;
@@ -2300,6 +2406,21 @@ button.folder {
 
 .tr.selected {
   background: #253047;
+}
+
+/* Already heard in this session. */
+.tr.played .c-title,
+.tr.played .c-artist {
+  color: var(--dim);
+}
+
+.tr.missing .td {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.tr.drop-before {
+  box-shadow: inset 0 2px 0 var(--green);
 }
 
 .tr.cursor {

@@ -6,8 +6,11 @@ import type {
   AudioStatus,
   DeckAction,
   DeviceInfo,
+  HistoryDay,
   Library,
+  ListView,
   MixerAction,
+  Play,
   RecordFormat,
   RecordSettings,
   RecordSource,
@@ -75,6 +78,54 @@ export const api = {
   },
   reveal(path: string) {
     return invoke<void>("reveal_file", { path });
+  },
+
+  lists() {
+    return invoke<ListView[]>("lists_get");
+  },
+  listCreate(name: string) {
+    return invoke<number>("list_create", { name });
+  },
+  listRename(id: number, name: string) {
+    return invoke<void>("list_rename", { id, name });
+  },
+  listDelete(id: number) {
+    return invoke<void>("list_delete", { id });
+  },
+  listPaths(id: number) {
+    return invoke<string[]>("list_paths", { id });
+  },
+  /** Returns how many were added (files already in the list are skipped). */
+  listAdd(id: number, paths: string[]) {
+    return invoke<number>("list_add", { id, paths });
+  },
+  listRemove(id: number, paths: string[]) {
+    return invoke<void>("list_remove", { id, paths });
+  },
+  /** Move files to just before `before`, or to the end. */
+  listMove(id: number, paths: string[], before: string | null) {
+    return invoke<void>("list_move", { id, paths, before });
+  },
+  listClear(id: number) {
+    return invoke<void>("list_clear", { id });
+  },
+  listShuffle(id: number) {
+    return invoke<void>("list_shuffle", { id });
+  },
+  listRemovePlayed(id: number) {
+    return invoke<number>("list_remove_played", { id });
+  },
+  listSaveAs(id: number, name: string) {
+    return invoke<number>("list_save_as", { id, name });
+  },
+  listExport(id: number, file: string) {
+    return invoke<void>("list_export", { id, file });
+  },
+  historyDays() {
+    return invoke<HistoryDay[]>("history_days");
+  },
+  historyDay(day: string) {
+    return invoke<Play[]>("history_day", { day });
   },
 
   /** `stamp`: local date and time for the file name. Returns the file name. */
