@@ -778,10 +778,70 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
     }
 }
 
+/// Where the level the first fader-like action of `s` sets stands now,
+/// 0…1 as a fader would send it (for soft takeover). None: no such action.
+pub fn position(w: &World, s: &Stmt, deck: usize) -> Option<f64> {
+    match s {
+        Stmt::Seq(list) => list.iter().find_map(|s| position(w, s, deck)),
+        Stmt::If { cond, then, other } => {
+            if eval(w, cond, deck, Input::Press, None) {
+                position(w, then, deck)
+            } else {
+                other.as_ref().and_then(|o| position(w, o, deck))
+            }
+        }
+        Stmt::Call(c) => {
+            // Only a bare level follows the fader; "volume 50" is a button.
+            if !c.args.is_empty() {
+                return None;
+            }
+            let d = if c.verb.global { deck } else { resolve(c.deck, deck)? };
+            let m = &w.mirror;
+            let md = &m.decks[d];
+            let (lo, hi) = c.verb.range;
+            let user = match c.verb.name {
+                "tempo" => {
+                    let r = md.pitch_range.max(1e-6);
+                    return Some(((w.decks[d].tempo / r + 1.0) / 2.0).clamp(0.0, 1.0));
+                }
+                "key" => w.decks[d].key_shift,
+                "volume" => md.volume as f64 * 100.0,
+                "gain" => md.gain_db as f64,
+                "eq_low" => md.eq[0] as f64 * 100.0,
+                "eq_mid" => md.eq[1] as f64 * 100.0,
+                "eq_high" => md.eq[2] as f64 * 100.0,
+                "filter" => md.filter as f64 * 100.0,
+                "crossfader" => m.crossfader as f64 * c.verb.per,
+                "master_volume" => m.master_volume as f64 * c.verb.per,
+                "phones_volume" => m.phones_volume as f64 * c.verb.per,
+                "phones_mix" => m.phones_mix as f64 * c.verb.per,
+                _ => return None,
+            };
+            Some(((user - lo) / (hi - lo)).clamp(0.0, 1.0))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::script::parse;
     use super::*;
+
+    #[test]
+    fn positions() {
+        let mut w = world();
+        let at = |w: &World, src: &str, d| position(w, &parse(src).unwrap(), d);
+        assert_eq!(at(&w, "volume", 0), Some(1.0));
+        run(&mut w, "volume", 0, Input::Abs(0.25));
+        assert!((at(&w, "volume", 0).unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(at(&w, "eq_low", 1), Some(0.5), "centre");
+        assert_eq!(at(&w, "crossfader", 1), Some(0.5));
+        run(&mut w, "tempo", 0, Input::Abs(0.75));
+        assert!((at(&w, "tempo", 0).unwrap() - 0.75).abs() < 1e-6);
+        assert_eq!(at(&w, "volume 50", 0), None, "a button, not a fader");
+        assert_eq!(at(&w, "play", 0), None);
+        assert!((at(&w, "if shift then B volume else volume", 0).unwrap() - 0.25).abs() < 1e-6);
+    }
 
     fn world() -> World {
         let mut w = World::default();

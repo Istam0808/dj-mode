@@ -79,7 +79,7 @@ export function installKeyboard() {
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.code === "Escape") {
-      useStore.setState({ settingsOpen: false, helpOpen: false });
+      useStore.setState({ settingsOpen: false, helpOpen: false, midiOpen: false });
       return;
     }
     const k = useStore.getState().keys.find((x) => x.code === e.code && x.shift === e.shiftKey);

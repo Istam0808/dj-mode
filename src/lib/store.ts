@@ -10,6 +10,7 @@ import type {
   ColorFx,
   ControlShown,
   KeyBinding,
+  MidiDevice,
   UserPad,
   CrossfaderCurve,
   DeckAnalyzedEvent,
@@ -216,6 +217,8 @@ interface State {
 
   settingsOpen: boolean;
   helpOpen: boolean;
+  midiOpen: boolean;
+  midiDevices: MidiDevice[];
   toast: string | null;
 
   /** Keys and the "own" pads, as the backend runs them. */
@@ -307,6 +310,8 @@ export const useStore = create<State>()((set, get) => ({
 
   settingsOpen: false,
   helpOpen: false,
+  midiOpen: false,
+  midiDevices: [],
   keys: [],
   userPads: [],
   padLights: Array.from({ length: DECKS }, () => Array(8).fill(null)),
@@ -579,6 +584,7 @@ export async function startBridge() {
   });
   await listen<AutomixState>("automix", (e) => useStore.setState({ automix: e.payload }));
   await listen<ControlShown[]>("control-mixer", (e) => showControlled(e.payload));
+  await listen<MidiDevice[]>("midi-devices", (e) => useStore.setState({ midiDevices: e.payload }));
   await listen<(boolean | null)[][]>("control-pad-lights", (e) => useStore.setState({ padLights: e.payload }));
   // Automix moves the crossfader and the bass: show it without sending it back.
   await listen<{ crossfader: number | null; bass: [number, number] | null }>("automix-mixer", (e) => {
@@ -603,6 +609,7 @@ export async function startBridge() {
   api.lists().then((lists) => useStore.setState({ lists }), console.warn);
   api.historyDays().then((historyDays) => useStore.setState({ historyDays }), console.warn);
   api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
+  api.midiDevices().then((midiDevices) => useStore.setState({ midiDevices }), console.warn);
   api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
 
   // The engine starts with its own defaults: send ours.

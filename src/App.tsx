@@ -10,6 +10,7 @@ import { Deck } from "./components/Deck";
 import { Help } from "./components/Help";
 import { Mixer } from "./components/Mixer";
 import { Sampler } from "./components/Sampler";
+import { Controllers } from "./components/Controllers";
 import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
 import { WaveformStrip } from "./components/WaveformStrip";
@@ -86,6 +87,7 @@ export default function App() {
       <DragGhost />
       <Settings />
       <Help />
+      <Controllers />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

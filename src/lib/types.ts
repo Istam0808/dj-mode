@@ -458,3 +458,40 @@ export type ControlUi =
   | { kind: "load"; deck: number }
   | { kind: "loadFree" }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
+
+export type MidiKind = "note" | "cc" | "pitch";
+export type MidiMode = "button" | "fader" | "twos" | "offset" | "sign";
+
+/** A control of a MIDI device and the script it runs. */
+export interface MidiMap {
+  /** The device's port name; "" — any device. */
+  device: string;
+  kind: MidiKind;
+  /** 0…15 (shown as 1…16). */
+  channel: number;
+  number: number;
+  mode: MidiMode;
+  deck: number | null;
+  script: string;
+  label: string;
+  /** A fader waits until it reaches the value. */
+  takeover: boolean;
+  /** Light the control by the script's state. */
+  led: boolean;
+}
+
+export interface MidiDevice {
+  name: string;
+  /** Lights can be sent back. */
+  output: boolean;
+}
+
+/** One message, as Key Learn and the monitor see it. */
+export interface MidiIncoming {
+  device: string;
+  kind: MidiKind;
+  channel: number;
+  number: number;
+  value: number;
+  down: boolean;
+}

@@ -65,6 +65,8 @@ pub struct AppState {
     pub automix: Mutex<automix::Runtime>,
     /// Keys, pads and controllers.
     pub control: Mutex<control::Runtime>,
+    /// MIDI devices (their ports; the mapping is in `control`).
+    pub midi: control::midi::Midi,
     /// When the app started (a clock for timeouts).
     pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
@@ -131,12 +133,14 @@ pub fn run() {
                 watch: Mutex::new(Vec::new()),
                 automix: Mutex::new(automix),
                 control: Mutex::new(control::Runtime::load(&data)),
+                midi: control::midi::Midi::default(),
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
+            control::midi::start(app.handle().clone());
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
@@ -198,6 +202,11 @@ pub fn run() {
             control::keymap_set,
             control::keymap_reset,
             control::user_pads_set,
+            control::midi_devices,
+            control::midi_maps_get,
+            control::midi_maps_set,
+            control::midi_learn,
+            control::midi_watch,
             import::import_sources,
             import::import_preview,
             import::import_library,

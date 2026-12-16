@@ -72,7 +72,8 @@ export function TopBar() {
         </span>
         <RecButton />
         <Clock />
-        <button className="icon-btn" title="Горячие клавиши" onClick={() => useStore.setState({ helpOpen: true })}>
+        <MidiButton />
+        <button className="icon-btn" title="Клавиатура" onClick={() => useStore.setState({ helpOpen: true })}>
           ?
         </button>
         <button className="icon-btn" title="Настройки звука и записи" onClick={() => useStore.setState({ settingsOpen: true })}>
@@ -80,5 +81,20 @@ export function TopBar() {
         </button>
       </div>
     </header>
+  );
+}
+
+/** Opens the controllers window; lit while a MIDI device is connected. */
+function MidiButton() {
+  const devices = useStore((s) => s.midiDevices);
+  const names = devices.map((d) => d.name).join(", ");
+  return (
+    <button
+      className={`midi-btn ${devices.length ? "on" : ""}`}
+      title={devices.length ? `MIDI: ${names}` : "MIDI-контроллеры (не подключены)"}
+      onClick={() => useStore.setState({ midiOpen: true })}
+    >
+      MIDI{devices.length > 1 ? ` ×${devices.length}` : ""}
+    </button>
   );
 }

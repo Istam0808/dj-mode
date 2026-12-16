@@ -5,6 +5,7 @@
 //! pages) goes to it as `control-ui` events, and mixer values the window
 //! shows come back to it as `control-mixer`.
 
+pub mod midi;
 pub mod run;
 pub mod script;
 
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{AppState, UI_DECKS};
+use midi::{Act, MidiMap};
 use run::{DeckView, Effect, Input, Release, World};
 use script::Stmt;
 
@@ -111,6 +113,14 @@ pub fn default_pads() -> Vec<UserPad> {
 }
 
 const FILE: &str = "controls.json";
+const MIDI_FILE: &str = "midi.json";
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MidiStored {
+    #[serde(default)]
+    maps: Vec<MidiMap>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,13 +140,86 @@ pub struct Runtime {
     parsed: HashMap<String, Option<Stmt>>,
     /// The "own" pads' lights as the window last got them.
     lights: Vec<Vec<Option<bool>>>,
+    midi_maps: Vec<MidiMap>,
+    /// Soft takeover: where each mapped fader was last.
+    faders: HashMap<String, midi::Fader>,
+    /// Lights as the devices last got them.
+    leds: HashMap<String, bool>,
 }
 
 impl Runtime {
     pub fn load(dir: &Path) -> Runtime {
         let stored: Option<Stored> = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let (keys, pads) = stored.map_or_else(|| (default_keymap(), default_pads()), |s| (s.keys, s.pads));
-        Runtime { world: World::default(), held: HashMap::new(), keys, pads, parsed: HashMap::new(), lights: Vec::new() }
+        let midi: MidiStored = std::fs::read(dir.join(MIDI_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Runtime { midi_maps: midi.maps, ..Runtime::new(keys, pads) }
+    }
+
+    fn new(keys: Vec<KeyBinding>, pads: Vec<UserPad>) -> Runtime {
+        Runtime {
+            world: World::default(),
+            held: HashMap::new(),
+            keys,
+            pads,
+            parsed: HashMap::new(),
+            lights: Vec::new(),
+            midi_maps: Vec::new(),
+            faders: HashMap::new(),
+            leds: HashMap::new(),
+        }
+    }
+
+    /// A message from a device: run what is mapped to it.
+    pub fn midi_in(&mut self, device: &str, m: &midi::Msg) -> Vec<Effect> {
+        let hits: Vec<(usize, MidiMap)> = self.midi_maps.iter().enumerate().filter(|(_, x)| x.matches(device, m)).map(|(i, x)| (i, x.clone())).collect();
+        let mut out = Vec::new();
+        for (i, map) in hits {
+            let id = format!("midi:{device}:{i}");
+            let deck = map.deck.unwrap_or(0);
+            match midi::act(map.mode, m) {
+                Some(Act::Press) => out.extend(self.press(&id, &map.script, deck, Input::Press)),
+                Some(Act::Release) => out.extend(self.release(&id)),
+                Some(Act::Input(Input::Abs(x))) => {
+                    if map.takeover {
+                        let Some(stmt) = self.parsed(&map.script) else { continue };
+                        let prev = self.faders.get(&id).copied();
+                        let now = self.world.now;
+                        let took = run::position(&self.world, &stmt, deck).is_none_or(|p| midi::takes_over(prev, p, x, now));
+                        self.faders.insert(id.clone(), midi::Fader { x, at: now, took });
+                        if !took {
+                            continue;
+                        }
+                    }
+                    out.extend(self.press(&id, &map.script, deck, Input::Abs(x)));
+                }
+                Some(Act::Input(input)) => out.extend(self.press(&id, &map.script, deck, input)),
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// Lights that changed since the devices last got them.
+    pub fn midi_leds(&mut self) -> Vec<(String, [u8; 3])> {
+        let maps: Vec<MidiMap> = self.midi_maps.iter().filter(|m| m.led).cloned().collect();
+        let mut out = Vec::new();
+        for m in maps {
+            let Some(stmt) = self.parsed(&m.script) else { continue };
+            let Some(on) = run::light(&self.world, &stmt, m.deck.unwrap_or(0)) else { continue };
+            let key = format!("{}|{:?}|{}|{}", m.device, m.kind, m.channel, m.number);
+            if self.leds.get(&key) != Some(&on) {
+                self.leds.insert(key, on);
+                if let Some(bytes) = m.led_message(on) {
+                    out.push((m.device.clone(), bytes));
+                }
+            }
+        }
+        out
+    }
+
+    /// Send every light again (a device came, the mapping changed).
+    pub fn midi_leds_reset(&mut self) {
+        self.leds.clear();
     }
 
     /// Light of each "own" pad, per deck.
@@ -242,7 +325,7 @@ fn view(s: &DeckSnapshot) -> DeckView {
 /// From the status thread: follow the engine, let go of idle jogs.
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
-    let (effects, lights) = {
+    let (effects, lights, leds) = {
         let mut rt = st.control.lock().unwrap();
         let w = &mut rt.world;
         for (v, s) in w.decks.iter_mut().zip(&snap.decks) {
@@ -258,8 +341,10 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         if changed {
             rt.lights = lights.clone();
         }
-        (effects, changed.then_some(lights))
+        let leds = rt.midi_leds();
+        (effects, changed.then_some(lights), leds)
     };
+    st.midi.send(&leds);
     apply(app, effects);
     if let Some(l) = lights {
         let _ = app.emit("control-pad-lights", l);
@@ -434,9 +519,115 @@ pub fn user_pads_set(state: State<AppState>, pads: Vec<UserPad>) -> CmdResult<()
     rt.save(&state.paths.data)
 }
 
+// ---------------------------------------------------------------- MIDI --
+
+#[tauri::command]
+pub fn midi_devices(state: State<AppState>) -> Vec<midi::Device> {
+    state.midi.devices()
+}
+
+#[tauri::command]
+pub fn midi_maps_get(state: State<AppState>) -> Vec<MidiMap> {
+    state.control.lock().unwrap().midi_maps.clone()
+}
+
+fn check_midi(maps: &[MidiMap]) -> CmdResult<()> {
+    for (i, m) in maps.iter().enumerate() {
+        let name = if m.label.trim().is_empty() { format!("Строка {}", i + 1) } else { format!("«{}»", m.label.trim()) };
+        if m.channel > 15 || m.number > 127 {
+            return Err(format!("{name}: канал 1…16, номер 0…127"));
+        }
+        if m.deck.is_some_and(|d| d >= UI_DECKS) {
+            return Err(format!("{name}: нет такой деки"));
+        }
+        check_script(&name, &m.script)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn midi_maps_set(app: AppHandle, state: State<AppState>, maps: Vec<MidiMap>) -> CmdResult<()> {
+    check_midi(&maps)?;
+    let b = serde_json::to_vec_pretty(&MidiStored { maps: maps.clone() }).map_err(|e| e.to_string())?;
+    std::fs::write(state.paths.data.join(MIDI_FILE), b).map_err(|e| format!("Не удалось сохранить: {e}"))?;
+    let effects = {
+        let mut rt = state.control.lock().unwrap();
+        // Rows moved: let go of what the old ones held.
+        let effects = rt.release_all("midi:");
+        rt.midi_maps = maps;
+        rt.faders.clear();
+        rt.midi_leds_reset();
+        effects
+    };
+    apply(&app, effects);
+    Ok(())
+}
+
+/// The next message goes to the window (`midi-in`) instead of a script.
+#[tauri::command]
+pub fn midi_learn(state: State<AppState>, on: bool) {
+    state.midi.learn.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Messages also go to the window, for its monitor.
+#[tauri::command]
+pub fn midi_watch(state: State<AppState>, on: bool) {
+    state.midi.watch.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn map(kind: midi::Kind, number: u8, mode: midi::Mode, script: &str) -> MidiMap {
+        MidiMap {
+            device: "Pult".into(),
+            kind,
+            channel: 0,
+            number,
+            mode,
+            deck: Some(0),
+            script: script.into(),
+            label: String::new(),
+            takeover: true,
+            led: true,
+        }
+    }
+
+    #[test]
+    fn a_controller() {
+        use midi::{decode, Kind, Mode};
+        let mut rt = Runtime::new(default_keymap(), default_pads());
+        rt.midi_maps = vec![
+            map(Kind::Note, 11, Mode::Button, "play"),
+            map(Kind::Note, 12, Mode::Button, "cue"),
+            map(Kind::Cc, 7, Mode::Fader, "volume"),
+            map(Kind::Cc, 8, Mode::Twos, "browse"),
+        ];
+        rt.world.decks[0].loaded = true;
+        let msg = |b: &[u8]| decode(b).unwrap();
+        use crate::commands::DeckAction as D;
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x90, 11, 127])), [Effect::Deck(0, D::TogglePlay)]);
+        assert!(rt.midi_in("Other", &msg(&[0x90, 11, 127])).is_empty(), "another device");
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x90, 12, 127])), [Effect::Deck(0, D::CueDown)]);
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x80, 12, 0])), [Effect::Deck(0, D::CueUp)], "note off lets go");
+        // The volume stands at 100 %: a fader at the bottom must come up first.
+        assert!(rt.midi_in("Pult", &msg(&[0xB0, 7, 0])).is_empty());
+        assert!(rt.midi_in("Pult", &msg(&[0xB0, 7, 90])).is_empty());
+        let e = rt.midi_in("Pult", &msg(&[0xB0, 7, 126]));
+        assert!(matches!(e.first(), Some(Effect::Deck(0, D::SetVolume(v))) if *v > 0.98), "near the value: it takes over: {e:?}");
+        assert_eq!(rt.midi_in("Pult", &msg(&[0xB0, 8, 127])), [Effect::Ui(run::Ui::Browse { by: -1 })]);
+        // Lights: play is off, then on; only changes are sent.
+        let leds = rt.midi_leds();
+        assert!(leds.contains(&("Pult".to_string(), [0x90, 11, 0])));
+        assert!(rt.midi_leds().is_empty());
+        rt.world.decks[0].playing = true;
+        assert_eq!(rt.midi_leds(), [("Pult".to_string(), [0x90, 11, 127])]);
+        rt.midi_leds_reset();
+        assert!(!rt.midi_leds().is_empty());
+        check_midi(&rt.midi_maps).unwrap();
+        assert!(check_midi(&[map(Kind::Cc, 200, Mode::Fader, "volume")]).is_err());
+    }
 
     #[test]
     fn the_default_keys_and_pads_are_valid() {
@@ -453,7 +644,7 @@ mod tests {
 
     #[test]
     fn a_key_held_and_let_go() {
-        let mut rt = Runtime { world: World::default(), held: HashMap::new(), keys: default_keymap(), pads: default_pads(), parsed: HashMap::new(), lights: Vec::new() };
+        let mut rt = Runtime::new(default_keymap(), default_pads());
         rt.world.decks[0].looping = true;
         assert_eq!(rt.pad_lights()[0][4], Some(true), "«Луп / выход» is lit in a loop");
         assert_eq!(rt.pad_lights()[1][4], Some(false));

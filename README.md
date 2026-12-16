@@ -10,8 +10,9 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 в FLAC/WAV/OGG/AAC (и MP3 на Windows) с треклистом (.cue), микрофоном и файлом на каждый трек;
 цветные волны. Библиотека на SQLite: пакетный анализ, плейлисты, Sidelist, история, умные папки
 и быстрые фильтры, редактор тегов и точек трека, Automix (сведение по долям, кроссфейд, подряд)
-с редактором переходов, импорт из iTunes, Rekordbox, Traktor и Serato. Свой язык действий для клавиш
-и пэдов (условия, Shift, удержание) с редактором клавиатуры и Key Learn.
+с редактором переходов, импорт из iTunes, Rekordbox, Traktor и Serato. Свой язык действий для клавиш,
+пэдов и MIDI-контроллеров (условия, Shift, удержание) с редактором клавиатуры, Learn для MIDI,
+мягким перехватом фейдеров и подсветкой кнопок.
 Открытый исходный код.
 
 > Проект в активной разработке. План — в [ROADMAP.md](ROADMAP.md).
@@ -27,6 +28,7 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 | Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
 | Теги | [Lofty](https://github.com/Serial-ATA/lofty-rs) | Название, артист, BPM, обложка |
 | Библиотека | [SQLite](https://sqlite.org) через [rusqlite](https://github.com/rusqlite/rusqlite) | Треки, папки, плейлисты и история в одном файле `library.db`; каждое изменение — маленькая запись, а не перезапись всей библиотеки |
+| Контроллеры | [midir](https://github.com/Boddlnagg/midir) | MIDI: CoreMIDI на Mac, WinMM на Windows; устройства подключаются на ходу |
 | Импорт | [plist](https://github.com/ebarnard/rust-plist), [quick-xml](https://github.com/tafia/quick-xml) | Библиотеки iTunes, Rekordbox и Traktor; крейты Serato читаются своим кодом |
 | Запись микса | Свой кодер FLAC и WAV; OGG через libvorbis (BSD); AAC и MP3 — кодерами системы | Без потерь — без внешних библиотек, проверяется через Symphonia бит в бит. AAC: AudioToolbox на Mac, Media Foundation на Windows; MP3: только Windows (у LAME лицензия LGPL) |
 | Интерфейс | React + TypeScript + Vite | Волны и джоги на Canvas, 60 кадров в секунду |
@@ -43,7 +45,8 @@ src/                интерфейс на React
 
 ## Язык действий
 
-Клавиши и пэды «СВОИ» (а дальше — MIDI-контроллеры) выполняют короткие скрипты. Список всех действий
+Клавиши, пэды «СВОИ» и MIDI-контроллеры (кнопка «MIDI» вверху: «Выучить» — и тронуть ручку
+на контроллере) выполняют короткие скрипты. Список всех действий
 и условий — в окне «Клавиатура» (кнопка «?»), по ссылке «Справка».
 
 ```

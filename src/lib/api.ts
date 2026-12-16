@@ -5,6 +5,8 @@ import type {
   ControlDocs,
   Controls,
   KeyBinding,
+  MidiDevice,
+  MidiMap,
   ScriptError,
   UserPad,
   ImportFound,
@@ -149,6 +151,21 @@ export const api = {
   },
   userPadsSet(pads: UserPad[]) {
     return invoke<void>("user_pads_set", { pads });
+  },
+  midiDevices() {
+    return invoke<MidiDevice[]>("midi_devices");
+  },
+  midiMapsGet() {
+    return invoke<MidiMap[]>("midi_maps_get");
+  },
+  midiMapsSet(maps: MidiMap[]) {
+    return invoke<void>("midi_maps_set", { maps });
+  },
+  midiLearn(on: boolean) {
+    return invoke<void>("midi_learn", { on });
+  },
+  midiWatch(on: boolean) {
+    return invoke<void>("midi_watch", { on });
   },
   importSources() {
     return invoke<ImportFound[]>("import_sources");
