@@ -3,6 +3,7 @@
 //! notes which tracks were heard when, for a .cue sheet and a text
 //! tracklist beside the recording.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use dj_engine::encode::{self, Format};
 use dj_engine::meta::TrackMeta;
-use dj_engine::{EngineSnapshot, RecordTap};
+use dj_engine::{EngineSnapshot, MixerCmd, RecordTap};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -28,6 +29,19 @@ const HEARD_GAIN: f32 = 0.05;
 /// WAV sizes are 32-bit: start a new part before 4 GiB.
 const WAV_PART_BYTES: u64 = 4_000_000_000;
 const STATUS_EVERY: Duration = Duration::from_millis(250);
+/// When splitting per track, the writer holds this much back: a track is
+/// known only once heard for a while, and the cut goes where it came in.
+const SPLIT_DELAY_SECS: f64 = MIN_HEARD_SECS + 4.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// What the audience hears.
+    #[default]
+    Master,
+    /// What the DJ hears in the headphones (cue mix).
+    Headphones,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -41,11 +55,25 @@ pub struct RecordSettings {
     pub wait_for_sound: bool,
     /// Write a .cue sheet and a .txt tracklist beside the recording.
     pub tracklist: bool,
+    pub source: Source,
+    /// A new file for every track in the tracklist.
+    pub split: bool,
+    /// Start recording when music starts playing (the UI does this).
+    pub auto_start: bool,
 }
 
 impl Default for RecordSettings {
     fn default() -> Self {
-        RecordSettings { folder: None, format: Format::Flac, bits: 24, wait_for_sound: true, tracklist: true }
+        RecordSettings {
+            folder: None,
+            format: Format::Flac,
+            bits: 24,
+            wait_for_sound: true,
+            tracklist: true,
+            source: Source::Master,
+            split: false,
+            auto_start: false,
+        }
     }
 }
 
@@ -82,9 +110,9 @@ pub struct Tracklist {
 }
 
 impl Tracklist {
-    /// Note the decks at recording time `now`; true when a track was added.
-    pub fn update(&mut self, now: f64, decks: &[DeckNow]) -> bool {
-        let mut added = false;
+    /// Note the decks at recording time `now`; returns the tracks added.
+    pub fn update(&mut self, now: f64, decks: &[DeckNow]) -> Vec<Entry> {
+        let mut added = Vec::new();
         for (w, d) in self.watch.iter_mut().zip(decks) {
             if w.track_id != d.track_id {
                 *w = Watch { track_id: d.track_id, ..Watch::default() };
@@ -104,12 +132,20 @@ impl Tracklist {
                     None => (String::new(), String::new()),
                 };
                 let at = self.entries.partition_point(|e| e.secs <= since);
-                self.entries.insert(at, Entry { secs: since, artist, title });
-                added = true;
+                let e = Entry { secs: since, artist, title };
+                self.entries.insert(at, e.clone());
+                added.push(e);
             }
         }
         added
     }
+}
+
+/// A track's name as part of a file name, safe on both systems.
+fn safe_name(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    s.chars().take(60).collect::<String>().trim_end_matches(['.', ' ']).to_string()
 }
 
 fn file_stem(path: &str) -> String {
@@ -186,6 +222,9 @@ pub struct Session {
     stem: String,
     ext: &'static str,
     tracklist_files: bool,
+    split: bool,
+    /// Cuts asked for by the tracklist: timeline frame and track name.
+    splits: Mutex<Vec<(u64, String)>>,
     sample_rate: u32,
     frames: AtomicU64,
     bytes: AtomicU64,
@@ -201,12 +240,14 @@ pub struct Session {
 impl Session {
     fn new(folder: PathBuf, stem: String, s: &RecordSettings, sample_rate: u32, dropped_at_start: u64) -> Self {
         let ext = s.format.extension();
-        Session {
-            parts: Mutex::new(vec![(format!("{stem}.{ext}"), 0.0)]),
+        let mut session = Session {
+            parts: Mutex::new(Vec::new()),
             folder,
             stem,
             ext,
             tracklist_files: s.tracklist,
+            split: s.split,
+            splits: Mutex::new(Vec::new()),
             sample_rate,
             frames: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
@@ -215,18 +256,33 @@ impl Session {
             tracklist: Mutex::new(Tracklist::default()),
             error: Mutex::new(None),
             last_status: Mutex::new(Instant::now() - STATUS_EVERY),
-        }
+        };
+        let first = session.part_name(0, None);
+        session.parts.get_mut().unwrap().push((first, 0.0));
+        session
+    }
+
+    fn first_file(&self) -> String {
+        self.parts.lock().unwrap()[0].0.clone()
     }
 
     fn secs(&self) -> f64 {
         self.frames.load(Relaxed) as f64 / self.sample_rate as f64
     }
 
-    fn part_name(&self, k: usize) -> String {
-        if k == 0 {
-            format!("{}.{}", self.stem, self.ext)
+    /// Name of file `k`: numbered (with the track's name) when splitting
+    /// per track; otherwise the stem, then size parts.
+    fn part_name(&self, k: usize, track: Option<&str>) -> String {
+        let (stem, ext) = (&self.stem, self.ext);
+        if self.split {
+            match track.map(safe_name).filter(|t| !t.is_empty()) {
+                Some(t) => format!("{stem} - {:02} - {t}.{ext}", k + 1),
+                None => format!("{stem} - {:02}.{ext}", k + 1),
+            }
+        } else if k == 0 {
+            format!("{stem}.{ext}")
         } else {
-            format!("{} - part {}.{}", self.stem, k + 1, self.ext)
+            format!("{stem} - part {}.{ext}", k + 1)
         }
     }
 
@@ -305,16 +361,93 @@ struct Output {
     part_bytes: u64,
 }
 
+/// The files of a recording: writes in order, starting a new file at a
+/// track split or before a WAV passes 4 GiB.
+struct Files<'a> {
+    session: &'a Session,
+    writer: Box<dyn encode::MixWriter>,
+    format: Format,
+    bits: u32,
+    part_bytes: u64,
+    /// Bytes in the files already closed.
+    done_bytes: u64,
+    /// Frames written, over all files.
+    written: u64,
+    /// Where the current file starts.
+    part_start: u64,
+}
+
+impl Files<'_> {
+    /// Write what is pending up to timeline frame `target`, cutting a new
+    /// file at every split on the way.
+    fn flush(&mut self, pending: &mut VecDeque<f32>, target: u64) -> std::io::Result<()> {
+        loop {
+            let split = {
+                let mut s = self.session.splits.lock().unwrap();
+                if s.first().is_some_and(|x| x.0 <= target) {
+                    Some(s.remove(0))
+                } else {
+                    None
+                }
+            };
+            let upto = split.as_ref().map_or(target, |x| x.0.max(self.written));
+            let n = ((upto - self.written) as usize * 2).min(pending.len());
+            if n > 0 {
+                let (a, b) = pending.as_slices();
+                let (a, b) = if a.len() >= n { (&a[..n], &b[..0]) } else { (a, &b[..n - a.len()]) };
+                self.write(a)?;
+                self.write(b)?;
+                pending.drain(..n);
+            }
+            match split {
+                // Nothing in this file yet: it becomes the track's file.
+                Some(_) if self.written == self.part_start => {}
+                Some((_, track)) => self.new_part(Some(&track))?,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    fn write(&mut self, data: &[f32]) -> std::io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let frame_bytes = 2 * self.bits as u64 / 8;
+        if self.format == Format::Wav && self.writer.bytes() + (data.len() as u64 / 2) * frame_bytes > self.part_bytes {
+            self.new_part(None)?;
+        }
+        self.writer.write(data)?;
+        self.written += data.len() as u64 / 2;
+        self.session.bytes.store(self.done_bytes + self.writer.bytes(), Relaxed);
+        Ok(())
+    }
+
+    fn new_part(&mut self, track: Option<&str>) -> std::io::Result<()> {
+        let k = self.session.parts.lock().unwrap().len();
+        let name = self.session.part_name(k, track);
+        self.done_bytes += self.writer.bytes();
+        std::mem::replace(&mut self.writer, Box::new(NullWriter)).finish()?;
+        self.writer = encode::create(&self.session.folder.join(&name), self.format, self.bits, self.session.sample_rate)?;
+        self.part_start = self.written;
+        self.session.parts.lock().unwrap().push((name, self.written as f64 / self.session.sample_rate as f64));
+        Ok(())
+    }
+}
+
 /// Move the master from the tap into files until the engine lets go of it,
 /// then close the last file. `stop` asks the engine to stop (after an error).
 fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> bool) {
-    let Output { mut writer, format, bits, part_bytes } = out;
+    let Output { writer, format, bits, part_bytes } = out;
+    let mut files = Files { session, writer, format, bits, part_bytes, done_bytes: 0, written: 0, part_start: 0 };
+    let delay = if session.split { (SPLIT_DELAY_SECS * session.sample_rate as f64) as u64 } else { 0 };
+    let mut pending = VecDeque::new();
     let mut buf = Vec::with_capacity(1 << 16);
     let mut failed = false;
     let mut stopped = false;
-    let mut done_bytes = 0u64;
-    let mut part = 0usize;
-    let frame_bytes = 2 * bits as u64 / 8;
+    let fail = |e: std::io::Error, failed: &mut bool| {
+        session.error.lock().unwrap().get_or_insert(format!("Запись остановлена: {e}"));
+        *failed = true;
+    };
     loop {
         buf.clear();
         if tap.drain(&mut buf, 1 << 16) == 0 {
@@ -342,31 +475,21 @@ fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> b
                 None => continue,
             }
         }
-        let mut result = Ok(());
-        if format == Format::Wav && writer.bytes() + (data.len() as u64 / 2) * frame_bytes > part_bytes {
-            part += 1;
-            done_bytes += writer.bytes();
-            let name = session.part_name(part);
-            let old = std::mem::replace(&mut writer, Box::new(NullWriter));
-            result = old.finish().and_then(|_| encode::create(&session.folder.join(&name), format, bits, session.sample_rate)).map(|w| {
-                writer = w;
-                session.parts.lock().unwrap().push((name, session.secs()));
-            });
-        }
-        let result = result.and_then(|_| writer.write(data));
-        match result {
-            Ok(()) => {
-                session.frames.fetch_add(data.len() as u64 / 2, Relaxed);
-                session.bytes.store(done_bytes + writer.bytes(), Relaxed);
-            }
-            Err(e) => {
-                *session.error.lock().unwrap() = Some(format!("Запись остановлена: {e}"));
-                failed = true;
-                stopped = stop();
-            }
+        // The recording's timeline runs on as audio comes in; the files
+        // follow `delay` behind.
+        let now = session.frames.fetch_add(data.len() as u64 / 2, Relaxed) + data.len() as u64 / 2;
+        pending.extend(data.iter().copied());
+        if let Err(e) = files.flush(&mut pending, now.saturating_sub(delay)) {
+            fail(e, &mut failed);
+            stopped = stop();
         }
     }
-    if let Err(e) = writer.finish() {
+    if !failed {
+        if let Err(e) = files.flush(&mut pending, session.frames.load(Relaxed)) {
+            fail(e, &mut failed);
+        }
+    }
+    if let Err(e) = files.writer.finish() {
         session.error.lock().unwrap().get_or_insert(format!("Файл записи не закрылся как следует: {e}"));
     }
 }
@@ -376,7 +499,7 @@ fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> b
 fn wrap_up(session: &Session) -> RecordStopped {
     session.write_tracklist();
     let stopped = RecordStopped {
-        file: session.part_name(0),
+        file: session.first_file(),
         folder: session.folder.to_string_lossy().into_owned(),
         secs: session.secs(),
         bytes: session.bytes.load(Relaxed),
@@ -444,7 +567,20 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
                 meta: slot.meta.as_ref().filter(|_| slot.track_id == d.track_id),
             })
             .collect();
-        session.tracklist.lock().unwrap().update(session.secs(), &now)
+        let mut tl = session.tracklist.lock().unwrap();
+        let added = tl.update(session.secs(), &now);
+        // A new file for each new track (not the first, nor one that came
+        // in before another already logged).
+        if session.split {
+            for e in &added {
+                if e.secs > 1.0 && tl.entries.last() == Some(e) && tl.entries.len() > 1 {
+                    let name = if e.artist.is_empty() { e.title.clone() } else { format!("{} - {}", e.artist, e.title) };
+                    let frame = (e.secs * session.sample_rate as f64).round() as u64;
+                    session.splits.lock().unwrap().push((frame, name));
+                }
+            }
+        }
+        !added.is_empty()
     };
     if added {
         session.write_tracklist();
@@ -459,7 +595,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
                 waiting: session.waiting.load(Relaxed),
                 secs: session.secs(),
                 bytes: session.bytes.load(Relaxed),
-                file: session.part_name(0),
+                file: session.first_file(),
                 folder: session.folder.to_string_lossy().into_owned(),
                 dropped: snap.record_dropped.saturating_sub(session.dropped_at_start),
                 tracks: session.tracklist.lock().unwrap().entries.len(),
@@ -501,10 +637,11 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
     let ext = s.format.extension();
     let stem = free_stem(&dir, &format!("DJ Mode {}", clean_stamp(&stamp)), ext);
     let bits = if s.bits >= 24 { 24 } else { 16 };
-    let first = format!("{stem}.{ext}");
+    let session = Arc::new(Session::new(dir.clone(), stem, &s, snap.sample_rate, snap.record_dropped));
+    let first = session.first_file();
     let writer = encode::create(&dir.join(&first), s.format, bits, snap.sample_rate).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    state.engine.mixer(MixerCmd::RecordHeadphones(s.source == Source::Headphones));
     let tap = state.engine.record_start().ok_or("Аудиопоток занят, попробуйте ещё раз")?;
-    let session = Arc::new(Session::new(dir, stem, &s, snap.sample_rate, snap.record_dropped));
     *cur = Some(session.clone());
     drop(cur);
     let out = Output { writer, format: s.format, bits, part_bytes: WAV_PART_BYTES };
@@ -561,7 +698,7 @@ mod tests {
         let (a, b) = (meta("Ann", "One"), meta("Bob", "Two"));
         let mut t = Tracklist::default();
         let step = |t: &mut Tracklist, now: f64, ha: bool, hb: bool| {
-            t.update(now, &[DeckNow { track_id: 1, heard: ha, meta: Some(&a) }, DeckNow { track_id: 2, heard: hb, meta: Some(&b) }])
+            !t.update(now, &[DeckNow { track_id: 1, heard: ha, meta: Some(&a) }, DeckNow { track_id: 2, heard: hb, meta: Some(&b) }]).is_empty()
         };
         assert!(!step(&mut t, 0.0, true, false));
         assert!(step(&mut t, 8.0, true, false), "A logged after 8 s, at 0");
@@ -603,7 +740,7 @@ mod tests {
     fn records_from_the_first_sound_into_parts() {
         let dir = std::env::temp_dir().join(format!("djmode-rec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let settings = RecordSettings { folder: None, format: Format::Wav, bits: 16, wait_for_sound: true, tracklist: true };
+        let settings = RecordSettings { format: Format::Wav, bits: 16, ..RecordSettings::default() };
         let session = Session::new(dir.clone(), "mix".into(), &settings, 48000, 0);
         let (mut tx, tap) = RecordTap::pair(48000 * 2 * 4);
         let (silence, tone) = (12_000, 48_000 * 2 + 111);
@@ -665,8 +802,37 @@ mod tests {
     }
 
     #[test]
+    fn splits_into_a_file_per_track_where_it_came_in() {
+        let dir = std::env::temp_dir().join(format!("djmode-rec-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = RecordSettings { format: Format::Wav, bits: 16, wait_for_sound: false, split: true, ..RecordSettings::default() };
+        let sr = 1000;
+        let session = Session::new(dir.clone(), "mix".into(), &settings, sr, 0);
+        assert_eq!(session.first_file(), "mix - 01.wav");
+        let (mut tx, tap) = RecordTap::pair(sr as usize * 2 * 40);
+        for i in 0..30_000 {
+            let x = (i as f32 / 30_000.0) * 0.5 + 0.1;
+            tx.push(x).unwrap();
+            tx.push(x).unwrap();
+        }
+        drop(tx);
+        // As the tracklist would ask, 8 s after the track came in at 15 s.
+        session.splits.lock().unwrap().push((15_000, "Bob - Two: \"live\"".into()));
+        let writer = encode::create(&dir.join("mix - 01.wav"), Format::Wav, 16, sr).unwrap();
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: WAV_PART_BYTES }, &|| true);
+        let done = wrap_up(&session);
+        assert_eq!(done.error, None);
+        let parts = session.parts.lock().unwrap().clone();
+        assert_eq!(parts, [("mix - 01.wav".to_string(), 0.0), ("mix - 02 - Bob - Two live.wav".to_string(), 15.0)]);
+        let frames: Vec<usize> = parts.iter().map(|p| dj_engine::decode::decode_file(&dir.join(&p.0)).unwrap().frames).collect();
+        assert_eq!(frames, [15_000, 15_000]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn names() {
         assert_eq!(clean_stamp("2026-12-16 21-30/../x"), "2026-12-16 21-30");
         assert_eq!(cue_time(61.5), "01:01:38");
+        assert_eq!(safe_name("AC/DC — Back in Black?. "), "AC DC — Back in Black");
     }
 }

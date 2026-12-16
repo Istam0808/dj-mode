@@ -148,6 +148,8 @@ pub enum MixerCmd {
     Crossfader(f32),
     CrossfaderCurve(CrossfaderCurve),
     MasterVolume(f32),
+    /// Record the headphones instead of the master.
+    RecordHeadphones(bool),
     HeadphoneVolume(f32),
     /// 0 = cue only, 1 = master only.
     HeadphoneMix(f32),

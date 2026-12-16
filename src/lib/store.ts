@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxPreset, type FxSlotUi } from "./fx";
-import { formatBytes, formatDuration } from "./format";
+import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
   ColorFx,
   CrossfaderCurve,
@@ -163,6 +163,8 @@ interface State {
   toast: string | null;
 
   record: RecordStatus;
+  /** Recording starts by itself when music starts. */
+  recordAutoStart: boolean;
 
   sampler: SamplerView | null;
   samplerUi: SamplerUi;
@@ -218,6 +220,7 @@ export const useStore = create<State>()((set, get) => ({
   toast: null,
 
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
+  recordAutoStart: false,
 
   sampler: null,
   samplerUi: { volume: 0.8, pfl: false, recBeats: 4, arm: null },
@@ -297,9 +300,27 @@ export async function startBridge() {
   api.fxPresets().then((fxPresets) => useStore.setState({ fxPresets }), console.warn);
 
   let frame = 0;
+  // Autostart: when music starts (not while it already plays, so stopping
+  // a recording by hand sticks).
+  let wasPlaying = true;
+  let starting = false;
+  api.recordSettings().then((v) => useStore.setState({ recordAutoStart: v.settings.autoStart }), console.warn);
   await listen<EngineSnapshot>("engine-status", (e) => {
     live.status = e.payload;
     live.receivedAt = performance.now();
+    const playing = e.payload.decks.some((d) => d.playing && d.outGain > 0.05);
+    const st = useStore.getState();
+    if (playing && !wasPlaying && st.recordAutoStart && !st.record.recording && !starting) {
+      starting = true;
+      api
+        .recordStart(fileStamp())
+        .then(
+          () => st.notify("Запись началась сама — заиграла музыка"),
+          (err) => st.notify(String(err)),
+        )
+        .finally(() => (starting = false));
+    }
+    wasPlaying = playing;
     // React gets every other update (~30/s): enough for lights and labels.
     if (frame++ % 2 === 0) useStore.setState({ status: e.payload });
   });

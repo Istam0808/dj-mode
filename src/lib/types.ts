@@ -8,6 +8,8 @@ export interface LoopSnapshot {
 }
 
 export interface DeckSnapshot {
+  /** Level in the master: fader × crossfader, 0 … 1. */
+  outGain: number;
   trackId: number;
   loaded: boolean;
   duration: number;
@@ -234,6 +236,11 @@ export interface RecordSettings {
   bits: 16 | 24;
   waitForSound: boolean;
   tracklist: boolean;
+  source: "master" | "headphones";
+  /** A new file for every track. */
+  split: boolean;
+  /** Start recording when music starts. */
+  autoStart: boolean;
 }
 
 export interface RecordStatus {

@@ -1,16 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { formatBytes, formatDuration } from "../lib/format";
+import { fileStamp, formatBytes, formatDuration } from "../lib/format";
 import { useStore } from "../lib/store";
-
-/** Local date and time for the recording's file name: 2026-12-16 21-30. */
-function stamp(d = new Date()) {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}`;
-}
 
 function RecButton() {
   const r = useStore((s) => s.record);
+  const autoStart = useStore((s) => s.recordAutoStart);
   const notify = useStore((s) => s.notify);
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
@@ -18,7 +13,7 @@ function RecButton() {
     setBusy(true);
     try {
       if (r.recording) await api.recordStop();
-      else await api.recordStart(stamp());
+      else await api.recordStart(fileStamp());
     } catch (e) {
       notify(String(e));
     } finally {
@@ -26,8 +21,8 @@ function RecButton() {
     }
   };
   const help = r.recording
-    ? `Идёт запись мастера: ${r.folder}/${r.file}${r.tracks ? `\nТреков в треклисте: ${r.tracks}` : ""}${r.dropped ? `\nПотеряно кадров: ${r.dropped} — диск не успевает` : ""}\nКлик — остановить`
-    : "Записать микс (мастер) в файл. Формат и папка — в настройках ⚙";
+    ? `Идёт запись: ${r.folder}/${r.file}${r.tracks ? `\nТреков в треклисте: ${r.tracks}` : ""}${r.dropped ? `\nПотеряно кадров: ${r.dropped} — диск не успевает` : ""}\nКлик — остановить`
+    : `Записать микс в файл. Формат, папка, автозапуск — в настройках ⚙${autoStart ? "\nАвтозапуск включён: запись начнётся, когда заиграет музыка" : ""}`;
   return (
     <button className={`rec-btn ${r.recording ? "on" : ""} ${r.dropped ? "lossy" : ""}`} onClick={toggle} title={help} aria-pressed={r.recording}>
       <span className="rec-dot" />

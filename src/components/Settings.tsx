@@ -152,6 +152,7 @@ function RecordSection() {
   const change = (patch: Partial<RecordSettings>) => {
     const settings = { ...s, ...patch };
     setView({ ...view, settings });
+    useStore.setState({ recordAutoStart: settings.autoStart });
     api.setRecordSettings(settings).catch((e) => useStore.getState().notify(String(e)));
   };
   const choose = async () => {
@@ -193,9 +194,24 @@ function RecordSection() {
           )}
         </div>
       </label>
+      <label>
+        Что писать
+        <select value={s.source} onChange={(e) => change({ source: e.target.value as RecordSettings["source"] })}>
+          <option value="master">Мастер — то, что слышит зал</option>
+          <option value="headphones">Наушники — то, что слышите вы</option>
+        </select>
+      </label>
       <label className="check">
         <input type="checkbox" checked={s.waitForSound} onChange={(e) => change({ waitForSound: e.target.checked })} />
         Начинать файл с первого звука
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.autoStart} onChange={(e) => change({ autoStart: e.target.checked })} />
+        Автозапуск: начинать запись, когда заиграет музыка
+      </label>
+      <label className="check" title="Файл режется там, где трек вступил; треклист .cue связывает файлы">
+        <input type="checkbox" checked={s.split} onChange={(e) => change({ split: e.target.checked })} />
+        Отдельный файл на каждый трек
       </label>
       <label className="check">
         <input type="checkbox" checked={s.tracklist} onChange={(e) => change({ tracklist: e.target.checked })} />

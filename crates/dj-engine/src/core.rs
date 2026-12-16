@@ -44,6 +44,7 @@ pub(crate) struct Core {
     mfx_pos: f64,
     /// Where the master goes while recording.
     rec: Option<rtrb::Producer<f32>>,
+    rec_phones: bool,
     capture: Option<Capture>,
     sr: f64,
     channels: usize,
@@ -104,6 +105,7 @@ impl Core {
             mfx_secs: 0.5,
             mfx_pos: 0.0,
             rec: None,
+            rec_phones: false,
             capture: None,
             sr,
             channels: 2,
@@ -191,6 +193,7 @@ impl Core {
             MixerCmd::Crossfader(x) => self.crossfader = x.clamp(-1.0, 1.0),
             MixerCmd::CrossfaderCurve(c) => self.curve = c,
             MixerCmd::MasterVolume(v) => self.master_vol = v.clamp(0.0, 1.5),
+            MixerCmd::RecordHeadphones(on) => self.rec_phones = on,
             MixerCmd::HeadphoneVolume(v) => self.phones_vol = v.clamp(0.0, 1.5),
             MixerCmd::HeadphoneMix(v) => self.phones_mix = v.clamp(0.0, 1.0),
             MixerCmd::Routing(r) => self.routing = r,
@@ -411,17 +414,6 @@ impl Core {
         self.master_vol_now = mv1;
         self.limiter.process(master);
 
-        if let Some(p) = &mut self.rec {
-            match p.write_chunk_uninit(master.len()) {
-                Ok(chunk) => {
-                    chunk.fill_from_iter(master.iter().copied());
-                }
-                Err(_) => {
-                    self.shared.record_dropped.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-
         // Headphones: cue bus blended with master.
         if !any_pfl {
             phones.copy_from_slice(master);
@@ -431,6 +423,18 @@ impl Core {
         for (h, m) in phones.chunks_exact_mut(2).zip(master.chunks_exact(2)) {
             h[0] = ((h[0] * (1.0 - mix) + m[0] * mix) * vol).clamp(-1.0, 1.0);
             h[1] = ((h[1] * (1.0 - mix) + m[1] * mix) * vol).clamp(-1.0, 1.0);
+        }
+
+        if let Some(p) = &mut self.rec {
+            let src = if self.rec_phones { &*phones } else { &*master };
+            match p.write_chunk_uninit(src.len()) {
+                Ok(chunk) => {
+                    chunk.fill_from_iter(src.iter().copied());
+                }
+                Err(_) => {
+                    self.shared.record_dropped.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
         }
     }
 
@@ -609,6 +613,24 @@ mod tests {
         assert!(c.shared.snapshot().record_dropped > 0, "a full buffer counts lost frames");
         c.set_format(44100.0, 2);
         assert!(rrx.is_abandoned());
+    }
+
+    #[test]
+    fn records_the_headphones_when_asked() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetPfl(true))).ok();
+        tx.push(Command::Mixer(MixerCmd::MasterVolume(0.0))).ok();
+        tx.push(Command::Mixer(MixerCmd::RecordHeadphones(true))).ok();
+        let (rtx, mut rrx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        tx.push(Command::Record(Some(rtx))).ok();
+        let mut out = vec![0.0; 1024];
+        c.process(&mut out);
+        c.process(&mut out);
+        let copy: Vec<f32> = std::iter::from_fn(|| rrx.pop().ok()).collect();
+        assert!(copy[1024..].iter().all(|x| x.abs() > 0.01), "the cue is in the recording");
+        assert!(c.master[..512].iter().all(|x| x.abs() < 1e-6), "while the master is silent");
     }
 
     #[test]

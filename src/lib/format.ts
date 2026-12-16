@@ -8,6 +8,12 @@ export function beatsLabel(b: number): string {
   return Number.isInteger(Math.round(d * 1000) / 1000) ? `1/${Math.round(d)}` : String(Math.round(b * 1000) / 1000);
 }
 
+/** Local date and time for a recording's file name: 2026-12-16 21-30. */
+export function fileStamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}`;
+}
+
 export function formatTime(secs: number, tenths = false): string {
   if (!Number.isFinite(secs) || secs < 0) secs = 0;
   const m = Math.floor(secs / 60);
