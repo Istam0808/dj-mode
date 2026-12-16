@@ -796,17 +796,19 @@ mod tests {
         server.broadcast(r#"{"t":"state","n":1}"#);
         assert_eq!(phone.read().unwrap()["n"], 1);
 
-        // Gone: the server notices and says so.
+        // Gone: the server notices and says so (the news comes just after
+        // the phone leaves the list, outside its lock).
         drop(phone);
         for _ in 0..100 {
-            if server.phones().is_empty() {
+            if seen.lock().unwrap().len() >= 2 {
                 break;
             }
             thread::sleep(Duration::from_millis(20));
         }
         assert!(server.phones().is_empty());
         let id = hello["id"].as_u64().unwrap();
-        assert_eq!(*seen.lock().unwrap(), [(id, true), (id, false)]);
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got, [(id, true), (id, false)]);
         server.stop();
     }
 

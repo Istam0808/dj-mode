@@ -1,5 +1,7 @@
 # DJ Mode
 
+[![CI](https://github.com/Istam0808/dj-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/Istam0808/dj-mode/actions/workflows/ci.yml)
+
 Программа для диджеинга под **macOS** и **Windows**: две или четыре деки, микшер, синхронизация по BPM,
 Key Lock и сдвиг тональности, Slip, хот-кью и сохранённые лупы (запоминаются для каждого трека),
 страницы пэдов (луп-ролл, лупы, прыжки, слайсер, кью-лупы, Keycue), редактор сетки с TAP и метрономом,
@@ -31,7 +33,7 @@ Icecast / Shoutcast, с названиями треков. Пульт с тел�
 | Часть | Технология | Зачем |
 |---|---|---|
 | Оболочка приложения | [Tauri 2](https://tauri.app) | Нативное окно на Mac и Windows, маленький установщик |
-| Аудиодвижок | Rust + [cpal](https://github.com/RustAudio/cpal) | Звук в реальном времени без сборщика мусора: CoreAudio (Mac), WASAPI/ASIO (Windows) |
+| Аудиодвижок | Rust + [cpal](https://github.com/RustAudio/cpal) | Звук в реальном времени без сборщика мусора: CoreAudio (Mac), WASAPI (Windows) |
 | Декодирование | [Symphonia](https://github.com/pdeljanov/Symphonia) | MP3, AAC/M4A, FLAC, WAV, AIFF, OGG, ALAC на чистом Rust |
 | Анализ | [RustFFT](https://github.com/ejmahler/RustFFT) | BPM, сетка битов, тональность, цветная волна |
 | Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
@@ -246,7 +248,7 @@ D — на 7–8, если у карты столько выходов.
 
 ## Запуск для разработки
 
-Нужны [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 20+ и компилятор C++:
+Нужны [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 22.18+ и компилятор C++:
 на Mac — Xcode Command Line Tools (`xcode-select --install`), на Windows — Microsoft C++ Build Tools
 (они же нужны самому Rust) и WebView2 (в Windows 10/11 уже есть).
 
@@ -261,12 +263,16 @@ npm run tauri dev
 npm run tauri build
 ```
 
-Тесты движка и интерфейса:
+Тесты движка, приложения и интерфейса:
 
 ```bash
-cargo test -p dj-engine
+cargo test --workspace
 npm test
 ```
+
+То же самое на каждый push делает [GitHub Actions](https://github.com/Istam0808/dj-mode/actions/workflows/ci.yml)
+на Mac и на Windows: тесты, Clippy и сборка приложения. Сборку для Windows можно скачать из прогона
+(раздел Artifacts, `dj-mode-windows-debug`) и запустить на настоящем компьютере.
 
 ## Лицензия
 

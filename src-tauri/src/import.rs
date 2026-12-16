@@ -992,15 +992,21 @@ mod tests {
 
         assert_eq!(serato_root(Path::new("/Volumes/USB/_Serato_/Subcrates/a.crate")), PathBuf::from("/Volumes/USB"));
         assert_eq!(serato_root(Path::new("/Users/me/Music/_Serato_/Subcrates/a.crate")), PathBuf::from("/"));
+        #[cfg(windows)]
+        assert_eq!(serato_root(Path::new(r"D:\_Serato_\Subcrates\a.crate")), PathBuf::from(r"D:\"));
 
         let dir = std::env::temp_dir().join(format!("djmode-serato-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Sets%%Friday.crate"), &b).unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
         let im = parse_serato(&dir, &|_| false).unwrap();
+        // The paths start at the drive the crate is on: / here, C:\ on Windows.
+        let on_drive = serato_root(&dir.join("x.crate")).join(["Users", "me", "Music", "One.mp3"].iter().collect::<PathBuf>());
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(im.lists.len(), 1);
         assert_eq!(im.lists[0].name, "Sets / Friday");
+        assert_eq!(Path::new(&im.lists[0].paths[0]), on_drive);
+        #[cfg(not(windows))]
         assert_eq!(im.lists[0].paths[0], "/Users/me/Music/One.mp3");
     }
 }
