@@ -345,6 +345,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 crate::stems::cancel(slot);
             }
             let loaded_path = meta.path.clone();
+            crate::video::track_loaded(&app, deck, track_id, &p, &meta.title, &meta.artist);
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
             crate::sampler::track_loaded(&app, &loaded_path);
 
@@ -466,13 +467,15 @@ pub fn reset_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id:
 }
 
 #[tauri::command]
-pub fn eject(state: State<AppState>, deck: usize) -> CmdResult<()> {
+pub fn eject(app: AppHandle, state: State<AppState>, deck: usize) -> CmdResult<()> {
     check_deck(deck)?;
     not_heard_in_sandbox(&state, deck)?;
     let mut decks = state.decks.lock().unwrap();
     crate::stems::cancel(&mut decks[deck]);
     decks[deck] = crate::DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
     state.engine.deck(deck, DeckCmd::Unload);
+    drop(decks);
+    crate::video::deck_cleared(&app, deck);
     Ok(())
 }
 

@@ -380,6 +380,12 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
             Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
             Effect::Shown(s) => shown.push(s),
             Effect::Clock(start) => st.clock.request(start),
+            Effect::Video(v) => match v {
+                run::VideoAction::Window(on) => crate::video::window(app, Some(on)),
+                run::VideoAction::Fx { name, on } => crate::video::set_fx(app, &name, Some(on)),
+                run::VideoAction::Transition => crate::video::transition(app),
+                run::VideoAction::Crossfader(x) => crate::video::set_manual(app, x as f32),
+            },
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);
             }
@@ -463,6 +469,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         }
         w.sandbox = snap.sandbox.is_some();
         w.broadcast = st.broadcast.lock().unwrap().is_some();
+        w.video = crate::video::script_view(app);
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();

@@ -63,6 +63,43 @@ export interface StemsInfo {
   decks: StemsState[];
 }
 
+/** How the picture is mixed and what fills it. */
+export interface VideoSettings {
+  /** "audio": the picture follows what is heard; "manual": its own fader. */
+  mix: "audio" | "manual";
+  transition: string;
+  fx: string[];
+  /** For tracks without a picture. */
+  source: "cover" | "visuals" | "black";
+  visual: string;
+  /** Karaoke: lyrics and CD+G graphics on screen. */
+  lyrics: boolean;
+  /** Artist and title when a track takes over. */
+  titles: boolean;
+}
+
+/** What a deck's file offers besides its sound. */
+export interface DeckMedia {
+  trackId: number;
+  path: string;
+  title: string;
+  artist: string;
+  video: boolean;
+  cdg: string | null;
+  lyrics: string | null;
+  cover: boolean;
+}
+
+export interface VideoView {
+  settings: VideoSettings;
+  open: boolean;
+  manual: number;
+  media: DeckMedia[];
+  transitions: string[];
+  effects: string[];
+  visuals: string[];
+}
+
 export interface EngineSnapshot {
   decks: DeckSnapshot[];
   masterPeak: [number, number];

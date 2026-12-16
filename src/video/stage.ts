@@ -1,0 +1,481 @@
+// The picture: films, CD+G and covers per deck, mixed on the GPU, with
+// lyrics and titles over it. Used by the output window and its preview.
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { api } from "../lib/api";
+import type { DeckMedia, DeckSnapshot, VideoSettings } from "../lib/types";
+import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
+import { DECKS, deckFeed, deckPosition } from "./feed";
+import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
+import { audioMix, beatPhase, fit, pickSides, syncStep } from "./mixer";
+import { EFFECTS, FRAGMENT, KIND, TRANSITIONS, VERTEX, VISUALS } from "./shader";
+
+const COLORS: [number, number, number][] = [
+  [0x35, 0xc8, 0xff],
+  [0xff, 0x9f, 0x2e],
+  [0x4e, 0xe6, 0xb0],
+  [0xff, 0x6f, 0xa8],
+].map((c) => c.map((v) => v / 255) as [number, number, number]);
+/** How long a title stays up. */
+const TITLE_MS = 6000;
+
+type Holds = "none" | "video" | "cdg" | "cover";
+
+interface Source {
+  media: DeckMedia;
+  video: HTMLVideoElement | null;
+  /** The film has a picture and it is ready to draw. */
+  videoOk: boolean;
+  /** A new frame to upload. */
+  fresh: boolean;
+  cdg: CdgPlayer | null;
+  cdgImage: ImageData | null;
+  cover: ImageBitmap | null;
+  lyrics: LrcLine[];
+  tex: WebGLTexture | null;
+  holds: Holds;
+  aspect: number;
+  level: number;
+  gone: boolean;
+}
+
+export interface StageOptions {
+  /** A small preview in the main window: no reports, lower resolution. */
+  preview?: boolean;
+}
+
+export class Stage {
+  private gl: WebGL2RenderingContext | null = null;
+  private prog: WebGLProgram | null = null;
+  private loc: Record<string, WebGLUniformLocation | null> = {};
+  private black: WebGLTexture | null = null;
+  private sources: (Source | null)[] = Array.from({ length: DECKS }, () => null);
+  private settings: VideoSettings | null = null;
+  private manual = 0;
+  private sides: [number, number] = [0, 1];
+  private mix = 0;
+  private frame = 0;
+  private last = performance.now();
+  private started = performance.now();
+  private lyricsEl: HTMLDivElement;
+  private nowEl: HTMLDivElement;
+  private nextEl: HTMLDivElement;
+  private titleEl: HTMLDivElement;
+  private shownLine = "";
+  private titleKey = "";
+  private titleUntil = 0;
+  private resize: ResizeObserver;
+  /** Something about the picture to tell (the window shows it, the log gets it). */
+  onNote: (text: string) => void = () => {};
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private overlay: HTMLElement,
+    private opts: StageOptions = {},
+  ) {
+    this.lyricsEl = div(overlay, "vo-lyrics");
+    this.nowEl = div(this.lyricsEl, "vo-now");
+    this.nextEl = div(this.lyricsEl, "vo-next");
+    this.titleEl = div(overlay, "vo-title");
+    canvas.addEventListener("webglcontextlost", this.lost);
+    canvas.addEventListener("webglcontextrestored", this.restored);
+    this.resize = new ResizeObserver(() => this.fitCanvas());
+    this.resize.observe(canvas);
+    this.initGl();
+    this.fitCanvas();
+    this.frame = requestAnimationFrame(this.draw);
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.frame);
+    this.resize.disconnect();
+    this.canvas.removeEventListener("webglcontextlost", this.lost);
+    this.canvas.removeEventListener("webglcontextrestored", this.restored);
+    this.sources.forEach((s, i) => s && this.drop(i));
+    this.overlay.replaceChildren();
+    // Free the GPU at once if the canvas has gone (React may put the same
+    // canvas back, with this context, for the next stage).
+    const gl = this.gl;
+    const canvas = this.canvas;
+    setTimeout(() => {
+      if (!canvas.isConnected) gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    }, 0);
+  }
+
+  setSettings(s: VideoSettings) {
+    this.settings = s;
+  }
+
+  setManual(x: number) {
+    this.manual = x;
+  }
+
+  setMedia(media: (DeckMedia | null)[]) {
+    for (let i = 0; i < DECKS; i++) {
+      const m = media[i] ?? null;
+      const s = this.sources[i];
+      if (s && m && s.media.trackId === m.trackId && s.media.path === m.path) continue;
+      if (s) this.drop(i);
+      if (m) this.sources[i] = this.open(i, m);
+    }
+  }
+
+  // ------------------------------------------------------------ sources --
+
+  private open(deck: number, media: DeckMedia): Source {
+    const s: Source = {
+      media,
+      video: null,
+      videoOk: false,
+      fresh: false,
+      cdg: null,
+      cdgImage: null,
+      cover: null,
+      lyrics: media.lyrics ? parseLrc(media.lyrics) : [],
+      tex: this.gl?.createTexture() ?? null,
+      holds: "none",
+      aspect: 16 / 9,
+      level: 0,
+      gone: false,
+    };
+    const name = media.title || media.path.split(/[\\/]/).pop() || "";
+    if (media.video) {
+      const v = document.createElement("video");
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = "auto";
+      v.crossOrigin = "anonymous";
+      v.disableRemotePlayback = true;
+      v.addEventListener("loadeddata", () => {
+        if (s.gone) return;
+        if (v.videoWidth > 0) {
+          s.videoOk = true;
+          s.fresh = true;
+          s.aspect = v.videoWidth / v.videoHeight;
+          this.note(`деке ${"ABCD"[deck]}: видео ${v.videoWidth}×${v.videoHeight}, ${v.duration.toFixed(1)} с — ${name}`);
+        } else {
+          this.note(`деке ${"ABCD"[deck]}: в файле нет картинки, только звук — ${name}`);
+        }
+      });
+      v.addEventListener("seeked", () => (s.fresh = true));
+      v.addEventListener("error", () => {
+        if (s.gone) return;
+        s.videoOk = false;
+        const code = v.error?.code;
+        this.note(`деке ${"ABCD"[deck]}: видео не открылось${code === 4 ? " (кодек не поддерживается системой)" : code ? ` (ошибка ${code})` : ""} — ${name}`);
+      });
+      const frames = (v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback;
+      if (frames) {
+        const each = () => {
+          if (s.gone) return;
+          s.fresh = true;
+          frames.call(v, each);
+        };
+        frames.call(v, each);
+      }
+      v.src = convertFileSrc(media.path);
+      s.video = v;
+    }
+    if (media.cdg) {
+      fetch(convertFileSrc(media.cdg))
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((b) => {
+          if (s.gone) return;
+          s.cdg = new CdgPlayer(new Uint8Array(b));
+          s.cdgImage = new ImageData(CDG_W, CDG_H);
+          this.note(`деке ${"ABCD"[deck]}: CD+G, ${Math.round(s.cdg.packets / 300)} с — ${name}`);
+        })
+        .catch((e) => this.note(`деке ${"ABCD"[deck]}: CD+G не прочитался (${e}) — ${name}`));
+    }
+    if (media.cover) {
+      api
+        .deckCover(deck, media.trackId)
+        .then((b) => createImageBitmap(new Blob([b])))
+        .then((img) => {
+          if (s.gone) img.close();
+          else s.cover = img;
+        })
+        .catch((e) => this.note(`деке ${"ABCD"[deck]}: обложка не открылась (${e}) — ${name}`));
+    }
+    return s;
+  }
+
+  private drop(deck: number) {
+    const s = this.sources[deck];
+    if (!s) return;
+    s.gone = true;
+    if (s.video) {
+      s.video.pause();
+      s.video.removeAttribute("src");
+      s.video.load();
+    }
+    s.cover?.close();
+    if (s.tex) this.gl?.deleteTexture(s.tex);
+    this.sources[deck] = null;
+  }
+
+  private note(text: string) {
+    if (this.opts.preview) return;
+    api.videoLog(text);
+    this.onNote(text);
+  }
+
+  // ---------------------------------------------------------------- GL --
+
+  private lost = (e: Event) => {
+    e.preventDefault();
+    this.gl = null;
+  };
+
+  private restored = () => {
+    this.initGl();
+    for (const s of this.sources) {
+      if (!s) continue;
+      s.tex = this.gl?.createTexture() ?? null;
+      s.holds = "none";
+    }
+  };
+
+  private initGl() {
+    const gl = this.canvas.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: false });
+    if (!gl) {
+      this.note("WebGL 2 недоступен: картинку не нарисовать");
+      return;
+    }
+    const shader = (type: number, src: string) => {
+      const sh = gl.createShader(type)!;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) ?? "shader");
+      return sh;
+    };
+    const prog = gl.createProgram()!;
+    try {
+      gl.attachShader(prog, shader(gl.VERTEX_SHADER, VERTEX));
+      gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FRAGMENT));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) ?? "link");
+    } catch (e) {
+      this.note(`шейдер не собрался: ${e}`);
+      return;
+    }
+    gl.useProgram(prog);
+    for (const n of ["u_res", "u_time", "u_mix", "u_beat", "u_beatOn", "u_transition", "u_fx", "u_visual", "u_tex0", "u_tex1", "u_kind", "u_fit0", "u_fit1", "u_col0", "u_col1", "u_level", "u_phase"]) {
+      this.loc[n] = gl.getUniformLocation(prog, n);
+    }
+    gl.uniform1i(this.loc.u_tex0, 0);
+    gl.uniform1i(this.loc.u_tex1, 1);
+    gl.bindVertexArray(gl.createVertexArray());
+    this.black = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.black);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    this.gl = gl;
+    this.prog = prog;
+  }
+
+  private fitCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    // No more pixels than a 1440p screen, nor than the preview needs.
+    const most = this.opts.preview ? 640 : 2560;
+    const k = Math.min(dpr, most / Math.max(1, w));
+    this.canvas.width = Math.max(2, Math.round(w * k));
+    this.canvas.height = Math.max(2, Math.round(h * k));
+    this.overlay.style.fontSize = `${Math.max(8, h / 20)}px`;
+  }
+
+  /** Put a deck's current picture into its texture; how to show it. */
+  private picture(deck: number, s: Source | null, sideGain: number): { kind: number; aspect: number } {
+    const set = this.settings;
+    const gl = this.gl;
+    const fallback = () => {
+      if (!s) return { kind: KIND.black, aspect: 1 };
+      if (set?.source === "black") return { kind: KIND.black, aspect: 1 };
+      if (set?.source === "cover" && s.cover) return this.upload(s, "cover") ? { kind: KIND.cover, aspect: s.cover.width / s.cover.height } : { kind: KIND.visuals, aspect: 1 };
+      return { kind: KIND.visuals, aspect: 1 };
+    };
+    if (!s || !gl) return fallback();
+    if (set?.lyrics !== false && s.cdg && s.cdgImage) {
+      s.cdg.seek(deckPosition(deck));
+      if (s.cdg.dirty || s.holds !== "cdg") {
+        s.cdg.draw(s.cdgImage);
+        this.upload(s, "cdg");
+      }
+      return { kind: KIND.picture, aspect: 4 / 3 };
+    }
+    if (s.video && s.videoOk && s.video.readyState >= 2) {
+      const frames = "requestVideoFrameCallback" in s.video;
+      if (s.fresh || s.holds !== "video" || (!frames && !s.video.paused && sideGain > 0)) this.upload(s, "video");
+      return { kind: KIND.picture, aspect: s.aspect };
+    }
+    return fallback();
+  }
+
+  private upload(s: Source, what: Holds): boolean {
+    const gl = this.gl;
+    if (!gl || !s.tex) return false;
+    if (what === "cover" && s.holds === "cover") return true;
+    gl.bindTexture(gl.TEXTURE_2D, s.tex);
+    const filter = what === "cdg" ? gl.NEAREST : gl.LINEAR;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    try {
+      if (what === "video" && s.video) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.video);
+      else if (what === "cdg" && s.cdgImage) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.cdgImage);
+      else if (what === "cover" && s.cover) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.cover);
+      else return false;
+    } catch (e) {
+      // A picture the page may not read (another origin without CORS).
+      if (what === "video") s.videoOk = false;
+      this.note(`картинку не передать на видеокарту: ${e}`);
+      return false;
+    }
+    s.holds = what;
+    s.fresh = false;
+    return true;
+  }
+
+  // -------------------------------------------------------------- frame --
+
+  private draw = (now: number) => {
+    this.frame = requestAnimationFrame(this.draw);
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    const decks = deckFeed.status?.decks ?? [];
+    const set = this.settings;
+
+    // Which deck each side shows, and the mix.
+    this.sides = pickSides(decks, this.sides);
+    const [l, r] = this.sides;
+    const target = set?.mix === "manual" ? this.manual : audioMix(decks, l, r, this.mix);
+    this.mix += (target - this.mix) * (1 - Math.exp(-dt / 0.06));
+    if (Math.abs(target - this.mix) < 0.002) this.mix = target;
+
+    // Films in step with their decks; only the two on show keep running.
+    for (let i = 0; i < DECKS; i++) {
+      const s = this.sources[i];
+      if (!s?.video || !s.videoOk) continue;
+      const d = decks[i];
+      const v = s.video;
+      if (i !== l && i !== r) {
+        if (!v.paused) v.pause();
+        continue;
+      }
+      if (!d || v.seeking) continue;
+      const step = syncStep(v.currentTime, v.paused, v.playbackRate, deckPosition(i, now), d.playing, d.rate, v.duration || d.duration);
+      if (step.kind === "seek") v.currentTime = step.to;
+      else if (step.kind === "pause") v.pause();
+      else if (step.kind === "rate") v.playbackRate = step.rate;
+      else if (step.kind === "play") {
+        v.playbackRate = step.rate;
+        v.play().catch(() => {});
+      }
+    }
+    for (let i = 0; i < DECKS; i++) {
+      const s = this.sources[i];
+      if (!s) continue;
+      const p = decks[i]?.peak ?? [0, 0];
+      s.level = Math.max(Math.max(p[0], p[1]), s.level * Math.exp(-dt / 0.25));
+    }
+
+    const lead = this.mix < 0.5 ? l : r;
+    this.drawGl(now, decks, lead);
+    this.drawText(now, lead);
+  };
+
+  private drawGl(now: number, decks: DeckSnapshot[], lead: number) {
+    const gl = this.gl;
+    if (!gl || !this.prog) return;
+    const set = this.settings;
+    const [l, r] = this.sides;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    gl.viewport(0, 0, w, h);
+    const screen = w / h;
+    const a = this.picture(l, this.sources[l], 1 - this.mix);
+    const b = this.picture(r, this.sources[r], this.mix);
+    const tex = (i: number, kind: number) => (kind === KIND.picture || kind === KIND.cover ? (this.sources[i]?.tex ?? this.black) : this.black);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex(l, a.kind));
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tex(r, b.kind));
+    const phase = (i: number) => beatPhase(decks[i], deckPosition(i, now));
+    const leadPhase = phase(lead);
+    let fx = 0;
+    for (const f of set?.fx ?? []) {
+      const k = EFFECTS.indexOf(f);
+      if (k >= 0) fx |= 1 << k;
+    }
+    const u = this.loc;
+    gl.uniform2f(u.u_res, w, h);
+    gl.uniform1f(u.u_time, (now - this.started) / 1000);
+    gl.uniform1f(u.u_mix, this.mix);
+    gl.uniform1f(u.u_beat, leadPhase ?? 0);
+    gl.uniform1f(u.u_beatOn, leadPhase !== null && decks[lead]?.playing ? 1 : 0);
+    gl.uniform1i(u.u_transition, Math.max(0, TRANSITIONS.indexOf(set?.transition ?? "fade")));
+    gl.uniform1i(u.u_fx, fx);
+    gl.uniform1i(u.u_visual, Math.max(0, VISUALS.indexOf(set?.visual ?? "rings")));
+    gl.uniform2i(u.u_kind, a.kind, b.kind);
+    gl.uniform2f(u.u_fit0, ...fit(a.aspect, screen));
+    gl.uniform2f(u.u_fit1, ...fit(b.aspect, screen));
+    gl.uniform3f(u.u_col0, ...COLORS[l]);
+    gl.uniform3f(u.u_col1, ...COLORS[r]);
+    gl.uniform2f(u.u_level, this.sources[l]?.level ?? 0, this.sources[r]?.level ?? 0);
+    const still = (now - this.started) / 2000;
+    gl.uniform2f(u.u_phase, phase(l) ?? still % 1, phase(r) ?? still % 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** Lyrics of the deck on show, and its title when it takes over. */
+  private drawText(now: number, lead: number) {
+    const set = this.settings;
+    const s = this.sources[lead];
+    const d = deckFeed.status?.decks[lead];
+    const time = deckPosition(lead, now);
+    let line = "";
+    let next = "";
+    let part = 0;
+    const showLyrics = set?.lyrics !== false && s && s.lyrics.length > 0 && !(s.cdg && s.cdgImage) && d?.loaded;
+    if (showLyrics) {
+      const k = lineAt(s.lyrics, time + 0.15);
+      const cur = s.lyrics[k];
+      // A line stays up while it is sung, and a little after.
+      if (cur && time < cur.end + 1) {
+        line = cur.text;
+        part = sungPart(cur, time);
+      }
+      next = s.lyrics[k + 1]?.text ?? "";
+      if (!line && next && s.lyrics[k + 1].t - time > 6) next = "";
+    }
+    const key = `${line}\u0000${next}`;
+    if (key !== this.shownLine) {
+      this.shownLine = key;
+      this.nowEl.textContent = line;
+      this.nextEl.textContent = next;
+      this.lyricsEl.classList.toggle("on", !!(line || next));
+    }
+    this.nowEl.style.setProperty("--sung", `${(part * 100).toFixed(1)}%`);
+
+    if (set?.titles !== false && s && d?.playing && d.outGain > 0.05) {
+      const k = `${lead}:${s.media.trackId}`;
+      if (k !== this.titleKey) {
+        this.titleKey = k;
+        const t = s.media.title || s.media.path.split(/[\\/]/).pop() || "";
+        this.titleEl.replaceChildren();
+        if (s.media.artist) div(this.titleEl, "vo-artist").textContent = s.media.artist;
+        div(this.titleEl, "vo-name").textContent = t;
+        this.titleUntil = now + TITLE_MS;
+      }
+    }
+    this.titleEl.classList.toggle("on", set?.titles !== false && now < this.titleUntil);
+  }
+}
+
+function div(parent: HTMLElement, cls: string): HTMLDivElement {
+  const e = document.createElement("div");
+  e.className = cls;
+  parent.appendChild(e);
+  return e;
+}

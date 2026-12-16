@@ -1,0 +1,82 @@
+// What the video needs from the app, in both windows: the settings, what
+// each deck's file offers, the video crossfader and the decks' state.
+import { listen } from "@tauri-apps/api/event";
+import { create } from "zustand";
+import { api } from "../lib/api";
+import type { DeckMedia, EngineSnapshot, VideoSettings } from "../lib/types";
+
+export const DECKS = 4;
+
+export interface VideoFeed {
+  ready: boolean;
+  settings: VideoSettings;
+  open: boolean;
+  manual: number;
+  media: (DeckMedia | null)[];
+  transitions: string[];
+  effects: string[];
+  visuals: string[];
+}
+
+export const useVideo = create<VideoFeed>(() => ({
+  ready: false,
+  settings: { mix: "audio", transition: "fade", fx: [], source: "visuals", visual: "rings", lyrics: true, titles: true },
+  open: false,
+  manual: 0,
+  media: Array.from({ length: DECKS }, () => null),
+  transitions: [],
+  effects: [],
+  visuals: [],
+}));
+
+/** The latest engine status, for the picture (not React state). */
+export const deckFeed = {
+  status: null as EngineSnapshot | null,
+  receivedAt: 0,
+};
+
+/** Where a deck's track is (seconds), between status updates. */
+export function deckPosition(deck: number, now = performance.now()): number {
+  const d = deckFeed.status?.decks[deck];
+  if (!d) return 0;
+  if (d.rate === 0) return d.position;
+  const dt = Math.min((now - deckFeed.receivedAt) / 1000, 0.1);
+  return Math.max(0, Math.min(d.duration, d.position + d.rate * dt));
+}
+
+let started: Promise<void> | null = null;
+
+/** Listen once per window. */
+export function startVideoFeed(): Promise<void> {
+  started ??= (async () => {
+    await listen<EngineSnapshot>("engine-status", (e) => {
+      deckFeed.status = e.payload;
+      deckFeed.receivedAt = performance.now();
+    });
+    await listen<{ deck: number; media: DeckMedia | null }>("deck-media", (e) => {
+      useVideo.setState((s) => ({ media: s.media.map((m, i) => (i === e.payload.deck ? e.payload.media : m)) }));
+    });
+    await listen<VideoSettings>("video-settings", (e) => useVideo.setState({ settings: e.payload }));
+    await listen<boolean>("video-window", (e) => useVideo.setState({ open: e.payload }));
+    await listen<number>("video-mix", (e) => useVideo.setState({ manual: e.payload }));
+    const v = await api.videoGet();
+    useVideo.setState({
+      ready: true,
+      settings: v.settings,
+      open: v.open,
+      manual: v.manual,
+      media: v.media.map((m) => (m.path ? m : null)),
+      transitions: v.transitions,
+      effects: v.effects,
+      visuals: v.visuals,
+    });
+  })();
+  return started;
+}
+
+/** Change some settings (saved by the app, sent to every window). */
+export function setVideo(change: Partial<VideoSettings>) {
+  const settings = { ...useVideo.getState().settings, ...change };
+  useVideo.setState({ settings });
+  api.videoSet(settings);
+}

@@ -158,10 +158,32 @@ pub struct World {
     pub sandbox: bool,
     /// A live stream is on.
     pub broadcast: bool,
+    pub video: VideoView,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
     /// Seconds (any steady clock), for the jog.
     pub now: f64,
+}
+
+/// The video output, as the scripts see it.
+#[derive(Clone, Debug, Default)]
+pub struct VideoView {
+    pub open: bool,
+    pub fx: Vec<String>,
+    /// The video crossfader, 0…1.
+    pub manual: f64,
+}
+
+/// What a script asks of the video output.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VideoAction {
+    /// Open or close the window.
+    Window(bool),
+    Fx { name: String, on: bool },
+    /// The video crossfader to the other side.
+    Transition,
+    /// The video crossfader, 0…1.
+    Crossfader(f64),
 }
 
 /// What set a script off.
@@ -216,6 +238,7 @@ pub enum Effect {
     Ui(Ui),
     /// MIDI clock: start (on the next bar) or stop.
     Clock(bool),
+    Video(VideoAction),
 }
 
 /// What to do when the button that ran a script is let go.
@@ -695,6 +718,27 @@ impl Run<'_> {
             "clock" if press => self.emit(Effect::Clock(args.first().and_then(Arg::word) != Some("stop"))),
             "sandbox" if press => self.emit(Effect::Ui(Ui::Sandbox { on: switch(args, self.w.sandbox) })),
             "broadcast" if press => self.emit(Effect::Ui(Ui::Broadcast { on: switch(args, self.w.broadcast) })),
+            "video" if press => {
+                let on = switch(args, self.w.video.open);
+                self.w.video.open = on;
+                self.emit(Effect::Video(VideoAction::Window(on)));
+            }
+            "video_fx" if press => {
+                let Some(name) = args.first().and_then(Arg::word) else { return };
+                let on = switch(&args[1..], self.w.video.fx.iter().any(|f| f == name));
+                self.w.video.fx.retain(|f| f != name);
+                if on {
+                    self.w.video.fx.push(name.to_string());
+                }
+                self.emit(Effect::Video(VideoAction::Fx { name: name.to_string(), on }));
+            }
+            "video_transition" if press => self.emit(Effect::Video(VideoAction::Transition)),
+            "video_crossfader" => {
+                if let Some(v) = self.level(c.verb, args, self.w.video.manual * 100.0) {
+                    self.w.video.manual = v / 100.0;
+                    self.emit(Effect::Video(VideoAction::Crossfader(v / 100.0)));
+                }
+            }
             "browse" => {
                 let by = match (args.first().and_then(Arg::num), self.input) {
                     (Some(n), Input::Press) => n,
@@ -776,6 +820,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "metronome" => b(view.metronome),
         "sandbox" => b(w.sandbox),
         "broadcast" => b(w.broadcast),
+        "video" => b(w.video.open),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
         "hotcue" => b(view.hot_cues.get(slot).copied().unwrap_or(false)),
@@ -843,6 +888,8 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "master_fx" => w.master_fx_on.get(slot).copied().unwrap_or(false),
                 "sandbox" => w.sandbox,
                 "broadcast" => w.broadcast,
+                "video" => w.video.open,
+                "video_fx" => w.video.fx.iter().any(|f| f == word),
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
                 "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),
@@ -894,6 +941,7 @@ pub fn position(w: &World, s: &Stmt, deck: usize) -> Option<f64> {
                 "master_volume" => m.master_volume as f64 * c.verb.per,
                 "phones_volume" => m.phones_volume as f64 * c.verb.per,
                 "phones_mix" => m.phones_mix as f64 * c.verb.per,
+                "video_crossfader" => w.video.manual * 100.0,
                 _ => return None,
             };
             Some(((user - lo) / (hi - lo)).clamp(0.0, 1.0))
@@ -914,6 +962,29 @@ mod tests {
         let Stmt::Seq(list) = s else { panic!() };
         let decks: Vec<DeckRef> = list.iter().map(|s| if let Stmt::Call(c) = s { c.deck } else { panic!() }).collect();
         assert_eq!(decks, [DeckRef::Fixed(2), DeckRef::Fixed(3), DeckRef::Other]);
+    }
+
+    #[test]
+    fn video_window_effects_and_crossfader() {
+        let mut w = world();
+        let lit = |w: &World, src: &str| light(w, &parse(src).unwrap(), 0);
+        let (e, _) = run(&mut w, "video", 0, Input::Press);
+        assert_eq!(e, [Effect::Video(VideoAction::Window(true))]);
+        assert_eq!(lit(&w, "video"), Some(true));
+        let (e, _) = run(&mut w, "video_fx strobe; video_fx negative on; video_fx negative on", 2, Input::Press);
+        let on = |n: &str, on| Effect::Video(VideoAction::Fx { name: n.into(), on });
+        assert_eq!(e, [on("strobe", true), on("negative", true), on("negative", true)]);
+        assert_eq!(lit(&w, "video_fx strobe"), Some(true));
+        let (e, _) = run(&mut w, "video_fx strobe", 0, Input::Press);
+        assert_eq!(e, [on("strobe", false)]);
+        let (e, _) = run(&mut w, "video_crossfader", 0, Input::Abs(0.25));
+        assert_eq!(e, [Effect::Video(VideoAction::Crossfader(0.25))]);
+        assert_eq!(position(&w, &parse("video_crossfader").unwrap(), 0), Some(0.25));
+        let (e, _) = run(&mut w, "if video then video_transition", 0, Input::Press);
+        assert_eq!(e, [Effect::Video(VideoAction::Transition)]);
+        assert!(parse("video_fx sparkles").is_err());
+        assert!(parse("video_fx").is_err());
+        assert!(parse("video_fx blur loud").is_err());
     }
 
     #[test]

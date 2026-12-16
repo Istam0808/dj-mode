@@ -15,7 +15,7 @@ use crate::track::Track;
 /// File extensions the browser lists and the decoder accepts.
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "wav", "wave", "flac", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff", "aifc",
-    "caf", "alac",
+    "caf", "alac", "m4v", "mov",
 ];
 
 #[derive(Debug, thiserror::Error)]

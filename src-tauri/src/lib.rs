@@ -21,6 +21,7 @@ mod settings;
 mod stems;
 mod tags;
 mod timecode;
+mod video;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -88,6 +89,7 @@ pub struct AppState {
     /// The live stream under way, if any.
     pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
     pub remote: remote::Remote,
+    pub video: video::Video,
     pub paths: Paths,
 }
 
@@ -159,6 +161,7 @@ pub fn run() {
                 recorder: Mutex::new(None),
                 broadcast: Mutex::new(None),
                 remote: remote::Remote::default(),
+                video: video::Video::default(),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -183,6 +186,7 @@ pub fn run() {
                 remote::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
+                video::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
@@ -288,10 +292,23 @@ pub fn run() {
             stems::stems_get,
             stems::stems_set_mode,
             stems::stems_split,
+            video::video_get,
+            video::video_set,
+            video::video_window,
+            video::video_fullscreen,
+            video::video_mix,
+            video::video_transition,
+            video::video_log,
+            video::deck_cover,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,
         ])
+        .on_window_event(|w, e| {
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                video::main_closed(w.app_handle());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building DJ Mode")
         .run(|app, event| {

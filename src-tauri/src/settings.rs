@@ -13,6 +13,7 @@ pub struct Settings {
     pub broadcast: crate::broadcast::CastSettings,
     pub remote: crate::remote::RemoteSettings,
     pub stems: crate::stems::Mode,
+    pub video: crate::video::VideoSettings,
     pub automix: crate::automix::Settings,
     pub timecode: dj_engine::TimecodeConfig,
 }

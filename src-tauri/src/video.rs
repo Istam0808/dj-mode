@@ -1,0 +1,434 @@
+//! Video: what each deck's file shows besides its sound (a film, CD+G
+//! karaoke graphics, lyrics, a cover), the output window for a screen or
+//! projector, and how the picture is mixed.
+//!
+//! The sound of a video file plays through the engine like any track. The
+//! picture is played by the system's own video player in the window (the
+//! one the web view uses: AVFoundation on macOS, Media Foundation on
+//! Windows), kept in time with the deck, so no video library is bundled.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use dj_engine::EngineSnapshot;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+use crate::commands::{check_deck, CmdResult};
+use crate::{AppState, UI_DECKS};
+
+/// Files whose picture the window plays (their sound goes through the engine).
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov"];
+pub const TRANSITIONS: &[&str] = &["fade", "wipe", "slide", "blinds", "pixelate", "dissolve", "zoom", "iris"];
+pub const EFFECTS: &[&str] = &["negative", "mono", "blur", "strobe", "shake", "boom", "mirror"];
+pub const VISUALS: &[&str] = &["rings", "tunnel", "bars"];
+pub const SOURCES: &[&str] = &["cover", "visuals", "black"];
+const WINDOW: &str = "video";
+/// How long the transition button takes.
+const FADE_SECS: f64 = 2.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VideoSettings {
+    /// "audio": the picture follows what is heard; "manual": its own fader.
+    pub mix: String,
+    pub transition: String,
+    pub fx: Vec<String>,
+    /// For tracks without a picture: cover, visuals or black.
+    pub source: String,
+    pub visual: String,
+    /// Karaoke: lyrics and CD+G graphics on screen.
+    pub lyrics: bool,
+    /// Artist and title for a few seconds when a track takes over.
+    pub titles: bool,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        VideoSettings {
+            mix: "audio".into(),
+            transition: "fade".into(),
+            fx: Vec::new(),
+            source: "visuals".into(),
+            visual: "rings".into(),
+            lyrics: true,
+            titles: true,
+        }
+    }
+}
+
+impl VideoSettings {
+    /// Unknown names (from an older or edited file) back to what works.
+    pub fn cleaned(mut self) -> Self {
+        let d = VideoSettings::default();
+        let known = |v: &str, list: &[&str]| list.contains(&v);
+        if !known(&self.mix, &["audio", "manual"]) {
+            self.mix = d.mix;
+        }
+        if !known(&self.transition, TRANSITIONS) {
+            self.transition = d.transition;
+        }
+        if !known(&self.source, SOURCES) {
+            self.source = d.source;
+        }
+        if !known(&self.visual, VISUALS) {
+            self.visual = d.visual;
+        }
+        self.fx.retain(|f| known(f, EFFECTS));
+        self.fx.dedup();
+        self
+    }
+}
+
+/// What a deck's file offers besides its sound.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckMedia {
+    pub track_id: u64,
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    /// The file may hold a picture (the window finds out for sure).
+    pub video: bool,
+    /// CD+G graphics next to the file.
+    pub cdg: Option<String>,
+    /// Lyrics: an .lrc next to the file, or the file's own lyrics tag.
+    pub lyrics: Option<String>,
+    pub cover: bool,
+}
+
+struct Fade {
+    from: f32,
+    to: f32,
+    at: Instant,
+}
+
+pub struct Video {
+    media: Mutex<Vec<DeckMedia>>,
+    /// The video crossfader (manual mode), 0 = left, 1 = right.
+    manual: Mutex<f32>,
+    fade: Mutex<Option<Fade>>,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Video { media: Mutex::new(vec![DeckMedia::default(); UI_DECKS]), manual: Mutex::new(0.0), fade: Mutex::new(None) }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoView {
+    pub settings: VideoSettings,
+    pub open: bool,
+    pub manual: f32,
+    pub media: Vec<DeckMedia>,
+    pub transitions: &'static [&'static str],
+    pub effects: &'static [&'static str],
+    pub visuals: &'static [&'static str],
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaEvent {
+    deck: usize,
+    media: Option<DeckMedia>,
+}
+
+fn has_ext(path: &Path, list: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| list.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// A file next to `path` with the same name and extension `ext` (any case).
+pub fn sidecar(path: &Path, ext: &str) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    let dir = path.parent()?;
+    let direct = dir.join(format!("{stem}.{ext}"));
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| {
+        p.file_stem().and_then(|s| s.to_str()) == Some(stem) && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    })
+}
+
+/// What the file at `path` offers besides its sound.
+pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMedia {
+    let lyrics = sidecar(path, "lrc").and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.trim().is_empty()).or_else(|| dj_engine::meta::read_lyrics(path));
+    DeckMedia {
+        track_id,
+        path: path.to_string_lossy().into_owned(),
+        title: title.to_string(),
+        artist: artist.to_string(),
+        video: has_ext(path, VIDEO_EXTENSIONS),
+        cdg: sidecar(path, "cdg").map(|p| p.to_string_lossy().into_owned()),
+        lyrics,
+        cover: dj_engine::meta::read_cover(path).is_some(),
+    }
+}
+
+/// A track is on the deck (load thread): find what it offers and let the
+/// windows read its picture.
+pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, title: &str, artist: &str) {
+    let m = media_of(path, track_id, title, artist);
+    let scope = app.asset_protocol_scope();
+    if m.video {
+        let _ = scope.allow_file(path);
+    }
+    if let Some(c) = &m.cdg {
+        let _ = scope.allow_file(c);
+    }
+    let st = app.state::<AppState>();
+    if let Some(slot) = st.video.media.lock().unwrap().get_mut(deck) {
+        *slot = m.clone();
+    }
+    let _ = app.emit("deck-media", MediaEvent { deck, media: Some(m) });
+}
+
+/// The deck was emptied.
+pub fn deck_cleared(app: &AppHandle, deck: usize) {
+    let st = app.state::<AppState>();
+    if let Some(slot) = st.video.media.lock().unwrap().get_mut(deck) {
+        *slot = DeckMedia::default();
+    }
+    let _ = app.emit("deck-media", MediaEvent { deck, media: None });
+}
+
+pub fn settings(app: &AppHandle) -> VideoSettings {
+    app.state::<AppState>().settings.lock().unwrap().video.clone()
+}
+
+pub fn is_open(app: &AppHandle) -> bool {
+    app.get_webview_window(WINDOW).is_some()
+}
+
+/// For the scripts: the window, the effects on, the crossfader.
+pub fn script_view(app: &AppHandle) -> crate::control::run::VideoView {
+    let st = app.state::<AppState>();
+    let fx = st.settings.lock().unwrap().video.fx.clone();
+    let manual = *st.video.manual.lock().unwrap() as f64;
+    crate::control::run::VideoView { open: is_open(app), fx, manual }
+}
+
+fn view(app: &AppHandle) -> VideoView {
+    let st = app.state::<AppState>();
+    let manual = *st.video.manual.lock().unwrap();
+    let media = st.video.media.lock().unwrap().clone();
+    VideoView {
+        settings: settings(app),
+        open: is_open(app),
+        manual,
+        media,
+        transitions: TRANSITIONS,
+        effects: EFFECTS,
+        visuals: VISUALS,
+    }
+}
+
+fn store(app: &AppHandle, s: VideoSettings) {
+    let st = app.state::<AppState>();
+    let s = s.cleaned();
+    {
+        let mut all = st.settings.lock().unwrap();
+        all.video = s.clone();
+        crate::settings::save(&st.paths.data, &all);
+    }
+    let _ = app.emit("video-settings", s);
+}
+
+/// Open or close the output window (`None`: the other way round). On a
+/// thread of its own: building a window from the main thread (a command, a
+/// key) would deadlock on Windows.
+pub fn window(app: &AppHandle, open: Option<bool>) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("video-window".into()).spawn(move || {
+        if let Err(e) = window_now(&app, open) {
+            log::warn!("{e}");
+            let _ = app.emit("video-note", e);
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("video window: {e}");
+    }
+}
+
+fn window_now(app: &AppHandle, open: Option<bool>) -> CmdResult<()> {
+    let now = app.get_webview_window(WINDOW);
+    match (now, open) {
+        (Some(w), Some(false) | None) => {
+            w.close().map_err(|e| e.to_string())?;
+        }
+        (None, Some(true) | None) => {
+            let w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
+                .title("DJ Mode — видео")
+                .inner_size(960.0, 540.0)
+                .min_inner_size(320.0, 180.0)
+                .background_color(tauri::window::Color(0, 0, 0, 255))
+                .build()
+                .map_err(|e| format!("Не удалось открыть окно видео: {e}"))?;
+            let handle = app.clone();
+            w.on_window_event(move |e| {
+                if let WindowEvent::Destroyed = e {
+                    log::info!("video window closed");
+                    let _ = handle.emit("video-window", false);
+                }
+            });
+            log::info!("video window opened");
+            let _ = app.emit("video-window", true);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn set_manual(app: &AppHandle, x: f32) {
+    let st = app.state::<AppState>();
+    *st.video.fade.lock().unwrap() = None;
+    let x = x.clamp(0.0, 1.0);
+    *st.video.manual.lock().unwrap() = x;
+    let _ = app.emit("video-mix", x);
+}
+
+/// The transition button: the video crossfader to the other side.
+pub fn transition(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let from = *st.video.manual.lock().unwrap();
+    let to = if from < 0.5 { 1.0 } else { 0.0 };
+    *st.video.fade.lock().unwrap() = Some(Fade { from, to, at: Instant::now() });
+}
+
+pub fn set_fx(app: &AppHandle, name: &str, on: Option<bool>) {
+    if !EFFECTS.contains(&name) {
+        return;
+    }
+    let mut s = settings(app);
+    let has = s.fx.iter().any(|f| f == name);
+    match (on.unwrap_or(!has), has) {
+        (true, false) => s.fx.push(name.to_string()),
+        (false, true) => s.fx.retain(|f| f != name),
+        _ => return,
+    }
+    store(app, s);
+}
+
+/// From the status thread: move the transition along.
+pub fn tick(app: &AppHandle, _snap: &EngineSnapshot) {
+    let st = app.state::<AppState>();
+    let x = {
+        let mut fade = st.video.fade.lock().unwrap();
+        let Some(f) = fade.as_ref() else { return };
+        let k = (f.at.elapsed().as_secs_f64() / FADE_SECS).min(1.0) as f32;
+        // Ease in and out.
+        let e = k * k * (3.0 - 2.0 * k);
+        let x = f.from + (f.to - f.from) * e;
+        if k >= 1.0 {
+            *fade = None;
+        }
+        x
+    };
+    *st.video.manual.lock().unwrap() = x;
+    let _ = app.emit("video-mix", x);
+}
+
+/// The main window is going: the output window goes with it.
+pub fn main_closed(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.close();
+    }
+}
+
+// ------------------------------------------------------------ commands --
+
+#[tauri::command]
+pub fn video_get(app: AppHandle) -> VideoView {
+    view(&app)
+}
+
+#[tauri::command]
+pub fn video_set(app: AppHandle, settings: VideoSettings) {
+    store(&app, settings);
+}
+
+#[tauri::command]
+pub fn video_window(app: AppHandle, open: Option<bool>) {
+    window(&app, open);
+}
+
+#[tauri::command]
+pub fn video_fullscreen(app: AppHandle, on: Option<bool>) -> CmdResult<()> {
+    let w = app.get_webview_window(WINDOW).ok_or("Окно видео не открыто")?;
+    let full = w.is_fullscreen().unwrap_or(false);
+    let want = on.unwrap_or(!full);
+    if want != full {
+        w.set_fullscreen(want).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn video_mix(app: AppHandle, x: f32) {
+    set_manual(&app, x);
+}
+
+#[tauri::command]
+pub fn video_transition(app: AppHandle) {
+    transition(&app);
+}
+
+/// The output window reports how it is doing: into the app's log, and to
+/// the main window's video panel.
+#[tauri::command]
+pub fn video_log(app: AppHandle, message: String) {
+    let message: String = message.chars().take(300).collect();
+    log::info!("video window: {message}");
+    let _ = app.emit("video-note", message);
+}
+
+/// The cover of the track on `deck`.
+#[tauri::command]
+pub fn deck_cover(state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<tauri::ipc::Response> {
+    check_deck(deck)?;
+    let path = {
+        let media = state.video.media.lock().unwrap();
+        let m = media.get(deck).ok_or("нет деки")?;
+        if m.track_id != track_id || !m.cover {
+            return Err("нет обложки".into());
+        }
+        m.path.clone()
+    };
+    let (bytes, _) = dj_engine::meta::read_cover(Path::new(&path)).ok_or("нет обложки")?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_drop_what_is_unknown() {
+        let s: VideoSettings = serde_json::from_str(r#"{"mix":"smart","transition":"cube","fx":["negative","sparkles","negative"],"source":"camera","lyrics":false}"#).unwrap();
+        let s = s.cleaned();
+        assert_eq!((s.mix.as_str(), s.transition.as_str(), s.source.as_str()), ("audio", "fade", "visuals"));
+        assert_eq!(s.fx, ["negative"]);
+        assert!(!s.lyrics && s.titles);
+    }
+
+    #[test]
+    fn karaoke_files_next_to_the_track() {
+        let dir = std::env::temp_dir().join(format!("djmode-video-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp3 = dir.join("Song.mp3");
+        std::fs::write(&mp3, b"not really").unwrap();
+        std::fs::write(dir.join("Song.CDG"), [0u8; 24]).unwrap();
+        std::fs::write(dir.join("Song.lrc"), "[00:01.00]Hello\n").unwrap();
+        std::fs::write(dir.join("Song (2).lrc"), "[00:01.00]Other\n").unwrap();
+        let m = media_of(&mp3, 7, "Song", "Me");
+        // (Found by its own name on a disk that ignores case.)
+        assert!(m.cdg.as_deref().is_some_and(|c| c.to_lowercase().ends_with("song.cdg")));
+        assert_eq!(m.lyrics.as_deref(), Some("[00:01.00]Hello\n"));
+        assert!(!m.video && !m.cover);
+        assert!(media_of(&dir.join("Clip.MOV"), 1, "", "").video);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -47,6 +47,8 @@ import type {
   Trigger,
   UserPad,
   StemsInfo,
+  VideoSettings,
+  VideoView,
   StemsMode,
 } from "./types";
 
@@ -322,6 +324,32 @@ export const api = {
   },
   remoteDecks(decks: number) {
     invoke("remote_decks", { decks }).catch(report);
+  },
+  videoGet() {
+    return invoke<VideoView>("video_get");
+  },
+  videoSet(settings: VideoSettings) {
+    invoke("video_set", { settings }).catch(report);
+  },
+  videoWindow(open?: boolean) {
+    return invoke<void>("video_window", { open: open ?? null });
+  },
+  /** The output window full screen (`on`), or the other way round. */
+  videoFullscreen(on?: boolean) {
+    invoke("video_fullscreen", { on: on ?? null }).catch(report);
+  },
+  videoMix(x: number) {
+    invoke("video_mix", { x }).catch(report);
+  },
+  videoTransition() {
+    invoke("video_transition").catch(report);
+  },
+  videoLog(message: string) {
+    invoke("video_log", { message }).catch(() => {});
+  },
+  /** The cover image of the track on a deck (its bytes). */
+  deckCover(deck: number, trackId: number) {
+    return invoke<ArrayBuffer>("deck_cover", { deck, trackId });
   },
   stemsGet() {
     return invoke<StemsInfo>("stems_get");

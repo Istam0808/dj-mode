@@ -69,6 +69,24 @@ pub fn read_meta(path: &Path) -> TrackMeta {
 
 /// Artist and title from an "Artist - Title" file name (artist empty when
 /// the name has no dash). A leading track number ("03 ", "03. ") is dropped.
+/// The lyrics written in the tags, if any.
+pub fn read_lyrics(path: &Path) -> Option<String> {
+    let tagged = Probe::open(path).and_then(|p| p.read()).ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.get_string(ItemKey::Lyrics).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The front cover (or the first picture) in the tags: bytes and MIME type.
+pub fn read_cover(path: &Path) -> Option<(Vec<u8>, String)> {
+    use lofty::picture::PictureType;
+    let tagged = Probe::open(path).and_then(|p| p.read()).ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    let pics = tag.pictures();
+    let pic = pics.iter().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pics.first())?;
+    let mime = pic.mime_type().map_or_else(|| "image/jpeg".to_string(), |m| m.as_str().to_string());
+    Some((pic.data().to_vec(), mime))
+}
+
 pub fn names_from_file(path: &Path) -> (String, String) {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let stem = stem.replace('_', " ");
@@ -207,7 +225,13 @@ mod tests {
     use crate::encode::{create, Format};
 
     fn file(format: Format) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("djmode-tags-{}-{}", format.extension(), std::process::id()));
+        file_in(format, "tags")
+    }
+
+    /// A short tone in `format`, in a folder of its own per `what` (tests
+    /// run side by side).
+    fn file_in(format: Format, what: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("djmode-{what}-{}-{}", format.extension(), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("Some Artist - Some Song.{}", format.extension()));
         let mut w = create(&path, format, 16, 44100).unwrap();
@@ -257,6 +281,27 @@ mod tests {
                 check(f);
             }
         }
+    }
+
+    #[test]
+    fn cover_and_lyrics_from_the_tags() {
+        use lofty::config::WriteOptions;
+        use lofty::picture::{MimeType, Picture, PictureType};
+        use lofty::tag::{ItemValue, Tag, TagItem};
+        let path = file_in(Format::Flac, "cover");
+        assert!(read_cover(&path).is_none() && read_lyrics(&path).is_none());
+        let mut tagged = Probe::open(&path).unwrap().read().unwrap();
+        let mut tag = Tag::new(tagged.primary_tag_type());
+        let png = b"\x89PNG\r\n\x1a\n not really a picture".to_vec();
+        tag.push_picture(Picture::unchecked(png.clone()).pic_type(PictureType::Other).mime_type(MimeType::Png).build());
+        tag.push_picture(Picture::unchecked(b"front".to_vec()).pic_type(PictureType::CoverFront).mime_type(MimeType::Jpeg).build());
+        tag.push(TagItem::new(ItemKey::Lyrics, ItemValue::Text("[00:01.00]Первая строка\n".into())));
+        tagged.insert_tag(tag);
+        tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+        // The front cover is preferred over the first picture.
+        assert_eq!(read_cover(&path), Some((b"front".to_vec(), "image/jpeg".to_string())));
+        assert_eq!(read_lyrics(&path).as_deref(), Some("[00:01.00]Первая строка"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
     #[test]

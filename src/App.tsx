@@ -5,6 +5,7 @@ import { installControlUi } from "./lib/controlUi";
 import { installKeyboard } from "./lib/keyboard";
 import { dropOnSamplerPad } from "./lib/sampler";
 import { startBridge, useStore } from "./lib/store";
+import { startVideoFeed } from "./video/feed";
 import { Browser, DragGhost } from "./components/Browser";
 import { Deck } from "./components/Deck";
 import { Help } from "./components/Help";
@@ -15,7 +16,7 @@ import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
 import { WaveformStrip } from "./components/WaveformStrip";
 
-const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|aac|aif|aiff|aifc|caf|alac)$/i;
+const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|m4v|mov|aac|aif|aiff|aifc|caf|alac)$/i;
 
 /** Files dropped from Finder / Explorer: onto a deck loads, elsewhere adds folders. */
 function useOsDrop() {
@@ -70,6 +71,7 @@ export default function App() {
   const sandbox = useStore((s) => s.status?.sandbox != null);
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
+    startVideoFeed().catch((e) => console.error(e));
     return installKeyboard();
   }, []);
   useEffect(() => {

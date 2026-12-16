@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
+import { VideoButton } from "../video/VideoPanel";
 
 function RecButton() {
   const r = useStore((s) => s.record);
@@ -219,6 +220,7 @@ export function TopBar() {
         </span>
         <RecButton />
         <CastButton />
+        <VideoButton />
         <DecksSwitch />
         <Clock />
         <MidiButton />

@@ -137,6 +137,8 @@ pub enum Sig {
     /// A stem's name, then `on`, `off`, `toggle` or a level; none: toggle
     /// (a fader or knob: its position).
     Stem,
+    /// One of the words, then `on`, `off` or `toggle`.
+    WordSwitch(&'static [&'static str]),
 }
 
 #[derive(Debug, PartialEq)]
@@ -173,6 +175,10 @@ const UI: &str = "Браузер и пэды";
 const VARS: &str = "Переменные";
 const SYNC: &str = "Синхронизация";
 const STEMS: &str = "Стемы";
+const VIDEO: &str = "Видео";
+
+/// Video effects, as the window has them.
+pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
 
 /// Stem names, in the engine's order.
 pub const STEM_NAMES: &[&str] = &dj_engine::stems::NAMES;
@@ -240,6 +246,10 @@ pub static VERBS: &[Verb] = &[
     g("load_free", Sig::Bare, UI, "Загрузить выбранный трек на свободную деку"),
     g("sandbox", Sig::Switch, MIX, "Sandbox: репетиция перехода в наушниках, пока зал слышит трек как был; sandbox off — вернуться"),
     g("broadcast", Sig::Switch, MIX, "Трансляция с сохранёнными настройками: broadcast — вкл/выкл, broadcast on / off"),
+    g("video", Sig::Switch, VIDEO, "Окно видео: открыть / закрыть (video on / off)"),
+    g("video_fx", Sig::WordSwitch(VIDEO_FX), VIDEO, "Видеоэффект: video_fx strobe; video_fx negative off. Эффекты: negative, mono, blur, strobe, shake, boom, mirror"),
+    g("video_transition", Sig::Bare, VIDEO, "Видеопереход на другую сторону за 2 с (видеокроссфейдер, режим «вручную»)"),
+    Verb { name: "video_crossfader", sig: Sig::Level, range: (0.0, 100.0), per: 100.0, global: true, group: VIDEO, help: "Видеокроссфейдер 0 (левая сторона)…100 (правая), в режиме «вручную»" },
     g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
     g("shift", Sig::Bare, VARS, "Shift, пока держишь (условие: if shift then …)"),
     g("hold", Sig::VarOnly, VARS, "Переменная = 1, пока держишь: hold x"),
@@ -276,6 +286,7 @@ pub static QUERIES: &[QueryDef] = &[
     q("metronome", false, "метроном"),
     q("sandbox", false, "идёт Sandbox"),
     q("broadcast", false, "идёт трансляция"),
+    q("video", false, "открыто окно видео"),
     q("shift", false, "зажат Shift"),
     q("held", true, "кнопку держали дольше (held 500ms, по умолчанию 0,5 с) — решается при отпускании"),
     q("hotcue", true, "хот-кью N стоит"),
@@ -661,6 +672,15 @@ impl Parser {
                     Some((_, a)) if a.num().is_some() => {}
                     Some((p, _)) => return err(*p, "После стема — on, off, toggle или громкость 0…100"),
                 }
+                too_many(&raw, 2)?;
+            }
+            Sig::WordSwitch(words) => {
+                match raw.first() {
+                    Some((_, Arg::Word(w))) if words.contains(&w.as_str()) => {}
+                    Some((p, _)) => return err(*p, format!("У «{name}» можно: {}", words.join(", "))),
+                    None => return err(at, format!("У «{name}» нужно одно из: {}", words.join(", "))),
+                }
+                switch(raw.get(1))?;
                 too_many(&raw, 2)?;
             }
             Sig::OptNum => {

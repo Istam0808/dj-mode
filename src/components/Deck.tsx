@@ -34,6 +34,7 @@ import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
 import { UserPadEditor } from "./UserPadEditor";
 import { HOT_CUE_COLORS } from "./waveDraw";
+import { MediaTags } from "../video/VideoPanel";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
 const KEY_LOCK_KEYS = ["E", "I"];
@@ -88,7 +89,10 @@ function DeckHeader({ deck }: { deck: number }) {
         <div className={`title ${info.meta ? "" : "muted"}`} title={info.meta?.path}>
           {title}
         </div>
-        <div className="artist">{info.error ? <span className="error">{info.error}</span> : info.meta?.artist || " "}</div>
+        <div className="artist">
+          {info.error ? <span className="error">{info.error}</span> : info.meta?.artist || " "}
+          <MediaTags deck={deck} trackId={info.meta ? info.trackId : null} />
+        </div>
       </div>
       <div className="deck-key">
         <div className="key-row">
