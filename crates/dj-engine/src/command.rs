@@ -5,12 +5,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::fx::FxKind;
+use crate::sampler::SamplerCmd;
 use crate::track::{Beatgrid, Track};
 use crate::{HOT_CUES, SAVED_LOOPS};
 
 pub enum Command {
     Deck(usize, DeckCmd),
     Mixer(MixerCmd),
+    Sampler(SamplerCmd),
 }
 
 /// A track's stored cue points, in seconds.

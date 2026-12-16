@@ -25,6 +25,7 @@ import {
   padUp,
   SLICE_STEPS,
 } from "../lib/pads";
+import { emptyPadHelp, REC_BEATS } from "../lib/sampler";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
 import { FxRack } from "./FxRack";
@@ -283,6 +284,7 @@ function Pads({ deck }: { deck: number }) {
       {page === "saved" && <SavedLoopPads deck={deck} />}
       {page === "jump" && <JumpPads deck={deck} />}
       {page === "slicer" && <SlicerPads deck={deck} />}
+      {page === "sampler" && <SamplerPads deck={deck} />}
     </div>
   );
 }
@@ -298,6 +300,8 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
   const ui = useStore((s) => s.deckUi[deck]);
   const cueSet = useStore((s) => s.status?.decks[deck]?.hotCues[ui.keycueCue] != null);
   const setDeckUi = useStore((s) => s.setDeckUi);
+  const samplerRec = useStore((s) => s.samplerUi.recBeats);
+  const setSamplerUi = useStore((s) => s.setSamplerUi);
   switch (page) {
     case "slicer":
       return (
@@ -317,6 +321,16 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
           title="Длина лупа в долях (Shift — назад)"
         >
           LOOP {beatsLabel(ui.cueLoopBeats)}
+        </button>
+      );
+    case "sampler":
+      return (
+        <button
+          className="pad-param"
+          onClick={(e) => setSamplerUi({ recBeats: cycle(REC_BEATS, samplerRec, e.shiftKey) })}
+          title="Сколько долей записывает пустой пэд, если луп не включён (Shift — назад). Включённый луп записывается целиком"
+        >
+          REC {beatsLabel(samplerRec)}
         </button>
       );
     case "keycue": {
@@ -344,6 +358,32 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
     default:
       return null;
   }
+}
+
+/** The active sampler bank on the deck's pads; an empty pad records from
+ *  this deck. */
+function SamplerPads({ deck }: { deck: number }) {
+  const bank = useStore((s) => (s.sampler ? s.sampler.banks[s.sampler.active] : null));
+  const playing = useStore(useShallow((s) => s.status?.sampler.playing ?? []));
+  return (
+    <div className="pads">
+      {Array.from({ length: 8 }, (_, i) => {
+        const p = bank?.pads[i] ?? null;
+        const rec = !p && bank && !bank.builtIn;
+        return (
+          <button
+            key={i}
+            className={`pad sampler-pad ${p ? "set" : ""} ${playing[i] ? "on" : ""} ${rec ? "rec" : ""}`}
+            style={p ? ({ "--pad": "#b48cff" } as React.CSSProperties) : undefined}
+            {...padHandlers(deck, "sampler", i)}
+            title={p ? `${p.name} (Shift — стоп)` : emptyPadHelp(bank?.builtIn ?? true, deck)}
+          >
+            {rec ? "REC" : i + 1}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function HotCues({ deck }: { deck: number }) {

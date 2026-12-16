@@ -48,7 +48,7 @@ button:disabled {
 
 .app {
   display: grid;
-  grid-template-rows: 40px 148px minmax(410px, 440px) minmax(150px, 1fr);
+  grid-template-rows: 40px 148px minmax(410px, 440px) minmax(170px, 1fr);
   height: 100vh;
   gap: 6px;
   padding: 0 6px 6px;
@@ -1292,6 +1292,357 @@ canvas.master-vu {
 }
 
 /* ----------------------------------------------------------- browser --- */
+
+/* Browser and sampler side by side. */
+.bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 6px;
+  min-height: 0;
+}
+
+.sampler {
+  --sampler: #b48cff;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 8px;
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+
+.sampler-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  flex: none;
+}
+
+.sampler-head .knob-label {
+  display: none;
+}
+
+.sampler-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--sampler);
+}
+
+.sampler-bank-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.sampler-bank {
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sampler-rename {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+  border-color: var(--sampler);
+  font-family: inherit;
+}
+
+.sampler-head .sampler-cue {
+  width: 38px;
+  flex: none;
+}
+
+.sampler-stop {
+  width: 24px;
+  height: 22px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.sampler-stop:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
+
+.sampler-menu {
+  position: absolute;
+  top: 26px;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.sampler-menu button {
+  height: 24px;
+  flex: none;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sampler-menu button:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.sampler-menu button.on {
+  color: var(--sampler);
+}
+
+.sampler-menu .danger:hover,
+.pad-editor .danger:hover {
+  color: var(--red);
+}
+
+.sampler-menu hr {
+  width: 100%;
+  margin: 2px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+.sampler-pads {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.spad {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 5px 5px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--dim);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: left;
+  touch-action: none;
+}
+
+.spad:hover {
+  border-color: var(--dim);
+}
+
+.spad:active {
+  transform: translateY(1px);
+}
+
+.spad.loaded {
+  border-color: color-mix(in srgb, var(--sampler) 45%, var(--line));
+  background: color-mix(in srgb, var(--sampler) 10%, var(--panel-2));
+  color: var(--text);
+}
+
+.spad.playing {
+  border-color: var(--sampler);
+  background: color-mix(in srgb, var(--sampler) 30%, var(--panel-2));
+}
+
+.spad.muted {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--sampler) 14%, var(--panel-2));
+}
+
+.spad.missing {
+  border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+  color: var(--red);
+}
+
+.sampler-pads.dropping .spad {
+  border-style: dashed;
+  border-color: var(--sampler);
+}
+
+.spad-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.spad-tag {
+  font-size: 8px;
+  letter-spacing: 0.06em;
+  color: var(--sampler);
+}
+
+.spad-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+
+.spad:not(.loaded) .spad-name {
+  font-size: 16px;
+  font-weight: 400;
+  text-align: center;
+}
+
+.spad-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--sampler);
+}
+
+.pad-editor {
+  position: absolute;
+  top: 38px;
+  left: 8px;
+  right: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.pad-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--sampler);
+}
+
+.pad-editor-head span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.pad-editor-head button {
+  border: none;
+  background: none;
+  color: var(--muted);
+}
+
+.pad-editor-row {
+  display: grid;
+  grid-template-columns: 48px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.pad-editor-row .seg {
+  grid-column: 2 / 4;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+
+.pad-editor-row .seg button,
+.pad-editor-foot button {
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.pad-editor-row .seg button.on {
+  border-color: var(--sampler);
+  color: var(--text);
+  background: color-mix(in srgb, var(--sampler) 25%, var(--panel-2));
+}
+
+.pad-editor-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--sampler);
+}
+
+.pad-editor-num {
+  width: 32px;
+  text-align: right;
+  color: var(--text);
+  font-family: var(--font-num);
+}
+
+.pad-editor-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pad-editor-foot button {
+  padding: 0 10px;
+}
+
+.pad.sampler-pad.on {
+  background: color-mix(in srgb, var(--pad) 45%, var(--panel-2));
+  color: var(--text);
+}
+
+.pad.sampler-pad.rec {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: color-mix(in srgb, var(--red) 55%, var(--dim));
+}
 
 .browser {
   display: grid;

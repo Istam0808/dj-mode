@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CueSet, DeckCmd, MixerCmd, Routing};
 use crate::core::Core;
+use crate::sampler::SamplerCmd;
 use crate::status::{EngineSnapshot, Shared};
 use crate::track::Track;
 
@@ -92,7 +93,7 @@ impl Engine {
     /// Create the engine. No device is opened until [`Engine::open`].
     pub fn new() -> Self {
         let (tx, rx) = rtrb::RingBuffer::<Command>::new(4096);
-        let (gtx, mut grx) = rtrb::RingBuffer::<Arc<Track>>::new(64);
+        let (gtx, mut grx) = rtrb::RingBuffer::<Arc<Track>>::new(256);
         let shared = Arc::new(Shared::default());
         let core = Arc::new(Mutex::new(Core::new(rx, gtx, shared.clone())));
 
@@ -162,6 +163,10 @@ impl Engine {
 
     pub fn mixer(&self, cmd: MixerCmd) -> bool {
         self.send(Command::Mixer(cmd))
+    }
+
+    pub fn sampler(&self, cmd: SamplerCmd) -> bool {
+        self.send(Command::Sampler(cmd))
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {

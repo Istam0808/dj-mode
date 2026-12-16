@@ -7,7 +7,11 @@ import type {
   DeviceInfo,
   Library,
   MixerAction,
+  SampleMode,
+  SamplerAction,
+  SamplerView,
   StreamInfo,
+  Trigger,
 } from "./types";
 
 function report(e: unknown) {
@@ -57,5 +61,37 @@ export const api = {
   },
   rescan() {
     return invoke<void>("library_rescan");
+  },
+
+  sampler(action: SamplerAction) {
+    invoke("sampler_action", { action }).catch(report);
+  },
+  samplerGet() {
+    return invoke<SamplerView>("sampler_get");
+  },
+  samplerSelectBank(bank: number) {
+    return invoke<SamplerView>("sampler_select_bank", { bank });
+  },
+  samplerAddBank() {
+    return invoke<SamplerView>("sampler_add_bank");
+  },
+  samplerRenameBank(bank: number, name: string) {
+    return invoke<SamplerView>("sampler_rename_bank", { bank, name });
+  },
+  samplerRemoveBank(bank: number) {
+    return invoke<SamplerView>("sampler_remove_bank", { bank });
+  },
+  /** Decoded in the background: the result comes as `sampler-changed` or `sampler-error`. */
+  samplerAssign(bank: number, pad: number, path: string) {
+    return invoke<void>("sampler_assign", { bank, pad, path });
+  },
+  samplerRecord(bank: number, pad: number, deck: number, beats: number) {
+    return invoke<void>("sampler_record", { bank, pad, deck, beats });
+  },
+  samplerClear(bank: number, pad: number) {
+    return invoke<SamplerView>("sampler_clear", { bank, pad });
+  },
+  samplerPadSettings(bank: number, pad: number, change: { mode: SampleMode; trigger: Trigger; volume: number }) {
+    return invoke<SamplerView>("sampler_pad_settings", { bank, pad, change });
   },
 };

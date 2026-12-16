@@ -2,11 +2,13 @@ import { useEffect } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "./lib/api";
 import { installKeyboard } from "./lib/keyboard";
+import { dropOnSamplerPad } from "./lib/sampler";
 import { startBridge, useStore } from "./lib/store";
 import { Browser, DragGhost } from "./components/Browser";
 import { Deck } from "./components/Deck";
 import { Help } from "./components/Help";
 import { Mixer } from "./components/Mixer";
+import { Sampler } from "./components/Sampler";
 import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
 import { WaveformStrip } from "./components/WaveformStrip";
@@ -26,6 +28,7 @@ function useOsDrop() {
         const el = document.elementFromPoint(position.x / dpr, position.y / dpr);
         const deck = el?.closest("[data-deck]")?.getAttribute("data-deck");
         const audio = paths.find((p) => AUDIO_RE.test(p));
+        if (audio && dropOnSamplerPad(el, audio)) return;
         if (deck != null && audio) {
           useStore.getState().loadTrack(Number(deck), audio);
           return;
@@ -33,7 +36,7 @@ function useOsDrop() {
         for (const p of paths) {
           if (!AUDIO_RE.test(p)) api.addFolder(p).catch(() => undefined);
         }
-        if (audio && deck == null) useStore.getState().notify("Перетащите файл на деку A или B");
+        if (audio && deck == null) useStore.getState().notify("Перетащите файл на деку A или B, или на пэд сэмплера");
       })
       .then((u) => {
         if (cancelled) u();
@@ -63,7 +66,10 @@ export default function App() {
         <Mixer />
         <Deck deck={1} />
       </main>
-      <Browser />
+      <div className="bottom">
+        <Browser />
+        <Sampler />
+      </div>
       <DragGhost />
       <Settings />
       <Help />

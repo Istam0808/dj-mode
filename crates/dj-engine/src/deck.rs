@@ -255,6 +255,16 @@ impl Deck {
         self.grid.map(|g| g.bpm * (1.0 + self.tempo))
     }
 
+    /// While the deck plays normally: where it is in its beat grid, and how
+    /// many beats a second it moves on (for the sampler to follow).
+    pub fn beat_clock(&self) -> Option<(f64, f64)> {
+        let g = self.grid?;
+        if !self.playing || self.scratching || self.spin.is_some() || self.track.is_none() {
+            return None;
+        }
+        Some((g.beat_at(self.pos_secs()), g.bpm / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
+    }
+
     fn moving(&self) -> bool {
         self.prev_v != 0.0
     }

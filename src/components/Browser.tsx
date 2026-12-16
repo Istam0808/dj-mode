@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
+import { dropOnSamplerPad } from "../lib/sampler";
 import { folderName, formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey } from "../lib/store";
 import type { LibraryTrack } from "../lib/types";
@@ -127,7 +128,9 @@ export function Browser() {
       window.removeEventListener("pointerup", up);
       if (dragging) {
         useStore.setState({ drag: null });
-        const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-deck]");
+        const el = document.elementFromPoint(ev.clientX, ev.clientY);
+        if (dropOnSamplerPad(el, t.path)) return;
+        const target = el?.closest("[data-deck]");
         if (target) useStore.getState().loadTrack(Number(target.getAttribute("data-deck")), t.path);
       }
     };

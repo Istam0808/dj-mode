@@ -4,6 +4,7 @@ mod cache;
 mod commands;
 mod cues;
 mod library;
+mod sampler;
 mod settings;
 
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use dj_engine::analysis::{Analysis, Waveform};
 use dj_engine::meta::TrackMeta;
-use dj_engine::{AudioConfig, Engine};
+use dj_engine::{AudioConfig, Engine, Track};
 use tauri::{Emitter, Manager};
 
 /// Decks shown in the UI.
@@ -26,6 +27,8 @@ pub struct DeckSlot {
     /// Bumped on every load request, so late results of an older load are dropped.
     pub generation: u64,
     pub track_id: u64,
+    /// The decoded track (shared with the engine), for recording samples.
+    pub track: Option<Arc<Track>>,
     pub meta: Option<TrackMeta>,
     pub analysis: Option<Analysis>,
     pub waveform: Option<Arc<Waveform>>,
@@ -44,6 +47,7 @@ pub struct AppState {
     pub generation: AtomicU64,
     pub settings: Mutex<settings::Settings>,
     pub library: Mutex<library::Library>,
+    pub sampler: Mutex<sampler::SamplerState>,
     pub paths: Paths,
 }
 
@@ -80,6 +84,7 @@ pub fn run() {
 
             let settings = settings::load(&data);
             let library = library::load(&data);
+            let sampler = sampler::SamplerState::load(&data);
             let folders = library.folders.clone();
 
             let engine = Engine::new();
@@ -98,8 +103,10 @@ pub fn run() {
                 generation: AtomicU64::new(0),
                 settings: Mutex::new(settings),
                 library: Mutex::new(library),
+                sampler: Mutex::new(sampler),
                 paths: Paths { data, cache },
             });
+            sampler::activate(app.handle());
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
@@ -130,6 +137,16 @@ pub fn run() {
             commands::library_add_folder,
             commands::library_remove_folder,
             commands::library_rescan,
+            sampler::sampler_get,
+            sampler::sampler_select_bank,
+            sampler::sampler_add_bank,
+            sampler::sampler_rename_bank,
+            sampler::sampler_remove_bank,
+            sampler::sampler_assign,
+            sampler::sampler_record,
+            sampler::sampler_clear,
+            sampler::sampler_pad_settings,
+            sampler::sampler_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DJ Mode");

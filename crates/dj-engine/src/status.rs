@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use crate::{FX_SLOTS, HOT_CUES, MAX_DECKS, SAVED_LOOPS};
+use crate::{FX_SLOTS, HOT_CUES, MAX_DECKS, SAMPLER_PADS, SAVED_LOOPS};
 
 /// `f64` in an `AtomicU64`.
 #[derive(Default)]
@@ -123,6 +123,13 @@ pub(crate) struct Shared {
     pub xruns: AtomicU64,
     pub running: AtomicBool,
     pub error: Mutex<Option<String>>,
+    /// Bit per sampler pad.
+    pub sampler_loaded: AtomicU32,
+    pub sampler_playing: AtomicU32,
+    pub sampler_audible: AtomicU32,
+    /// Play position of each pad, 0 … 1, as f32 bits.
+    pub sampler_progress: [AtomicU32; SAMPLER_PADS],
+    pub sampler_peak: [PeakMeter; 2],
 }
 
 impl Default for Shared {
@@ -137,8 +144,26 @@ impl Default for Shared {
             xruns: AtomicU64::new(0),
             running: AtomicBool::new(false),
             error: Mutex::new(None),
+            sampler_loaded: AtomicU32::new(0),
+            sampler_playing: AtomicU32::new(0),
+            sampler_audible: AtomicU32::new(0),
+            sampler_progress: Default::default(),
+            sampler_peak: Default::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplerSnapshot {
+    pub loaded: Vec<bool>,
+    pub playing: Vec<bool>,
+    /// Playing and not muted (an unmute pad between presses is playing but
+    /// not heard).
+    pub audible: Vec<bool>,
+    /// Play position of each pad, 0 … 1.
+    pub progress: Vec<f32>,
+    pub peak: [f32; 2],
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -207,6 +232,7 @@ pub struct EngineSnapshot {
     pub xruns: u64,
     pub running: bool,
     pub error: Option<String>,
+    pub sampler: SamplerSnapshot,
 }
 
 impl Shared {
@@ -273,6 +299,19 @@ impl Shared {
             xruns: self.xruns.load(Relaxed),
             running: self.running.load(Relaxed),
             error: self.error.lock().ok().and_then(|e| e.clone()),
+            sampler: {
+                let bits = |a: &AtomicU32| {
+                    let b = a.load(Relaxed);
+                    (0..SAMPLER_PADS).map(|i| b & (1 << i) != 0).collect()
+                };
+                SamplerSnapshot {
+                    loaded: bits(&self.sampler_loaded),
+                    playing: bits(&self.sampler_playing),
+                    audible: bits(&self.sampler_audible),
+                    progress: self.sampler_progress.iter().map(|p| f32::from_bits(p.load(Relaxed))).collect(),
+                    peak: [self.sampler_peak[0].take(), self.sampler_peak[1].take()],
+                }
+            },
         }
     }
 }

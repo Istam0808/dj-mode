@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
 use crate::deck::Deck;
 use crate::dsp::Limiter;
+use crate::sampler::{Sampler, Tempo};
 use crate::status::Shared;
 use crate::track::Track;
 use crate::MAX_DECKS;
@@ -29,6 +30,8 @@ pub(crate) struct Core {
     phones_mix: f32,
     routing: Routing,
     limiter: Limiter,
+    sampler: Sampler,
+    sampler_buf: Vec<f32>,
     sr: f64,
     channels: usize,
     shared: Arc<Shared>,
@@ -80,6 +83,8 @@ impl Core {
             phones_mix: 0.0,
             routing: Routing::default(),
             limiter: Limiter::new(sr),
+            sampler: Sampler::new(sr),
+            sampler_buf: vec![0.0; BLOCK * 2],
             sr,
             channels: 2,
             shared,
@@ -95,6 +100,7 @@ impl Core {
             d.set_sample_rate(sr);
         }
         self.limiter.set_sample_rate(sr);
+        self.sampler.set_sample_rate(sr);
     }
 
     pub fn set_routing(&mut self, r: Routing) {
@@ -138,6 +144,13 @@ impl Core {
                 }
                 Command::Deck(..) => {}
                 Command::Mixer(m) => self.handle_mixer(m),
+                Command::Sampler(c) => {
+                    let tempo = self.sampler_tempo();
+                    let garbage = &mut self.garbage;
+                    self.sampler.handle(c, tempo, &mut |t| {
+                        let _ = garbage.push(t);
+                    });
+                }
             }
         }
     }
@@ -204,12 +217,23 @@ impl Core {
         }
     }
 
+    /// The beat loop samples follow: that of the playing deck heard loudest.
+    fn sampler_tempo(&self) -> Option<Tempo> {
+        self.decks
+            .iter()
+            .zip(&self.deck_gain)
+            .filter_map(|(d, &g)| d.beat_clock().map(|c| (g, c)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, (beat, per_sec))| Tempo { beat, step: per_sec / self.sr })
+    }
+
     fn render_block(&mut self, n: usize) {
         for i in 0..self.decks.len() {
             if self.decks[i].sync {
                 self.sync_deck(i, false);
             }
         }
+        let tempo = self.sampler_tempo();
 
         let (xl, xr) = self.curve.gains(self.crossfader);
         let master = &mut self.master[..n * 2];
@@ -241,6 +265,13 @@ impl Core {
                 mix_ramped(phones, buf, 1.0, 1.0);
             }
         }
+
+        // The sampler joins after the crossfader.
+        let garbage = &mut self.garbage;
+        self.sampler.process(&mut self.sampler_buf[..n * 2], master, phones, tempo, &mut |t| {
+            let _ = garbage.push(t);
+        });
+        any_pfl |= self.sampler.pfl;
 
         // Master volume and limiter.
         let mv0 = self.master_vol_now;
@@ -315,6 +346,7 @@ impl Core {
             deck.publish(&self.shared.decks[i], self.peaks[i]);
             self.peaks[i] = (0.0, 0.0);
         }
+        self.sampler.publish(&self.shared);
         self.shared.limiter_gain.fetch_min(
             self.limiter.min_gain.to_bits(),
             std::sync::atomic::Ordering::Relaxed,
@@ -379,6 +411,27 @@ mod tests {
         let mut out = vec![0.0; 64];
         c.process(&mut out);
         assert!(g.pop().is_ok());
+    }
+
+    #[test]
+    fn sampler_plays_over_the_crossfader_in_time_with_the_deck() {
+        use crate::sampler::{PadSettings, SamplerCmd};
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::SetTempo(0.25))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        // Deck A faded out by the crossfader; the sampler is still heard.
+        tx.push(Command::Mixer(MixerCmd::Crossfader(1.0))).ok();
+        let s = Arc::new(Track::new(48000, vec![0.5f32; 48000 * 2]));
+        tx.push(Command::Sampler(SamplerCmd::Load { pad: 3, sample: Some(s), settings: PadSettings::default() })).ok();
+        tx.push(Command::Sampler(SamplerCmd::PadDown(3))).ok();
+        let mut out = vec![0.0; 2048];
+        c.process(&mut out);
+        // 0.5 × sampler 0.8² × master 0.8.
+        assert!((out[2000] - 0.256).abs() < 0.01, "{}", out[2000]);
+        assert!(c.shared.snapshot().sampler.playing[3]);
+        let t = c.sampler_tempo().expect("deck A is playing");
+        assert!((t.step * 48000.0 * 60.0 - 150.0).abs() < 1e-6);
     }
 
     #[test]

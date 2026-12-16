@@ -12,6 +12,7 @@ import type {
   EngineSnapshot,
   Library,
   LibraryTrack,
+  SamplerView,
   TrackMeta,
 } from "./types";
 
@@ -83,7 +84,14 @@ export interface Channel {
   filter: number;
 }
 
-export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer";
+export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler";
+
+export interface SamplerUi {
+  volume: number;
+  pfl: boolean;
+  /** Beats a deck's sampler pad records when no loop is on. */
+  recBeats: number;
+}
 
 export interface DeckUi {
   pitchRange: number;
@@ -136,6 +144,10 @@ interface State {
   helpOpen: boolean;
   toast: string | null;
 
+  sampler: SamplerView | null;
+  samplerUi: SamplerUi;
+  setSamplerUi(patch: Partial<SamplerUi>): void;
+
   setChannel(deck: number, patch: Partial<Channel>): void;
   setDeckUi(deck: number, patch: Partial<DeckUi>): void;
   setCrossfader(x: number): void;
@@ -169,6 +181,15 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   helpOpen: false,
   toast: null,
+
+  sampler: null,
+  samplerUi: { volume: 0.8, pfl: false, recBeats: 4 },
+  setSamplerUi(patch) {
+    const next = { ...get().samplerUi, ...patch };
+    set({ samplerUi: next });
+    if (patch.volume !== undefined) api.sampler({ type: "volume", value: next.volume });
+    if (patch.pfl !== undefined) api.sampler({ type: "pfl", value: next.pfl });
+  },
 
   setChannel(deck, patch) {
     const prev = get().channels[deck];
@@ -285,6 +306,10 @@ export async function startBridge() {
     if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
     patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, gridEdited: p.gridEdited });
   });
+
+  await listen<SamplerView>("sampler-changed", (e) => useStore.setState({ sampler: e.payload }));
+  await listen<string>("sampler-error", (e) => useStore.getState().notify(e.payload));
+  api.samplerGet().then((v) => useStore.setState({ sampler: v }), console.warn);
 
   await listen<{ deck: number; path: string; message: string }>("deck-error", (e) => {
     patchDeck(e.payload.deck, { loading: false, analyzing: false, error: e.payload.message });

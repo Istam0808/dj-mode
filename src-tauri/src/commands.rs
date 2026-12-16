@@ -286,6 +286,7 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
                 let slot = &mut decks[deck];
                 slot.cues_dirty = None;
                 slot.track_id = track_id;
+                slot.track = Some(track.clone());
                 slot.meta = Some(meta.clone());
                 slot.analysis = None;
                 slot.waveform = None;

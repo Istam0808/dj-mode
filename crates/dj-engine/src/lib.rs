@@ -23,6 +23,8 @@ pub mod fx;
 mod keylock;
 pub mod meta;
 mod metronome;
+pub mod sampler;
+pub mod sounds;
 mod status;
 pub mod stretch;
 pub mod track;
@@ -30,7 +32,8 @@ pub mod track;
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, StreamInfo};
 pub use fx::{FxKind, FX_SLOTS};
-pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SavedLoop};
+pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
+pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SavedLoop};
 pub use track::{Beatgrid, Track};
 
 /// Number of decks the engine mixes. The UI currently shows two.

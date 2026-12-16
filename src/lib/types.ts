@@ -50,7 +50,47 @@ export interface EngineSnapshot {
   xruns: number;
   running: boolean;
   error: string | null;
+  sampler: SamplerSnapshot;
 }
+
+export interface SamplerSnapshot {
+  loaded: boolean[];
+  playing: boolean[];
+  /** Playing and not muted (an unmute pad between presses runs silently). */
+  audible: boolean[];
+  progress: number[];
+  peak: [number, number];
+}
+
+export type SampleMode = "drop" | "loop";
+export type Trigger = "stutter" | "onOff" | "hold" | "unmute";
+
+export interface PadView {
+  name: string;
+  mode: SampleMode;
+  trigger: Trigger;
+  volume: number;
+  bpm: number | null;
+  /** The file is gone. */
+  missing: boolean;
+}
+
+export interface BankView {
+  name: string;
+  builtIn: boolean;
+  pads: (PadView | null)[];
+}
+
+export interface SamplerView {
+  banks: BankView[];
+  active: number;
+}
+
+export type SamplerAction =
+  | { type: "padDown" | "padUp" | "stop"; value: number }
+  | { type: "stopAll" }
+  | { type: "volume"; value: number }
+  | { type: "pfl"; value: boolean };
 
 export interface TrackMeta {
   path: string;
