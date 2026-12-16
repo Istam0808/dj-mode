@@ -1,6 +1,7 @@
 // Keyboard shortcuts. Uses physical key codes, so they work the same on
 // any keyboard layout (Russian included).
 import { api } from "./api";
+import { ROLL_SIZES } from "./format";
 import { live, useStore } from "./store";
 import { loadToFreeDeck, visibleTracks } from "../components/Browser";
 
@@ -14,8 +15,8 @@ interface Binding {
 }
 
 const deckKeys = [
-  { play: "KeyF", cue: "KeyD", sync: "KeyS", loop: "KeyR", keyLock: "KeyE", back: "KeyQ", fwd: "KeyW", slow: "KeyZ", fast: "KeyX", cues: ["Digit1", "Digit2", "Digit3", "Digit4"] },
-  { play: "KeyJ", cue: "KeyK", sync: "KeyL", loop: "KeyU", keyLock: "KeyI", back: "KeyO", fwd: "KeyP", slow: "KeyN", fast: "KeyM", cues: ["Digit7", "Digit8", "Digit9", "Digit0"] },
+  { play: "KeyF", cue: "KeyD", sync: "KeyS", loop: "KeyR", keyLock: "KeyE", slip: "KeyA", back: "KeyQ", fwd: "KeyW", slow: "KeyZ", fast: "KeyX", pads: ["Digit1", "Digit2", "Digit3", "Digit4"] },
+  { play: "KeyJ", cue: "KeyK", sync: "KeyL", loop: "KeyU", keyLock: "KeyI", slip: "Semicolon", back: "KeyO", fwd: "KeyP", slow: "KeyN", fast: "KeyM", pads: ["Digit7", "Digit8", "Digit9", "Digit0"] },
 ];
 
 const KEY_NAMES: Record<string, string> = {
@@ -26,6 +27,7 @@ const KEY_NAMES: Record<string, string> = {
   BracketLeft: "[",
   BracketRight: "]",
   Backslash: "\\",
+  Semicolon: ";",
   PageUp: "PgUp",
   PageDown: "PgDn",
 };
@@ -66,6 +68,12 @@ function bindings(): Binding[] {
         group: g,
         down: () => api.deck(deck, { type: "setKeyLock", value: !live.status?.decks[deck]?.keyLock }),
       },
+      {
+        code: k.slip,
+        label: "Slip вкл/выкл",
+        group: g,
+        down: () => api.deck(deck, { type: "setSlip", value: !live.status?.decks[deck]?.slip }),
+      },
       { code: k.back, label: "Прыжок назад", group: g, down: () => api.deck(deck, { type: "beatJump", value: -st().deckUi[deck].jumpBeats }) },
       { code: k.fwd, label: "Прыжок вперёд", group: g, down: () => api.deck(deck, { type: "beatJump", value: st().deckUi[deck].jumpBeats }) },
       {
@@ -83,9 +91,21 @@ function bindings(): Binding[] {
         up: () => api.deck(deck, { type: "setBend", value: 0 }),
       },
     );
-    k.cues.forEach((code, i) => {
-      list.push({ code, label: `Хот-кью ${i + 1}`, group: g, down: () => api.deck(deck, { type: "hotCue", value: i }) });
-      list.push({ code, shift: true, label: `Удалить хот-кью ${i + 1}`, group: g, down: () => api.deck(deck, { type: "hotCueDelete", value: i }) });
+    // Pads follow the deck's pad page: hot cues or loop rolls.
+    k.pads.forEach((code, i) => {
+      let rolling = false;
+      const press = (shift: boolean) => {
+        rolling = st().deckUi[deck].padPage === "roll";
+        if (rolling) api.deck(deck, { type: "loopRoll", value: ROLL_SIZES[i] * (shift ? 0.75 : 1) });
+        else api.deck(deck, { type: shift ? "hotCueDelete" : "hotCue", value: i });
+      };
+      const release = () => {
+        if (rolling) api.deck(deck, { type: "loopRollEnd" });
+        else api.deck(deck, { type: "hotCueRelease", value: i });
+        rolling = false;
+      };
+      list.push({ code, label: `Пэд ${i + 1}: хот-кью / луп-ролл`, group: g, down: () => press(false), up: release });
+      list.push({ code, shift: true, label: `Пэд ${i + 1}: удалить хот-кью / ролл ¾`, group: g, down: () => press(true), up: release });
     });
   });
 

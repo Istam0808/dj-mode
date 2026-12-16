@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import {
+  beatsLabel,
   formatBpm,
   formatPitch,
   formatShift,
@@ -9,10 +10,11 @@ import {
   keyMatchShift,
   keysCompatible,
   pitchSemitones,
+  ROLL_SIZES,
   shiftedKey,
 } from "../lib/format";
 import { useAnimationFrame } from "../lib/hooks";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
@@ -20,6 +22,7 @@ import { HOT_CUE_COLORS } from "./waveDraw";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
 const KEY_LOCK_KEYS = ["E", "I"];
+const SLIP_KEYS = ["A", ";"];
 
 /** Tempo, key lock and key shift of a deck, for key display. */
 function usePitch(deck: number) {
@@ -31,10 +34,6 @@ function usePitch(deck: number) {
   );
 }
 const JUMP_SIZES = [1, 2, 4, 8, 16, 32];
-
-function beatsLabel(b: number) {
-  return b >= 1 ? String(b) : `1/${Math.round(1 / b)}`;
-}
 
 /** Text updated every animation frame without re-rendering React. */
 function LiveText({ get, className }: { get: (now: number) => string; className?: string }) {
@@ -186,8 +185,38 @@ function PitchColumn({ deck }: { deck: number }) {
   );
 }
 
+const PAD_PAGES: { id: PadPage; label: string; title: string }[] = [
+  { id: "cues", label: "HOT CUE", title: "Пэды: хот-кью" },
+  { id: "roll", label: "ROLL", title: "Пэды: луп-ролл (играет, пока пэд зажат)" },
+];
+
+function Pads({ deck }: { deck: number }) {
+  const page = useStore((s) => s.deckUi[deck].padPage);
+  const setDeckUi = useStore((s) => s.setDeckUi);
+  return (
+    <div className="pad-block">
+      <div className="pad-tabs" role="tablist">
+        {PAD_PAGES.map((p) => (
+          <button
+            key={p.id}
+            role="tab"
+            aria-selected={page === p.id}
+            className={`pad-tab ${page === p.id ? "on" : ""}`}
+            onClick={() => setDeckUi(deck, { padPage: p.id })}
+            title={p.title}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      {page === "roll" ? <RollPads deck={deck} /> : <HotCues deck={deck} />}
+    </div>
+  );
+}
+
 function HotCues({ deck }: { deck: number }) {
   const cues = useStore(useShallow((s) => s.status?.decks[deck]?.hotCues ?? []));
+  const release = (i: number) => api.deck(deck, { type: "hotCueRelease", value: i });
   return (
     <div className="pads">
       {Array.from({ length: 8 }, (_, i) => {
@@ -199,15 +228,56 @@ function HotCues({ deck }: { deck: number }) {
             style={set ? ({ "--pad": HOT_CUE_COLORS[i] } as React.CSSProperties) : undefined}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
               api.deck(deck, { type: e.shiftKey ? "hotCueDelete" : "hotCue", value: i });
             }}
+            onPointerUp={() => release(i)}
+            onPointerCancel={() => release(i)}
             onContextMenu={(e) => {
               e.preventDefault();
               api.deck(deck, { type: "hotCueDelete", value: i });
             }}
-            title={set ? `Хот-кью ${i + 1} (Shift/правый клик — удалить)` : `Поставить хот-кью ${i + 1}`}
+            title={
+              set
+                ? `Хот-кью ${i + 1} (Shift/правый клик — удалить; в режиме SLIP играет, пока держишь)`
+                : `Поставить хот-кью ${i + 1}`
+            }
           >
             {i + 1}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RollPads({ deck }: { deck: number }) {
+  const roll = useStore((s) => s.status?.decks[deck]?.roll ?? null);
+  const held = useRef<number | null>(null);
+  const end = (e: React.PointerEvent) => {
+    if (held.current !== e.pointerId) return;
+    held.current = null;
+    api.deck(deck, { type: "loopRollEnd" });
+  };
+  return (
+    <div className="pads">
+      {ROLL_SIZES.map((b) => {
+        const on = roll != null && (Math.abs(roll - b) < 1e-9 || Math.abs(roll - b * 0.75) < 1e-9);
+        return (
+          <button
+            key={b}
+            className={`pad roll ${on ? "on" : ""}`}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              held.current = e.pointerId;
+              api.deck(deck, { type: "loopRoll", value: e.shiftKey ? b * 0.75 : b });
+            }}
+            onPointerUp={end}
+            onPointerCancel={end}
+            title={`Луп-ролл ${beatsLabel(b)} доли, пока держишь; потом трек идёт дальше с того места, где был бы (Shift — ¾)`}
+          >
+            {beatsLabel(b)}
           </button>
         );
       })}
@@ -289,6 +359,8 @@ function Transport({ deck }: { deck: number }) {
         sync: !!d?.sync,
         quantize: d?.quantize ?? true,
         keyLock: !!d?.keyLock,
+        slip: !!d?.slip,
+        slipping: d?.slipPosition != null,
         atCue: !!d && !d.playing && Math.abs(d.position - d.cue) < 0.01,
         hasGrid: d?.bpm != null,
       };
@@ -323,6 +395,13 @@ function Transport({ deck }: { deck: number }) {
         SYNC
       </button>
       <div className="transport-opts">
+        <button
+          className={`tiny ${s.slip ? "on" : ""} ${s.slipping ? "engaged" : ""}`}
+          onClick={() => api.deck(deck, { type: "setSlip", value: !s.slip })}
+          title={`Slip (${SLIP_KEYS[deck]}): скретч, хот-кью и лупы временные, трек идёт дальше в фоне`}
+        >
+          SLIP
+        </button>
         <button
           className={`tiny ${s.keyLock ? "on" : ""}`}
           onClick={() => api.deck(deck, { type: "setKeyLock", value: !s.keyLock })}
@@ -363,7 +442,7 @@ export function Deck({ deck }: { deck: number }) {
         <PitchColumn deck={deck} />
         <JogWheel deck={deck} />
         <div className="deck-controls">
-          <HotCues deck={deck} />
+          <Pads deck={deck} />
           <Loops deck={deck} />
         </div>
       </div>

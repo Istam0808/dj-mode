@@ -501,6 +501,49 @@ canvas.vu {
   transform: translateY(1px);
 }
 
+.pad-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pad-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.pad-tab {
+  flex: 1;
+  height: 16px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--dim);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.pad-tab:hover {
+  color: var(--muted);
+}
+
+.pad-tab.on {
+  color: var(--deck, var(--text));
+  border-bottom-color: var(--deck, var(--text));
+}
+
+.pad.roll {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.pad.roll.on {
+  background: color-mix(in srgb, var(--deck) 30%, var(--panel-2));
+  border-color: var(--deck);
+  color: var(--text);
+}
+
 .loops {
   display: flex;
   flex-direction: column;
@@ -556,6 +599,12 @@ canvas.vu {
 .tiny.on {
   color: var(--deck, var(--text));
   border-color: var(--deck, var(--text));
+}
+
+/* Slip is holding a position: the track runs on underneath. */
+.tiny.engaged {
+  background: color-mix(in srgb, var(--deck) 28%, var(--panel-2));
+  color: var(--text);
 }
 
 .transport {

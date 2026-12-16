@@ -11,7 +11,7 @@ use crate::status::DeckStatus;
 use crate::track::{Beatgrid, Track};
 use crate::HOT_CUES;
 
-/// Crossfade length for jumps, loop wraps, play and pause (declicking).
+/// Fade length for jumps, loop wraps, play and pause (declicking).
 const XFADE_SECS: f64 = 0.004;
 /// How quickly the playhead chases the platter while scratching.
 const SCRATCH_CHASE_SECS: f64 = 0.025;
@@ -25,6 +25,32 @@ const SOURCE_XFADE_SECS: f64 = 0.012;
 fn tail_buffer(sr: f64) -> Vec<f32> {
     vec![0.0; ((SOURCE_XFADE_SECS * sr) as usize).max(1) * 2]
 }
+
+/// Where the track would be if a temporary action (slip scratch, held hot
+/// cue, slip loop, loop roll) had not happened. Runs at play speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ghost {
+    pos: f64,
+    /// The loop that was running when the action began: the ghost keeps
+    /// cycling in it.
+    lp: Option<(f64, f64)>,
+}
+
+impl Ghost {
+    fn advance(&mut self, d: f64, end: f64) {
+        let prev = self.pos;
+        self.pos += d;
+        if let Some((a, b)) = self.lp {
+            if prev < b && self.pos >= b {
+                self.pos = a + (self.pos - a) % (b - a);
+            }
+        }
+        self.pos = self.pos.min(end);
+    }
+}
+
+/// Loop in/out points and whether the loop is on.
+type LoopState = (Option<f64>, Option<f64>, bool);
 
 pub(crate) struct Deck {
     track: Option<Arc<Track>>,
@@ -50,8 +76,28 @@ pub(crate) struct Deck {
     kl: KeyLock,
     /// The stretcher must restart at the playhead before the next block.
     kl_seek: bool,
+    /// How the sound would have gone on before the last jump, loop wrap,
+    /// start, stop or source change; faded out over `tail_len` frames.
     tail: Vec<f32>,
+    /// Scratch space for capturing a new tail.
+    tail_new: Vec<f32>,
+    tail_len: usize,
     tail_at: usize,
+    /// Fade length for jumps, wraps, play and pause, in frames.
+    xf_len: usize,
+
+    /// Slip mode: scratching, held hot cues and loops are temporary.
+    slip: bool,
+    slip_ghost: Option<Ghost>,
+    slip_scratch: bool,
+    /// One bit per hot cue pad held down that jumped in slip mode.
+    slip_cues: u32,
+    slip_loop: bool,
+    /// Loop roll held: its size in beats, where the track would be, and the
+    /// loop it stands in for.
+    roll: Option<f64>,
+    roll_ghost: Option<Ghost>,
+    roll_saved: LoopState,
 
     scratching: bool,
     scratch_target: f64,
@@ -60,10 +106,6 @@ pub(crate) struct Deck {
 
     /// Speed of the previous output sample (frames per output sample).
     prev_v: f64,
-    xf_pos: f64,
-    xf_step: f64,
-    xf_left: u32,
-    xf_len: u32,
 
     // Channel strip.
     pub volume: f32,
@@ -101,16 +143,23 @@ impl Deck {
             kl: KeyLock::new(sr),
             kl_seek: false,
             tail: tail_buffer(sr),
-            tail_at: usize::MAX,
+            tail_new: tail_buffer(sr),
+            tail_len: 0,
+            tail_at: 0,
+            xf_len: 1,
+            slip: false,
+            slip_ghost: None,
+            slip_scratch: false,
+            slip_cues: 0,
+            slip_loop: false,
+            roll: None,
+            roll_ghost: None,
+            roll_saved: (None, None, false),
             scratching: false,
             scratch_target: 0.0,
             scratch_vel: 0.0,
             scratch_smooth: 0.0,
             prev_v: 0.0,
-            xf_pos: 0.0,
-            xf_step: 0.0,
-            xf_left: 0,
-            xf_len: 1,
             volume: 1.0,
             gain_db: 0.0,
             gain_now: 1.0,
@@ -131,10 +180,12 @@ impl Deck {
             // Allocates: only ever called while the audio callback is locked out.
             self.kl = KeyLock::new(sr);
             self.tail = tail_buffer(sr);
-            self.tail_at = usize::MAX;
+            self.tail_new = tail_buffer(sr);
+            self.tail_len = 0;
+            self.tail_at = 0;
         }
         self.out_sr = sr;
-        self.xf_len = ((XFADE_SECS * sr) as u32).max(1);
+        self.xf_len = ((XFADE_SECS * sr) as usize).clamp(1, self.tail.len() / 2);
         self.scratch_smooth = 1.0 - (-1.0 / (SCRATCH_SMOOTH_SECS * sr)).exp();
         self.eq.set_sample_rate(sr);
         self.filt.set_sample_rate(sr);
@@ -183,9 +234,9 @@ impl Deck {
         if self.kl.active {
             self.kl_seek = true;
         } else if self.moving() {
-            self.xf_pos = self.pos;
-            self.xf_step = self.prev_v;
-            self.xf_left = self.xf_len;
+            if let Some(t) = self.track.clone() {
+                self.capture_from(&t, self.pos, self.prev_v, self.xf_len);
+            }
         }
         self.pos = frames;
         if self.scratching {
@@ -196,6 +247,17 @@ impl Deck {
     pub fn jump_secs(&mut self, secs: f64) {
         let f = self.to_frames(secs);
         self.jump(f);
+    }
+
+    /// Move the playhead by `secs` (beat alignment), and with it the track
+    /// running underneath a slip action or loop roll.
+    pub fn shift_secs(&mut self, secs: f64) {
+        let d = self.to_frames(secs);
+        for g in [&mut self.slip_ghost, &mut self.roll_ghost].into_iter().flatten() {
+            g.pos = (g.pos + d).max(0.0);
+        }
+        let p = self.pos + d;
+        self.jump(p);
     }
 
     fn loop_len(&self) -> Option<f64> {
@@ -219,7 +281,6 @@ impl Deck {
         if self.track.is_none() || beats <= 0.0 {
             return;
         }
-        let sr = self.track_sr();
         let len = self.to_frames(beats * self.beat_len());
         if self.loop_active {
             if let (Some(a), Some(cur)) = (self.loop_in, self.loop_len()) {
@@ -232,26 +293,124 @@ impl Deck {
                 return;
             }
         }
-        let t = self.pos_secs();
-        let start = match (self.quantize, self.grid) {
-            (true, Some(g)) => {
-                // Start on the grid at or just before the playhead, so the
-                // loop engages without an audible jump.
-                let unit = beats.min(1.0);
-                let b = g.beat_at(t) + 1e-6;
-                g.time_of((b / unit).floor() * unit)
-            }
-            _ => t,
-        };
-        self.loop_in = Some(start * sr);
-        self.loop_out = Some(start * sr + len);
+        let start = self.loop_start(self.pos, beats);
+        self.loop_in = Some(start);
+        self.loop_out = Some(start + len);
         self.loop_active = true;
+    }
+
+    /// Where a loop of `beats` engaged at `frames` starts: with quantize, on
+    /// the grid at or just before it, so the loop engages without a jump.
+    fn loop_start(&self, frames: f64, beats: f64) -> f64 {
+        match (self.quantize, self.grid) {
+            (true, Some(g)) => {
+                let unit = beats.min(1.0);
+                let b = g.beat_at(frames / self.track_sr()) + 1e-6;
+                self.to_frames(g.time_of((b / unit).floor() * unit))
+            }
+            _ => frames,
+        }
+    }
+
+    fn start_roll(&mut self, beats: f64) {
+        if self.track.is_none() || beats.is_nan() || beats <= 0.0 {
+            return;
+        }
+        let resize = self.roll.is_some();
+        if !resize {
+            self.roll_saved = (self.loop_in, self.loop_out, self.loop_active);
+            self.roll_ghost = Some(Ghost { pos: self.pos, lp: self.active_loop() });
+        }
+        // Anchor on where the track really is, so changing the roll size
+        // while holding stays on the beat.
+        let anchor = self.roll_ghost.map_or(self.pos, |g| g.pos);
+        let start = self.loop_start(anchor, beats);
+        self.loop_in = Some(start);
+        self.loop_out = Some(start + self.to_frames(beats * self.beat_len()));
+        self.loop_active = true;
+        self.roll = Some(beats);
+        if resize {
+            self.jump(anchor);
+        }
+    }
+
+    fn end_roll(&mut self) {
+        if self.roll.take().is_none() {
+            return;
+        }
+        (self.loop_in, self.loop_out, self.loop_active) = self.roll_saved;
+        if let Some(g) = self.roll_ghost.take() {
+            self.jump(g.pos);
+        }
+    }
+
+    /// A slip action begins: start the ghost unless one is already running.
+    fn divert(&mut self, pos: f64, lp: Option<(f64, f64)>) {
+        if self.slip_ghost.is_none() {
+            self.slip_ghost = Some(Ghost { pos, lp });
+        }
+    }
+
+    /// A slip action ended: once none is left, carry on from the ghost.
+    fn rejoin(&mut self) {
+        if !self.slip_scratch && self.slip_cues == 0 && !self.slip_loop {
+            if let Some(g) = self.slip_ghost.take() {
+                self.jump(g.pos);
+            }
+        }
+    }
+
+    fn clear_slip(&mut self) {
+        self.slip_ghost = None;
+        self.slip_scratch = false;
+        self.slip_cues = 0;
+        self.slip_loop = false;
+    }
+
+    /// A deliberate move (seek, stop, cue, load): temporary actions are
+    /// forgotten and the deck stays where it is sent.
+    fn drop_temporary(&mut self) {
+        if self.roll.take().is_some() {
+            (self.loop_in, self.loop_out, self.loop_active) = self.roll_saved;
+        }
+        self.roll_ghost = None;
+        self.clear_slip();
     }
 
     /// Handle a command. Returns a track to be freed off the audio thread.
     pub fn handle(&mut self, cmd: DeckCmd) -> Option<Arc<Track>> {
+        // Loop controls while a roll is held act on the track after the roll.
+        if matches!(
+            cmd,
+            DeckCmd::AutoLoop(_)
+                | DeckCmd::LoopIn
+                | DeckCmd::LoopOut
+                | DeckCmd::LoopExit
+                | DeckCmd::Reloop
+                | DeckCmd::LoopHalve
+                | DeckCmd::LoopDouble
+                | DeckCmd::BeatJump(_)
+        ) {
+            self.end_roll();
+        }
         let before = self.active_loop();
+        let pos = self.pos;
+        let rolling = self.roll.is_some();
         let garbage = self.apply(cmd);
+        if !rolling && self.roll.is_none() {
+            match (before, self.active_loop()) {
+                // A loop started in slip mode: the track runs on underneath.
+                (None, Some(_)) if self.slip && self.track.is_some() => {
+                    self.slip_loop = true;
+                    self.divert(pos, None);
+                }
+                (Some(_), None) if self.slip_loop => {
+                    self.slip_loop = false;
+                    self.rejoin();
+                }
+                _ => {}
+            }
+        }
         self.loop_changed(before);
         garbage
     }
@@ -259,12 +418,14 @@ impl Deck {
     fn stop_stretch(&mut self) {
         self.kl.active = false;
         self.kl_seek = false;
-        self.tail_at = usize::MAX;
+        self.tail_len = 0;
+        self.tail_at = 0;
     }
 
     fn apply(&mut self, cmd: DeckCmd) -> Option<Arc<Track>> {
         match cmd {
             DeckCmd::Load(track) => {
+                self.drop_temporary();
                 let old = self.track.replace(track);
                 self.grid = None;
                 self.pos = 0.0;
@@ -278,15 +439,14 @@ impl Deck {
                 self.bend = 0.0;
                 self.scratching = false;
                 self.scratch_vel = 0.0;
-                self.xf_left = 0;
                 self.prev_v = 0.0;
                 self.stop_stretch();
                 return old;
             }
             DeckCmd::Unload => {
+                self.drop_temporary();
                 self.playing = false;
                 self.prev_v = 0.0;
-                self.xf_left = 0;
                 self.stop_stretch();
                 self.grid = None;
                 return self.track.take();
@@ -322,6 +482,7 @@ impl Deck {
                 }
             }
             DeckCmd::Stop => {
+                self.drop_temporary();
                 self.playing = false;
                 self.cue_preview = false;
                 let c = self.cue;
@@ -329,6 +490,7 @@ impl Deck {
             }
             DeckCmd::CueDown => {
                 self.track.as_ref()?;
+                self.drop_temporary();
                 if self.playing && !self.cue_preview {
                     // Playing: back to the cue point and stop.
                     self.playing = false;
@@ -355,7 +517,10 @@ impl Deck {
                     self.jump(c);
                 }
             }
-            DeckCmd::Seek(secs) => self.jump_secs(secs),
+            DeckCmd::Seek(secs) => {
+                self.drop_temporary();
+                self.jump_secs(secs);
+            }
             DeckCmd::SetTempo(t) => {
                 self.tempo = t.clamp(-0.99, 3.0);
                 self.sync = false;
@@ -368,12 +533,24 @@ impl Deck {
             DeckCmd::HotCue(i) if i < HOT_CUES => {
                 self.track.as_ref()?;
                 match self.hot_cues[i] {
-                    Some(p) => self.jump(p),
+                    Some(p) => {
+                        if self.slip && self.playing {
+                            self.divert(self.pos, self.active_loop());
+                            self.slip_cues |= 1 << i;
+                        }
+                        self.jump(p);
+                    }
                     None => self.hot_cues[i] = Some(self.quantized(self.pos)),
                 }
             }
+            DeckCmd::HotCueRelease(i) if i < HOT_CUES => {
+                if self.slip_cues & (1 << i) != 0 {
+                    self.slip_cues &= !(1 << i);
+                    self.rejoin();
+                }
+            }
             DeckCmd::HotCueDelete(i) if i < HOT_CUES => self.hot_cues[i] = None,
-            DeckCmd::HotCue(_) | DeckCmd::HotCueDelete(_) => {}
+            DeckCmd::HotCue(_) | DeckCmd::HotCueRelease(_) | DeckCmd::HotCueDelete(_) => {}
             DeckCmd::AutoLoop(beats) => self.auto_loop(beats),
             DeckCmd::LoopIn => {
                 if self.track.is_some() {
@@ -418,26 +595,48 @@ impl Deck {
                     }
                 }
             }
+            DeckCmd::LoopRoll(beats) => self.start_roll(beats),
+            DeckCmd::LoopRollEnd => self.end_roll(),
             DeckCmd::BeatJump(beats) => {
                 if self.track.is_some() {
                     let delta = self.to_frames(beats * self.beat_len());
-                    if self.loop_active {
-                        if let (Some(a), Some(b)) = (self.loop_in, self.loop_out) {
-                            self.loop_in = Some(a + delta);
-                            self.loop_out = Some(b + delta);
+                    let moved = self.active_loop();
+                    if let Some((a, b)) = moved {
+                        self.loop_in = Some(a + delta);
+                        self.loop_out = Some(b + delta);
+                    }
+                    // The track underneath moves by the same amount.
+                    if let Some(g) = &mut self.slip_ghost {
+                        g.pos = (g.pos + delta).max(0.0);
+                        if g.lp.is_some() && g.lp == moved {
+                            g.lp = moved.map(|(a, b)| (a + delta, b + delta));
                         }
                     }
                     let p = self.pos + delta;
                     self.jump(p);
                 }
             }
+            DeckCmd::SetSlip(on) => {
+                self.slip = on;
+                if !on {
+                    self.clear_slip();
+                }
+            }
             DeckCmd::ScratchTouch(on) => {
                 if on && self.track.is_some() {
+                    if self.slip && self.playing && !self.slip_scratch {
+                        self.slip_scratch = true;
+                        self.divert(self.pos, self.active_loop());
+                    }
                     self.scratching = true;
                     self.scratch_target = self.pos;
                     self.scratch_vel = self.prev_v;
                 } else {
                     self.scratching = false;
+                    if self.slip_scratch {
+                        self.slip_scratch = false;
+                        self.rejoin();
+                    }
                 }
             }
             DeckCmd::ScratchMove(secs) => {
@@ -474,6 +673,15 @@ impl Deck {
         let speed = (1.0 + self.tempo) * (1.0 + self.bend);
         let end = track.frames as f64;
         let lp = self.active_loop();
+        if self.playing {
+            let d = (out.len() / 2) as f64 * base * speed;
+            if let Some(g) = &mut self.slip_ghost {
+                g.advance(d, end);
+            }
+            if let Some(g) = &mut self.roll_ghost {
+                g.advance(d, end);
+            }
+        }
 
         let stretch = (self.key_lock || self.key_shift != 0.0)
             && self.playing
@@ -483,10 +691,9 @@ impl Deck {
 
         if stretch {
             if !self.kl.active || self.kl_seek {
-                self.capture_tail(&track, base, lp);
+                self.capture(&track, base, lp, self.tail.len() / 2);
                 self.kl.seek(&track, self.pos, base, speed, lp);
                 self.kl_seek = false;
-                self.xf_left = 0;
             }
             let shift = 2f64.powf(self.key_shift / 12.0);
             let transpose = if self.key_lock { shift } else { shift * speed };
@@ -504,17 +711,18 @@ impl Deck {
                 self.kl.render(&track, chunk, base, speed, advanced, lp);
             }
             self.prev_v = v;
+            self.mix_tail(out);
         } else {
             if self.kl.active {
                 // Leaving key lock (pause, scratch, extreme speed): fade its
                 // output out while varispeed takes over.
-                self.capture_tail(&track, base, lp);
-                self.prev_v = 0.0;
-                self.xf_left = 0;
+                self.capture(&track, base, lp, self.tail.len() / 2);
+                if !self.playing {
+                    self.prev_v = 0.0;
+                }
             }
             self.render_varispeed(&track, out, base * speed, end);
         }
-        self.mix_tail(out);
         // Channel strip: gain, EQ, filter.
         let target_gain = db_to_gain(self.gain_db);
         let g0 = self.gain_now;
@@ -547,37 +755,32 @@ impl Deck {
                 0.0
             };
 
-            // Starting or stopping: crossfade with the previous state.
-            if (v == 0.0) != (self.prev_v == 0.0) && self.xf_left == 0 {
-                self.xf_pos = self.pos;
-                self.xf_step = self.prev_v;
-                self.xf_left = self.xf_len;
+            // Starting or stopping: fade from the previous state.
+            if (v == 0.0) != (self.prev_v == 0.0) {
+                self.capture_from(track, self.pos, self.prev_v, self.xf_len);
             }
 
-            let (mut l, mut r) = if v != 0.0 { read(track, self.pos) } else { (0.0, 0.0) };
-            if self.xf_left > 0 {
-                let g = self.xf_left as f32 / self.xf_len as f32;
-                let (ol, or) =
-                    if self.xf_step != 0.0 { read(track, self.xf_pos) } else { (0.0, 0.0) };
-                l = l * (1.0 - g) + ol * g;
-                r = r * (1.0 - g) + or * g;
-                self.xf_pos += self.xf_step;
-                self.xf_left -= 1;
-            }
+            let (l, r) = if v != 0.0 { read(track, self.pos) } else { (0.0, 0.0) };
+            let (l, r) = self.tail_frame(l, r);
             frame[0] = l;
             frame[1] = r;
 
             if v != 0.0 {
-                self.advance(v, end);
+                if let Some(unwrapped) = self.advance(v, end) {
+                    // Loop wrap: fade out what would have followed.
+                    self.capture_from(track, unwrapped, v, self.xf_len);
+                }
             }
             self.prev_v = v;
         }
     }
 
     /// Move the playhead by `v` frames, wrapping at the loop end and
-    /// stopping at the end of the track.
-    fn advance(&mut self, v: f64, end: f64) {
+    /// stopping at the end of the track. On a wrap, returns where the
+    /// playhead would have been without it.
+    fn advance(&mut self, v: f64, end: f64) -> Option<f64> {
         let prev = self.pos;
+        let mut unwrapped = None;
         self.pos += v;
         if let Some((a, b)) = self.active_loop() {
             let wrapped = if v > 0.0 && prev < b && self.pos >= b {
@@ -588,11 +791,7 @@ impl Deck {
                 None
             };
             if let Some(p) = wrapped {
-                if !self.kl.active {
-                    self.xf_pos = self.pos;
-                    self.xf_step = v;
-                    self.xf_left = self.xf_len;
-                }
+                unwrapped = Some(self.pos);
                 self.pos = p;
                 if self.scratching {
                     self.scratch_target += p - (prev + v);
@@ -608,6 +807,7 @@ impl Deck {
         } else if self.pos < 0.0 {
             self.pos = 0.0;
         }
+        unwrapped
     }
 
     fn active_loop(&self) -> Option<(f64, f64)> {
@@ -617,41 +817,77 @@ impl Deck {
         }
     }
 
-    /// Record a few milliseconds of what is audible right now, to crossfade
-    /// from when the sound source changes (key lock on/off, key-lock jumps).
-    fn capture_tail(&mut self, track: &Track, base: f64, lp: Option<(f64, f64)>) {
+    /// Record how the sound would go on for `len` frames if nothing changed
+    /// (key lock or varispeed), to fade it out against what plays next.
+    fn capture(&mut self, track: &Track, base: f64, lp: Option<(f64, f64)>, len: usize) {
+        let len = len.min(self.tail.len() / 2);
         if self.kl.active {
             let speed = (self.prev_v / base).clamp(keylock::MIN_SPEED, keylock::MAX_SPEED);
-            self.kl.tail(track, &mut self.tail, base, speed, lp);
-        } else if self.prev_v != 0.0 {
-            let mut p = self.pos;
-            for f in self.tail.chunks_exact_mut(2) {
+            self.kl.tail(track, &mut self.tail_new[..len * 2], base, speed, lp);
+            self.fold_tail(len);
+        } else {
+            self.capture_from(track, self.pos, self.prev_v, len);
+        }
+    }
+
+    /// Record `len` frames of the track from `from` at speed `step`.
+    fn capture_from(&mut self, track: &Track, from: f64, step: f64, len: usize) {
+        let len = len.min(self.tail.len() / 2);
+        let buf = &mut self.tail_new[..len * 2];
+        if step == 0.0 {
+            buf.fill(0.0);
+        } else {
+            let mut p = from;
+            for f in buf.chunks_exact_mut(2) {
                 let (l, r) = read(track, p);
                 f[0] = l;
                 f[1] = r;
-                p += self.prev_v;
+                p += step;
             }
-        } else {
-            self.tail.fill(0.0);
         }
+        self.fold_tail(len);
+    }
+
+    /// Make the freshly captured sound the new tail. A fade still in
+    /// progress is folded in, so overlapping jumps and wraps never click.
+    fn fold_tail(&mut self, len: usize) {
+        let (old_at, old_len) = (self.tail_at, self.tail_len);
+        for k in 0..len {
+            let (mut l, mut r) = (self.tail_new[k * 2], self.tail_new[k * 2 + 1]);
+            let j = old_at + k;
+            if j < old_len {
+                // Reads ahead of where it writes: safe in place.
+                let g = 1.0 - (j as f32 + 0.5) / old_len as f32;
+                l = l * (1.0 - g) + self.tail[j * 2] * g;
+                r = r * (1.0 - g) + self.tail[j * 2 + 1] * g;
+            }
+            self.tail[k * 2] = l;
+            self.tail[k * 2 + 1] = r;
+        }
+        self.tail_len = len;
         self.tail_at = 0;
     }
 
-    fn mix_tail(&mut self, out: &mut [f32]) {
-        let total = self.tail.len() / 2;
-        if self.tail_at >= total {
-            return;
+    /// Mix the fading tail into one output frame.
+    #[inline]
+    fn tail_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.tail_at >= self.tail_len {
+            return (l, r);
         }
-        let inv = 1.0 / total as f32;
+        let g = 1.0 - (self.tail_at as f32 + 0.5) / self.tail_len as f32;
+        let k = self.tail_at * 2;
+        self.tail_at += 1;
+        (l * (1.0 - g) + self.tail[k] * g, r * (1.0 - g) + self.tail[k + 1] * g)
+    }
+
+    fn mix_tail(&mut self, out: &mut [f32]) {
         for frame in out.chunks_exact_mut(2) {
-            if self.tail_at >= total {
+            if self.tail_at >= self.tail_len {
                 break;
             }
-            let g = 1.0 - (self.tail_at as f32 + 0.5) * inv;
-            let k = self.tail_at * 2;
-            frame[0] = frame[0] * (1.0 - g) + self.tail[k] * g;
-            frame[1] = frame[1] * (1.0 - g) + self.tail[k + 1] * g;
-            self.tail_at += 1;
+            let (l, r) = self.tail_frame(frame[0], frame[1]);
+            frame[0] = l;
+            frame[1] = r;
         }
     }
 
@@ -683,6 +919,10 @@ impl Deck {
         s.quantize.store(self.quantize, Relaxed);
         s.key_lock.store(self.key_lock, Relaxed);
         s.key_shift.set(self.key_shift);
+        s.slip.store(self.slip, Relaxed);
+        let ghost = self.slip_ghost.or(self.roll_ghost);
+        s.slip_position.set(ghost.map_or(f64::NAN, |g| g.pos / tsr));
+        s.roll.set(self.roll.unwrap_or(f64::NAN));
         s.cue.set(self.cue / tsr);
         for (slot, c) in s.hot_cues.iter().zip(self.hot_cues.iter()) {
             slot.set(c.map(|f| f / tsr).unwrap_or(f64::NAN));
@@ -718,12 +958,14 @@ mod tests {
         d
     }
 
-    fn run(d: &mut Deck, secs: f64) {
+    /// Render about `secs` of audio; returns the exact time rendered.
+    fn run(d: &mut Deck, secs: f64) -> f64 {
         let mut buf = vec![0.0f32; 512];
         let blocks = (secs * SR / 256.0).round() as usize;
         for _ in 0..blocks {
             d.render(&mut buf);
         }
+        blocks as f64 * 256.0 / SR
     }
 
     #[test]
@@ -959,6 +1201,220 @@ mod tests {
         // A 100 Hz sine at 0.5 moves at most ~0.007 per sample; a click jumps.
         assert!(worst < 0.03, "largest step {worst}");
         assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    // ------------------------------------------------- slip and loop roll --
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.002
+    }
+
+    #[test]
+    fn slip_loop_returns_to_where_the_track_would_be() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(1.1));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::AutoLoop(1.0)); // 0.5 s loop from 1.0
+        run(&mut d, 1.3);
+        assert!((1.0..1.5).contains(&d.pos_secs()), "{}", d.pos_secs());
+        d.handle(DeckCmd::LoopExit);
+        assert!(close(d.pos_secs(), 2.4), "{}", d.pos_secs());
+        assert!(d.slip_ghost.is_none());
+    }
+
+    #[test]
+    fn loops_without_slip_stay_put() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(1.1));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::AutoLoop(1.0));
+        run(&mut d, 1.3);
+        let p = d.pos_secs();
+        d.handle(DeckCmd::LoopExit);
+        assert_eq!(d.pos_secs(), p);
+    }
+
+    #[test]
+    fn slip_scratch_returns() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(1.0));
+        d.handle(DeckCmd::Play);
+        run(&mut d, 0.2);
+        d.handle(DeckCmd::ScratchTouch(true));
+        d.handle(DeckCmd::ScratchMove(-0.4));
+        run(&mut d, 0.3);
+        assert!(d.pos_secs() < 1.0, "{}", d.pos_secs());
+        d.handle(DeckCmd::ScratchTouch(false));
+        assert!(close(d.pos_secs(), 1.5), "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn slip_hot_cue_plays_while_held() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(3.0));
+        d.handle(DeckCmd::HotCue(0)); // set, while paused: no slip
+        d.handle(DeckCmd::HotCueRelease(0));
+        assert!(close(d.pos_secs(), 3.0));
+        d.handle(DeckCmd::Seek(5.0));
+        d.handle(DeckCmd::Play);
+        run(&mut d, 0.2);
+        d.handle(DeckCmd::HotCue(0));
+        assert!(close(d.pos_secs(), 3.0));
+        run(&mut d, 0.3);
+        d.handle(DeckCmd::HotCueRelease(0));
+        assert!(close(d.pos_secs(), 5.5), "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn seeking_or_turning_slip_off_forgets_the_ghost() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(1.1));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::AutoLoop(1.0));
+        run(&mut d, 0.7);
+        d.handle(DeckCmd::SetSlip(false));
+        let p = d.pos_secs();
+        d.handle(DeckCmd::LoopExit);
+        assert_eq!(d.pos_secs(), p);
+
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::AutoLoop(1.0));
+        run(&mut d, 0.3);
+        d.handle(DeckCmd::Seek(7.0));
+        d.handle(DeckCmd::LoopExit);
+        assert!(close(d.pos_secs(), 7.0), "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn loop_roll_resumes_on_time() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        let mut t = 2.0 + run(&mut d, 0.2);
+        d.handle(DeckCmd::LoopRoll(0.25)); // 125 ms from 2.125
+        t += run(&mut d, 0.5);
+        let p = d.pos_secs();
+        assert!((2.125..2.25).contains(&p), "{p}");
+        d.handle(DeckCmd::LoopRollEnd);
+        assert!(close(d.pos_secs(), t), "{} vs {t}", d.pos_secs());
+        assert!(d.active_loop().is_none());
+        assert!(d.loop_in.is_none(), "the roll must not leave a loop behind");
+    }
+
+    #[test]
+    fn loop_roll_inside_a_loop_restores_it() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(1.0));
+        d.handle(DeckCmd::AutoLoop(2.0)); // 1.0 … 2.0
+        d.handle(DeckCmd::Play);
+        let mut t = 1.0 + run(&mut d, 0.6);
+        d.handle(DeckCmd::LoopRoll(0.5));
+        t += run(&mut d, 0.6); // the track underneath wraps at 2.0
+        d.handle(DeckCmd::LoopRollEnd);
+        assert_eq!(d.active_loop(), Some((SR, 2.0 * SR)));
+        assert!(close(d.pos_secs(), t - 1.0), "{} vs {}", d.pos_secs(), t - 1.0);
+    }
+
+    #[test]
+    fn changing_roll_size_stays_on_the_timeline() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::Seek(4.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::LoopRoll(0.5)); // 4.0 … 4.25
+        run(&mut d, 0.4);
+        d.handle(DeckCmd::LoopRoll(0.25)); // the track is at 4.4: 4.375 … 4.5
+        assert!(close(d.pos_secs(), 4.4), "{}", d.pos_secs());
+        assert_eq!(d.active_loop(), Some((4.375 * SR, 4.5 * SR)));
+        run(&mut d, 0.3);
+        d.handle(DeckCmd::LoopRollEnd);
+        assert!(close(d.pos_secs(), 4.7), "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn slip_and_roll_together() {
+        // Slip loop, then a roll inside it, then out of both.
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(1.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::AutoLoop(1.0)); // 1.0 … 1.5
+        let mut t = 1.0 + run(&mut d, 0.2);
+        d.handle(DeckCmd::LoopRoll(0.125));
+        t += run(&mut d, 0.5);
+        d.handle(DeckCmd::LoopRollEnd);
+        // Back in the slip loop where it would be, wrapped once.
+        assert!(close(d.pos_secs(), t - 0.5), "{} vs {}", d.pos_secs(), t - 0.5);
+        assert!(d.loop_active);
+        t += run(&mut d, 0.3);
+        d.handle(DeckCmd::LoopExit);
+        assert!(close(d.pos_secs(), t), "{} vs {t}", d.pos_secs());
+    }
+
+    #[test]
+    fn beat_jump_moves_the_track_underneath() {
+        let mut d = deck_with_track(10.0);
+        d.handle(DeckCmd::SetSlip(true));
+        d.handle(DeckCmd::Seek(1.0));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::AutoLoop(1.0));
+        let mut t = 1.0 + run(&mut d, 0.2);
+        d.handle(DeckCmd::BeatJump(4.0)); // 2 s
+        t += 2.0 + run(&mut d, 0.2);
+        d.handle(DeckCmd::LoopExit);
+        assert!(close(d.pos_secs(), t), "{} vs {t}", d.pos_secs());
+    }
+
+    #[test]
+    fn key_lock_roll_comes_back_on_the_beat() {
+        let mut d = deck_with(10.0, clicks);
+        d.handle(DeckCmd::SetKeyLock(true));
+        d.handle(DeckCmd::SetTempo(0.1));
+        d.handle(DeckCmd::Seek(0.3));
+        d.handle(DeckCmd::Play);
+        let mut out = capture(&mut d, 0.4);
+        d.handle(DeckCmd::LoopRoll(1.0 / 16.0));
+        out.extend(capture(&mut d, 0.3));
+        d.handle(DeckCmd::LoopRollEnd);
+        out.extend(capture(&mut d, 0.6));
+        // After the roll, bursts at 1.5 s and 2.0 s of the track must be
+        // heard exactly when they would have been without it.
+        for track_t in [1.51, 2.01] {
+            let expected = (track_t - 0.3) / 1.1;
+            let got = burst_time(&out, expected, 0.05);
+            assert!((got - expected).abs() < 0.006, "burst at {track_t}: heard {got:.4}, expected {expected:.4}");
+        }
+        assert!(out.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn rolls_and_slip_do_not_click() {
+        // Different start offsets put the roll changes at different points
+        // of the loop, including inside a wrap's fade.
+        for (key_lock, offset) in [false, true].into_iter().flat_map(|k| (0..8).map(move |i| (k, i))) {
+            let mut d = deck_with(10.0, sine(100.0));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            d.handle(DeckCmd::SetSlip(true));
+            d.handle(DeckCmd::Seek(1.0));
+            d.handle(DeckCmd::Play);
+            let mut out = capture(&mut d, 0.3 + offset as f64 * 256.0 / SR);
+            for beats in [1.0 / 16.0, 0.25, 1.0 / 8.0] {
+                d.handle(DeckCmd::LoopRoll(beats));
+                out.extend(capture(&mut d, 0.2));
+            }
+            d.handle(DeckCmd::LoopRollEnd);
+            out.extend(capture(&mut d, 0.2));
+            d.handle(DeckCmd::AutoLoop(1.0));
+            out.extend(capture(&mut d, 0.7));
+            d.handle(DeckCmd::LoopExit);
+            out.extend(capture(&mut d, 0.2));
+            let worst = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            let at = out.windows(2).position(|w| (w[1] - w[0]).abs() == worst).unwrap();
+            assert!(worst < 0.03, "key lock {key_lock}, offset {offset}: largest step {worst} at {:.4}s", at as f64 / SR);
+        }
     }
 
     #[test]

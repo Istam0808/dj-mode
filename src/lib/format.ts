@@ -1,3 +1,13 @@
+/** Loop roll pad sizes, in beats. */
+export const ROLL_SIZES = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 1, 2, 4, 8];
+
+/** "1/8", "2" … */
+export function beatsLabel(b: number): string {
+  if (b >= 1) return String(Math.round(b * 100) / 100);
+  const d = 1 / b;
+  return Number.isInteger(Math.round(d * 1000) / 1000) ? `1/${Math.round(d)}` : String(Math.round(b * 1000) / 1000);
+}
+
 export function formatTime(secs: number, tenths = false): string {
   if (!Number.isFinite(secs) || secs < 0) secs = 0;
   const m = Math.floor(secs / 60);

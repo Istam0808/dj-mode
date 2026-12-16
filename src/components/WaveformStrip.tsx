@@ -1,5 +1,5 @@
 import { useCanvas } from "../lib/hooks";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
 import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
 
 /** Scrolling waveform of one deck, playhead in the middle, beat grid behind. */
@@ -88,6 +88,20 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.textBaseline = "middle";
       ctx.fillText(String(i + 1), x + 7, h - 7);
     });
+
+    // Where the track runs underneath a slip action or loop roll.
+    const ghost = liveSlipPosition(deck, now);
+    if (ghost != null) {
+      const x = Math.round(xAt(ghost));
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      for (let y = 0; y < h; y += 6) ctx.fillRect(x, y, 2, 3);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x - 5, h);
+      ctx.lineTo(x + 6, h);
+      ctx.lineTo(x + 1, h - 7);
+      ctx.fill();
+    }
 
     // Playhead.
     ctx.fillStyle = color;

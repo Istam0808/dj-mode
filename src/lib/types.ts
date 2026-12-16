@@ -19,6 +19,11 @@ export interface DeckSnapshot {
   keyLock: boolean;
   /** Pitch shift in semitones. */
   keyShift: number;
+  slip: boolean;
+  /** Where the track carries on when the slip action or loop roll ends. */
+  slipPosition: number | null;
+  /** Size of the loop roll being held, in beats. */
+  roll: number | null;
   cue: number;
   hotCues: (number | null)[];
   loop: LoopSnapshot | null;
@@ -124,11 +129,11 @@ export interface DeckAnalyzedEvent {
 
 export type DeckAction =
   | { type: "play" | "pause" | "togglePlay" | "stop" | "cueDown" | "cueUp" }
-  | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" }
-  | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "beatJump" | "scratchMove" | "setKeyShift"; value: number }
+  | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" | "loopRollEnd" }
+  | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "loopRoll" | "beatJump" | "scratchMove" | "setKeyShift"; value: number }
   | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
-  | { type: "setSync" | "setQuantize" | "setKeyLock" | "scratchTouch" | "setPfl"; value: boolean }
-  | { type: "hotCue" | "hotCueDelete"; value: number }
+  | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "scratchTouch" | "setPfl"; value: boolean }
+  | { type: "hotCue" | "hotCueRelease" | "hotCueDelete"; value: number }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 

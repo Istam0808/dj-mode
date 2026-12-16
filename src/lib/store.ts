@@ -32,6 +32,15 @@ export function livePosition(deck: number, now = performance.now()): number {
   return Math.max(0, Math.min(d.duration, d.position + d.rate * dt));
 }
 
+/** Where the track runs underneath a slip action or loop roll, if any. */
+export function liveSlipPosition(deck: number, now = performance.now()): number | null {
+  const d = live.status?.decks[deck];
+  if (d?.slipPosition == null) return null;
+  if (!d.playing) return d.slipPosition;
+  const dt = Math.min((now - live.receivedAt) / 1000, 0.1);
+  return Math.min(d.duration, d.slipPosition + (1 + d.tempo) * dt);
+}
+
 export interface DeckInfo {
   trackId: number;
   meta: TrackMeta | null;
@@ -69,11 +78,14 @@ export interface Channel {
   filter: number;
 }
 
+export type PadPage = "cues" | "roll";
+
 export interface DeckUi {
   pitchRange: number;
   loopBeats: number;
   jumpBeats: number;
   vinyl: boolean;
+  padPage: PadPage;
 }
 
 export type SortKey = "title" | "artist" | "bpm" | "key" | "duration" | "genre" | "added";
@@ -122,7 +134,7 @@ export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0 })),
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,

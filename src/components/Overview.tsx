@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { api } from "../lib/api";
 import { useCanvas } from "../lib/hooks";
-import { DECK_COLORS, live, livePosition, useStore } from "../lib/store";
+import { DECK_COLORS, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
 import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
 
 /** Whole-track waveform with playhead and cue markers; click or drag to seek. */
@@ -66,6 +66,13 @@ export function Overview({ deck }: { deck: number }) {
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, w - 2, h - 2);
       }
+    }
+
+    const ghost = liveSlipPosition(deck, now);
+    if (ghost != null) {
+      ctx.fillStyle = "rgba(255,255,255,0.7)";
+      const x = Math.round(xAt(ghost));
+      for (let y = 0; y < h; y += 4) ctx.fillRect(x, y, 1, 2);
     }
 
     ctx.fillStyle = DECK_COLORS[deck];

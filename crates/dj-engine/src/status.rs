@@ -56,6 +56,9 @@ pub(crate) struct DeckStatus {
     pub quantize: AtomicBool,
     pub key_lock: AtomicBool,
     pub key_shift: AtomicF64,
+    pub slip: AtomicBool,
+    pub slip_position: AtomicF64,
+    pub roll: AtomicF64,
     pub cue: AtomicF64,
     pub hot_cues: [AtomicF64; HOT_CUES],
     pub loop_in: AtomicF64,
@@ -80,6 +83,9 @@ impl Default for DeckStatus {
             quantize: AtomicBool::new(true),
             key_lock: AtomicBool::new(false),
             key_shift: AtomicF64::new(0.0),
+            slip: AtomicBool::new(false),
+            slip_position: AtomicF64::new(f64::NAN),
+            roll: AtomicF64::new(f64::NAN),
             cue: AtomicF64::new(0.0),
             hot_cues: std::array::from_fn(|_| AtomicF64::new(f64::NAN)),
             loop_in: AtomicF64::new(f64::NAN),
@@ -149,6 +155,12 @@ pub struct DeckSnapshot {
     pub key_lock: bool,
     /// Pitch shift in semitones.
     pub key_shift: f64,
+    pub slip: bool,
+    /// Where the track will carry on when the temporary action (slip, loop
+    /// roll) ends, in seconds.
+    pub slip_position: Option<f64>,
+    /// Size of the loop roll being held, in beats.
+    pub roll: Option<f64>,
     pub cue: f64,
     pub hot_cues: Vec<Option<f64>>,
     #[serde(rename = "loop")]
@@ -194,6 +206,9 @@ impl Shared {
                     quantize: d.quantize.load(Relaxed),
                     key_lock: d.key_lock.load(Relaxed),
                     key_shift: d.key_shift.get(),
+                    slip: d.slip.load(Relaxed),
+                    slip_position: opt(d.slip_position.get()),
+                    roll: opt(d.roll.get()),
                     cue: d.cue.get(),
                     hot_cues: d.hot_cues.iter().map(|c| opt(c.get())).collect(),
                     loop_: if loop_in.is_nan() || loop_out.is_nan() {

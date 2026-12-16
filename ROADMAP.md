@@ -26,8 +26,9 @@
 
 ## Этап 2 — исполнение (в работе)
 - [x] Key Lock / Master Tempo (Signalsmith Stretch), сдвиг тональности ±12 полутонов, Key Match
-- [ ] Slip Mode, Loop Roll, Saved Loops, Slicer, CueLoop
-- [ ] Страницы пэдов: Hot Cues, Loop, Loop Roll, BeatJump, Slicer, Keycue
+- [x] Slip Mode (скретч, удерживаемые хот-кью и лупы временные), Loop Roll (1/16…8 долей, Shift — ¾)
+- [ ] Saved Loops, Slicer, CueLoop
+- [ ] Страницы пэдов: Loop, BeatJump, Slicer, Keycue (Hot Cues и Loop Roll уже есть)
 - [ ] Редактор BPM / сетки, Tap
 
 ## Этап 3 — эффекты и сэмплер

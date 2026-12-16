@@ -200,8 +200,7 @@ impl Core {
             } else if d < -0.5 {
                 d += 1.0;
             }
-            let t = self.decks[i].pos_secs() + d * fg.beat_len();
-            self.decks[i].jump_secs(t);
+            self.decks[i].shift_secs(d * fg.beat_len());
         }
     }
 

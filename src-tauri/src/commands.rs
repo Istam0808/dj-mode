@@ -78,6 +78,7 @@ pub enum DeckAction {
     SetKeyLock(bool),
     SetKeyShift(f64),
     HotCue(usize),
+    HotCueRelease(usize),
     HotCueDelete(usize),
     AutoLoop(f64),
     LoopIn,
@@ -86,7 +87,10 @@ pub enum DeckAction {
     Reloop,
     LoopHalve,
     LoopDouble,
+    LoopRoll(f64),
+    LoopRollEnd,
     BeatJump(f64),
+    SetSlip(bool),
     ScratchTouch(bool),
     ScratchMove(f64),
     SetVolume(f32),
@@ -115,6 +119,7 @@ impl From<DeckAction> for DeckCmd {
             A::SetKeyShift(st) => DeckCmd::SetKeyShift(st),
             A::SetQuantize(on) => DeckCmd::SetQuantize(on),
             A::HotCue(i) => DeckCmd::HotCue(i),
+            A::HotCueRelease(i) => DeckCmd::HotCueRelease(i),
             A::HotCueDelete(i) => DeckCmd::HotCueDelete(i),
             A::AutoLoop(b) => DeckCmd::AutoLoop(b),
             A::LoopIn => DeckCmd::LoopIn,
@@ -123,7 +128,10 @@ impl From<DeckAction> for DeckCmd {
             A::Reloop => DeckCmd::Reloop,
             A::LoopHalve => DeckCmd::LoopHalve,
             A::LoopDouble => DeckCmd::LoopDouble,
+            A::LoopRoll(b) => DeckCmd::LoopRoll(b),
+            A::LoopRollEnd => DeckCmd::LoopRollEnd,
             A::BeatJump(b) => DeckCmd::BeatJump(b),
+            A::SetSlip(on) => DeckCmd::SetSlip(on),
             A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
             A::ScratchMove(s) => DeckCmd::ScratchMove(s),
             A::SetVolume(v) => DeckCmd::SetVolume(v),
@@ -392,4 +400,21 @@ pub fn library_remove_folder(state: State<AppState>, path: String) -> library::L
 pub fn library_rescan(app: AppHandle, state: State<AppState>) {
     let folders = state.library.lock().unwrap().folders.clone();
     scan_in_background(app, folders);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(json: &str) -> DeckCmd {
+        serde_json::from_str::<DeckAction>(json).expect(json).into()
+    }
+
+    #[test]
+    fn parses_slip_and_roll_actions() {
+        assert!(matches!(cmd(r#"{"type":"setSlip","value":true}"#), DeckCmd::SetSlip(true)));
+        assert!(matches!(cmd(r#"{"type":"loopRoll","value":0.25}"#), DeckCmd::LoopRoll(b) if b == 0.25));
+        assert!(matches!(cmd(r#"{"type":"loopRollEnd"}"#), DeckCmd::LoopRollEnd));
+        assert!(matches!(cmd(r#"{"type":"hotCueRelease","value":3}"#), DeckCmd::HotCueRelease(3)));
+    }
 }
