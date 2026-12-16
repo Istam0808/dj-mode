@@ -4,7 +4,9 @@ import { api } from "../lib/api";
 import { folderName } from "../lib/format";
 import { useStore, type Source } from "../lib/store";
 import type { HistoryDay, ListView } from "../lib/types";
+import { decades, genres, parseRule, SMART, EMPTY_RULE } from "../lib/filters";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
 
 function same(a: Source, b: Source): boolean {
   if (a.kind !== b.kind) return false;
@@ -15,6 +17,10 @@ function same(a: Source, b: Source): boolean {
       return a.id === (b as typeof a).id;
     case "history":
       return a.day === (b as typeof a).day;
+    case "smart":
+      return a.id === (b as typeof a).id;
+    case "filter":
+      return a.id === (b as typeof a).id;
     default:
       return true;
   }
@@ -48,6 +54,11 @@ export function LibrarySidebar() {
   const openSource = useStore((s) => s.openSource);
   const [editing, setEditing] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [smartOpen, setSmartOpen] = useState(true);
+  const [group, setGroup] = useState<"genre" | "decade" | null>(null);
+  const [draft, setDraft] = useState<FilterDraft | null>(null);
+  const genreList = useMemo(() => genres(library.tracks), [library]);
+  const decadeList = useMemo(() => decades(library.tracks), [library]);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const loose = library.tracks.length - library.tracks.filter((t) => t.folder).length;
@@ -66,6 +77,28 @@ export function LibrarySidebar() {
       setEditing(id);
       openSource({ kind: "list", id });
     }
+  };
+
+  const filterMenu = (e: React.MouseEvent, l: ListView) => {
+    e.preventDefault();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { label: "Изменить условия…", onClick: () => setDraft({ id: l.id, name: l.name, rule: parseRule(l.rule) ?? structuredClone(EMPTY_RULE) }) },
+        { label: "Переименовать", onClick: () => setEditing(l.id) },
+        {
+          label: "Удалить фильтр",
+          separator: true,
+          danger: true,
+          onClick: async () => {
+            if (await ask(`Удалить фильтр «${l.name}»? Треки останутся в библиотеке.`, { title: "Удалить фильтр", kind: "warning" })) {
+              api.listDelete(l.id).catch(fail);
+            }
+          },
+        },
+      ],
+    });
   };
 
   const listMenu = (e: React.MouseEvent, l: ListView) => {
@@ -174,7 +207,7 @@ export function LibrarySidebar() {
           +
         </button>
       </div>
-      {lists.map((l) =>
+      {lists.filter((l) => l.kind !== "filter").map((l) =>
         editing === l.id ? (
           <RenameBox
             key={l.id}
@@ -202,6 +235,79 @@ export function LibrarySidebar() {
       )}
 
       <div className="side-head">
+        <button className="side-toggle" onClick={() => setSmartOpen(!smartOpen)}>
+          {smartOpen ? "▾" : "▸"} Умные папки
+        </button>
+        <button className="side-add" title="Новый фильтр" onClick={() => setDraft(newFilterDraft())}>
+          +
+        </button>
+      </div>
+      {smartOpen && (
+        <>
+          {SMART.map((f) => (
+            <button
+              key={f.id}
+              className={`folder ${same(source, { kind: "smart", id: f.id }) ? "on" : ""}`}
+              title={f.title}
+              onClick={() => openSource({ kind: "smart", id: f.id })}
+            >
+              <span className="folder-icon">✦</span> <span className="list-name">{f.label}</span>
+            </button>
+          ))}
+          {(
+            [
+              ["genre", "Жанры", genreList.map((g) => ({ id: `genre:${g.name}`, label: g.name, count: g.count }))],
+              ["decade", "Десятилетия", decadeList.map((d) => ({ id: `decade:${d.decade}`, label: `${d.decade}-е`, count: d.count }))],
+            ] as const
+          ).map(([key, label, items]) => (
+            <div key={key} className="side-group">
+              <button className="folder" disabled={!items.length} onClick={() => setGroup(group === key ? null : key)}>
+                <span className="folder-icon">{group === key ? "▾" : "▸"}</span> <span className="list-name">{label}</span>
+                <span className="count">{items.length || ""}</span>
+              </button>
+              {group === key &&
+                items.map((it) => (
+                  <button
+                    key={it.id}
+                    className={`folder sub ${same(source, { kind: "smart", id: it.id }) ? "on" : ""}`}
+                    onClick={() => openSource({ kind: "smart", id: it.id })}
+                  >
+                    <span className="list-name">{it.label}</span>
+                    <span className="count">{it.count}</span>
+                  </button>
+                ))}
+            </div>
+          ))}
+          {lists
+            .filter((l) => l.kind === "filter")
+            .map((l) =>
+              editing === l.id ? (
+                <RenameBox
+                  key={l.id}
+                  name={l.name}
+                  onDone={(name) => {
+                    setEditing(null);
+                    if (name && name !== l.name) api.listRename(l.id, name).catch(fail);
+                  }}
+                />
+              ) : (
+                <button
+                  key={l.id}
+                  className={`folder list-item filter ${same(source, { kind: "filter", id: l.id }) ? "on" : ""}`}
+                  onClick={() => openSource({ kind: "filter", id: l.id })}
+                  onDoubleClick={() => setDraft({ id: l.id, name: l.name, rule: parseRule(l.rule) ?? structuredClone(EMPTY_RULE) })}
+                  onContextMenu={(e) => filterMenu(e, l)}
+                  title={`${l.name}\nДвойной клик — изменить условия`}
+                >
+                  <span className="folder-icon">⚲</span>
+                  <span className="list-name">{l.name}</span>
+                </button>
+              ),
+            )}
+        </>
+      )}
+
+      <div className="side-head">
         <button className="side-toggle" onClick={() => setHistoryOpen(!historyOpen)}>
           {historyOpen ? "▾" : "▸"} История
         </button>
@@ -223,6 +329,15 @@ export function LibrarySidebar() {
 
       <AnalyzeBar />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+      {draft && (
+        <FilterEditor
+          draft={draft}
+          onClose={(id) => {
+            setDraft(null);
+            if (id != null) openSource({ kind: "filter", id });
+          }}
+        />
+      )}
     </aside>
   );
 }

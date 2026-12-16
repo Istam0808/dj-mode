@@ -149,8 +149,10 @@ export interface LibraryTrack {
 export interface ListView {
   id: number;
   name: string;
-  kind: "sidelist" | "playlist";
+  kind: "sidelist" | "playlist" | "filter";
   count: number;
+  /** A filter's rule (JSON, see filters.ts). */
+  rule: string | null;
 }
 
 /** A day with plays, "2026-12-16" in local time. */

@@ -47,6 +47,34 @@ pub fn list_create(app: AppHandle, state: State<AppState>, name: String) -> CmdR
     Ok(id)
 }
 
+/// A smart folder from a rule (JSON, as the browser writes it).
+#[tauri::command]
+pub fn filter_create(app: AppHandle, state: State<AppState>, name: String, rule: String) -> CmdResult<i64> {
+    let name = clean_name(&name)?;
+    check_rule(&rule)?;
+    let id = state.db.create_filter(&name, &rule).ok_or("Не удалось создать фильтр")?;
+    changed(&app, &state);
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn filter_update(app: AppHandle, state: State<AppState>, id: i64, name: String, rule: String) -> CmdResult<()> {
+    let name = clean_name(&name)?;
+    check_rule(&rule)?;
+    if !state.db.set_filter(id, &name, &rule) {
+        return Err("Фильтр не найден".into());
+    }
+    changed(&app, &state);
+    Ok(())
+}
+
+fn check_rule(rule: &str) -> CmdResult<()> {
+    if rule.len() > 64 * 1024 || serde_json::from_str::<serde_json::Value>(rule).map(|v| !v.is_object()).unwrap_or(true) {
+        return Err("Неверное правило фильтра".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_rename(app: AppHandle, state: State<AppState>, id: i64, name: String) -> CmdResult<()> {
     let name = clean_name(&name)?;

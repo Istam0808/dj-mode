@@ -159,6 +159,8 @@ pub fn run() {
             lists::lists_get,
             lists::list_create,
             lists::list_rename,
+            lists::filter_create,
+            lists::filter_update,
             lists::list_delete,
             lists::list_paths,
             lists::list_add,

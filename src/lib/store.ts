@@ -134,7 +134,21 @@ export type Source =
   | { kind: "all" }
   | { kind: "folder"; path: string }
   | { kind: "list"; id: number }
-  | { kind: "history"; day: string };
+  | { kind: "history"; day: string }
+  /** A built-in smart folder (filters.ts SMART id, "genre:…", "decade:…"). */
+  | { kind: "smart"; id: string }
+  /** A smart folder the DJ made (a list of kind "filter"). */
+  | { kind: "filter"; id: number };
+
+/** Quick filters above the track list. */
+export interface QuickFilters {
+  /** BPM within 4% of the deck being mixed into. */
+  bpm: boolean;
+  /** Key compatible with it. */
+  key: boolean;
+  /** Not heard in this session. */
+  fresh: boolean;
+}
 
 /** A file of a playlist or of the history, in order. */
 export interface SourceItem {
@@ -180,6 +194,7 @@ interface State {
   refreshSource(): void;
   lists: ListView[];
   historyDays: HistoryDay[];
+  quick: QuickFilters;
   sort: { key: SortKey; desc: boolean };
   /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
@@ -243,11 +258,11 @@ export const useStore = create<State>()((set, get) => ({
   source: { kind: "all" },
   sourceItems: null,
   openSource(src) {
-    const ordered = src.kind === "list" || src.kind === "history";
+    const ordered = src.kind !== "all" && src.kind !== "folder";
     const sort = get().sort;
     set({
       source: src,
-      sourceItems: ordered ? [] : null,
+      sourceItems: src.kind === "list" || src.kind === "history" ? [] : null,
       sort: ordered ? { key: "pos", desc: false } : sort.key === "pos" ? { key: "artist", desc: false } : sort,
       selection: [],
     });
@@ -264,6 +279,7 @@ export const useStore = create<State>()((set, get) => ({
   },
   lists: [],
   historyDays: [],
+  quick: { bpm: false, key: false, fresh: false },
   sort: { key: "artist", desc: false },
   selected: null,
   selection: [],
@@ -475,7 +491,7 @@ export async function startBridge() {
   await listen<ListView[]>("lists-changed", (e) => {
     const s = useStore.getState();
     useStore.setState({ lists: e.payload });
-    if (s.source.kind === "list" && !e.payload.some((l) => l.id === (s.source as { id: number }).id)) {
+    if ((s.source.kind === "list" || s.source.kind === "filter") && !e.payload.some((l) => l.id === (s.source as { id: number }).id)) {
       s.openSource({ kind: "all" });
     }
   });

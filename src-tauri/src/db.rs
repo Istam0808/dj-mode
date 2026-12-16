@@ -74,9 +74,11 @@ const MIGRATIONS: &[&str] = &[
 pub struct ListView {
     pub id: i64,
     pub name: String,
-    /// "sidelist" or "playlist".
+    /// "sidelist", "playlist" or "filter".
     pub kind: String,
     pub count: u32,
+    /// A filter's rule (JSON, read by the browser).
+    pub rule: Option<String>,
 }
 
 /// One play: the file and when it came in (Unix seconds).
@@ -335,10 +337,12 @@ impl Db {
     pub fn lists(&self) -> Vec<ListView> {
         self.run("lists", |c| {
             c.prepare(
-                "SELECT l.id, l.name, l.kind, (SELECT COUNT(*) FROM list_items i WHERE i.list = l.id)
+                "SELECT l.id, l.name, l.kind, (SELECT COUNT(*) FROM list_items i WHERE i.list = l.id), l.rule
                  FROM lists l ORDER BY l.kind != 'sidelist', l.pos, l.id",
             )?
-            .query_map([], |r| Ok(ListView { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, count: r.get(3)? }))?
+            .query_map([], |r| {
+                Ok(ListView { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, count: r.get(3)?, rule: r.get(4)? })
+            })?
             .collect()
         })
         .unwrap_or_default()
@@ -357,6 +361,24 @@ impl Db {
             )?;
             Ok(c.last_insert_rowid())
         })
+    }
+
+    /// A smart folder: a rule the browser applies to the whole library.
+    pub fn create_filter(&self, name: &str, rule: &str) -> Option<i64> {
+        self.run("create filter", |c| {
+            c.execute(
+                "INSERT INTO lists (name, kind, rule, pos, created) VALUES (?1, 'filter', ?2, (SELECT COALESCE(MAX(pos), 0) + 1 FROM lists), ?3)",
+                params![name, rule, library::now()],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    pub fn set_filter(&self, id: i64, name: &str, rule: &str) -> bool {
+        self.run("set filter", |c| {
+            c.execute("UPDATE lists SET name = ?2, rule = ?3 WHERE id = ?1 AND kind = 'filter'", params![id, name, rule])
+        })
+        .is_some_and(|n| n > 0)
     }
 
     /// Rename a playlist (not the Sidelist).
@@ -400,6 +422,10 @@ impl Db {
     pub fn list_add(&self, id: i64, paths: &[String]) -> usize {
         self.run("add to list", |c| {
             let tx = c.transaction()?;
+            let kind: Option<String> = tx.query_row("SELECT kind FROM lists WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+            if !matches!(kind.as_deref(), Some("playlist" | "sidelist")) {
+                return Ok(0);
+            }
             let mut have: HashSet<String> = list_paths(&tx, id)?.into_iter().collect();
             let fresh: Vec<&String> = paths.iter().filter(|p| have.insert((*p).clone())).collect();
             {
@@ -636,6 +662,14 @@ pub(crate) mod tests {
         assert!(db.delete_list(id));
         assert!(db.list_paths(id).is_empty(), "items go with the list");
         assert_eq!(db.lists().len(), 1);
+
+        let f = db.create_filter("House", r#"{"match":"all","conditions":[]}"#).unwrap();
+        assert_eq!(db.list_add(f, &p(&["/a"])), 0, "a filter holds no files");
+        assert!(db.set_filter(f, "Deep", "{}"));
+        assert!(!db.set_filter(side, "x", "{}"));
+        let l = db.lists().into_iter().find(|l| l.id == f).unwrap();
+        assert_eq!((l.name.as_str(), l.kind.as_str(), l.rule.as_deref()), ("Deep", "filter", Some("{}")));
+        assert_eq!(db.list_add(12345, &p(&["/a"])), 0, "no such list");
     }
 
     #[test]

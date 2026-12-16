@@ -2270,6 +2270,101 @@ button.folder {
   color: var(--text);
 }
 
+.folder.sub {
+  padding-left: 26px;
+  min-height: 24px;
+  font-size: 12px;
+}
+
+.folder:disabled {
+  opacity: 0.5;
+}
+
+.list-item.filter .folder-icon {
+  color: var(--yellow);
+}
+
+.quick-chips {
+  display: flex;
+  gap: 4px;
+}
+
+.chip {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chip:hover {
+  color: var(--text);
+  border-color: var(--dim);
+}
+
+.chip.on {
+  border-color: var(--green);
+  background: rgba(62, 224, 143, 0.14);
+  color: var(--green);
+}
+
+.text-input {
+  height: 32px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.text-input:focus {
+  border-color: var(--dim);
+}
+
+.filter-match {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.filter-conds {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.filter-cond {
+  display: grid;
+  grid-template-columns: 190px 190px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.filter-cond:has(input + input) {
+  grid-template-columns: 190px 190px minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+
+.filter-add {
+  align-self: flex-start;
+}
+
+.filter-found {
+  margin-right: auto;
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .rename-box {
   height: 28px;
   min-height: 28px;

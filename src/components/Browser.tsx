@@ -3,8 +3,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
-import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey, type SourceItem } from "../lib/store";
-import type { LibraryTrack } from "../lib/types";
+import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
+import { DECK_COLORS, DECK_NAMES, live, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
+import type { LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { LibrarySidebar } from "./LibrarySidebar";
 
@@ -101,8 +102,15 @@ function useReference() {
 }
 
 /** The rows a source shows, before search and sorting. */
-function sourceRows(library: LibraryTrack[], items: SourceItem[] | null, folder: string | null): Row[] {
+function sourceRows(library: LibraryTrack[], items: SourceItem[] | null, source: Source, lists: ListView[], ref: Reference | null): Row[] {
+  const now = Date.now() / 1000;
+  if (source.kind === "smart") return smartTracks(source.id, library, { now, ref }).map((t, pos) => ({ t, pos }));
+  if (source.kind === "filter") {
+    const rule = parseRule(lists.find((l) => l.id === source.id)?.rule);
+    return rule ? applyRule(library, rule, now).map((t, pos) => ({ t, pos })) : [];
+  }
   if (!items) {
+    const folder = source.kind === "folder" ? source.path : null;
     const out: Row[] = [];
     library.forEach((t, i) => {
       if (folder == null || t.folder === folder) out.push({ t, pos: i });
@@ -134,21 +142,29 @@ export function Browser() {
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(300);
   const [dropBefore, setDropBefore] = useState<string | null>(null);
+  const quick = useStore((s) => s.quick);
+  const decks = useStore((s) => s.decks);
   const listId = source.kind === "list" ? source.id : null;
-  const ordered = items != null;
+  const ordered = source.kind !== "all" && source.kind !== "folder";
   const sessionStart = Date.now() / 1000 - SESSION_SECS;
+  // What "compatible" is measured against: the playing deck, else a loaded one.
+  const loaded = decks.find((d) => d.bpm);
+  const refBpm = reference ? reference.bpm : (loaded?.bpm ?? null);
+  const refKey = reference ? reference.camelot : (loaded?.camelot ?? null);
 
   const rows = useMemo(() => {
+    const ref = refBpm || refKey ? { bpm: refBpm, camelot: refKey } : null;
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    let out = sourceRows(library.tracks, items, source.kind === "folder" ? source.path : null);
+    let out = sourceRows(library.tracks, items, source, lists, ref);
     if (words.length) {
       out = out.filter(({ t }) => {
         const hay = `${t.title} ${t.artist} ${t.album} ${t.genre} ${t.camelot ?? ""} ${t.key ?? ""}`.toLowerCase();
         return words.every((w) => hay.includes(w));
       });
     }
+    out = quickFilter(out, quick, ref);
     return [...out].sort((a, b) => compare(a, b, sort.key) * (sort.desc ? -1 : 1));
-  }, [library, items, source, search, sort]);
+  }, [library, items, source, lists, search, sort, quick, refBpm, refKey]);
   const tracks = useMemo(() => rows.map((r) => r.t), [rows]);
 
   // Expose the visible list for keyboard navigation.
@@ -282,11 +298,13 @@ export function Browser() {
   };
 
   const title =
-    source.kind === "list"
+    source.kind === "list" || source.kind === "filter"
       ? lists.find((l) => l.id === source.id)?.name
       : source.kind === "history"
         ? "История"
-        : null;
+        : source.kind === "smart"
+          ? smartLabel(source.id)
+          : null;
 
   return (
     <section className="browser">
@@ -308,13 +326,14 @@ export function Browser() {
               }
             }}
           />
+          <QuickChips hasRef={!!(refBpm || refKey)} />
           <span className="tracks-count">{rows.length} треков</span>
         </div>
         <div className="tracks-head">
           {ordered && (
             <button
               className={`th c-pos ${sort.key === "pos" ? "sorted" : ""}`}
-              title={source.kind === "history" ? "Когда прозвучал" : "Порядок в плейлисте"}
+              title={source.kind === "history" ? "Когда прозвучал" : source.kind === "list" ? "Порядок в плейлисте" : "Порядок фильтра"}
               onClick={() => useStore.setState({ sort: { key: "pos", desc: sort.key === "pos" ? !sort.desc : false } })}
             >
               {source.kind === "history" ? "Когда" : "#"}
@@ -347,6 +366,10 @@ export function Browser() {
                 <p>Ничего не найдено</p>
               ) : source.kind === "list" ? (
                 <p className="hint">Перетащите сюда треки или выберите «Добавить в плейлист» в меню трека</p>
+              ) : source.kind === "smart" && source.id === "compatible" && !(refBpm && refKey) ? (
+                <p className="hint">Загрузите трек с BPM и тональностью — здесь появятся подходящие к нему</p>
+              ) : Object.values(quick).some(Boolean) ? (
+                <p>Ничего не осталось после быстрых фильтров</p>
               ) : (
                 <p>Пусто</p>
               )}
@@ -416,6 +439,43 @@ export function Browser() {
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
     </section>
+  );
+}
+
+/** Narrow rows by the quick filters (against the deck being mixed into). */
+function quickFilter(rows: Row[], q: QuickFilters, ref: Reference | null): Row[] {
+  if (!q.bpm && !q.key && !q.fresh) return rows;
+  const since = Date.now() / 1000 - SESSION_SECS;
+  return rows.filter(({ t }) => {
+    if (q.bpm && !(ref?.bpm && t.bpm && Math.abs(t.bpm / ref.bpm - 1) < 0.04)) return false;
+    if (q.key && !(ref?.camelot && keysCompatible(t.camelot, ref.camelot))) return false;
+    if (q.fresh && t.lastPlayed != null && t.lastPlayed >= since) return false;
+    return true;
+  });
+}
+
+/** Toggle chips for the quick filters. */
+function QuickChips({ hasRef }: { hasRef: boolean }) {
+  const quick = useStore((s) => s.quick);
+  const toggle = (k: keyof QuickFilters) => useStore.setState({ quick: { ...quick, [k]: !quick[k] } });
+  const chips: { k: keyof QuickFilters; label: string; title: string; needsRef: boolean }[] = [
+    { k: "bpm", label: "≈ BPM", title: "Только с темпом в пределах 4% от играющей деки", needsRef: true },
+    { k: "key", label: "Тон", title: "Только с тональностью, совместимой с играющей декой", needsRef: true },
+    { k: "fresh", label: "Не звучали", title: "Скрыть треки, которые уже звучали в этой сессии", needsRef: false },
+  ];
+  return (
+    <div className="quick-chips">
+      {chips.map((c) => (
+        <button
+          key={c.k}
+          className={`chip ${quick[c.k] ? "on" : ""}`}
+          title={c.needsRef && !hasRef ? `${c.title} (сначала загрузите трек)` : c.title}
+          onClick={() => toggle(c.k)}
+        >
+          {c.label}
+        </button>
+      ))}
+    </div>
   );
 }
 

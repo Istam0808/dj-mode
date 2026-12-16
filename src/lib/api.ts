@@ -86,6 +86,13 @@ export const api = {
   listCreate(name: string) {
     return invoke<number>("list_create", { name });
   },
+  /** `rule`: a filters.ts Rule as JSON. */
+  filterCreate(name: string, rule: string) {
+    return invoke<number>("filter_create", { name, rule });
+  },
+  filterUpdate(id: number, name: string, rule: string) {
+    return invoke<void>("filter_update", { id, name, rule });
+  },
   listRename(id: number, name: string) {
     return invoke<void>("list_rename", { id, name });
   },
