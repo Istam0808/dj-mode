@@ -234,6 +234,28 @@ impl Midi {
         list
     }
 
+    /// Output port names (for the clock).
+    pub fn outputs(&self) -> Vec<String> {
+        let mut list: Vec<String> = self.ports.lock().unwrap().outputs.keys().cloned().collect();
+        list.sort();
+        list
+    }
+
+    /// Send messages to these outputs, by exact name.
+    pub fn send_raw(&self, outputs: &[String], messages: &[&[u8]]) {
+        if outputs.is_empty() || messages.is_empty() {
+            return;
+        }
+        let mut p = self.ports.lock().unwrap();
+        for name in outputs {
+            if let Some(out) = p.outputs.get_mut(name) {
+                for m in messages {
+                    let _ = out.send(m);
+                }
+            }
+        }
+    }
+
     /// Send lights: to the named device, or to every device for "".
     pub fn send(&self, messages: &[(String, [u8; 3])]) {
         if messages.is_empty() {

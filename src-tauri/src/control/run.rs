@@ -183,6 +183,8 @@ pub enum Effect {
     Mixer(MixerAction),
     Shown(Shown),
     Ui(Ui),
+    /// MIDI clock: start (on the next bar) or stop.
+    Clock(bool),
 }
 
 /// What to do when the button that ran a script is let go.
@@ -628,6 +630,7 @@ impl Run<'_> {
                 self.emit(Effect::Ui(Ui::Sampler { deck: d, index, down: true }));
                 self.release.push(Release::Effect(Effect::Ui(Ui::Sampler { deck: d, index, down: false })));
             }
+            "clock" if press => self.emit(Effect::Clock(args.first().and_then(Arg::word) != Some("stop"))),
             "browse" => {
                 let by = match (args.first().and_then(Arg::num), self.input) {
                     (Some(n), Input::Press) => n,

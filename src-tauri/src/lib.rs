@@ -67,6 +67,8 @@ pub struct AppState {
     pub control: Mutex<control::Runtime>,
     /// MIDI devices (their ports; the mapping is in `control`).
     pub midi: control::midi::Midi,
+    pub clock: control::clock::Clock,
+    pub osc: control::osc::Osc,
     /// When the app started (a clock for timeouts).
     pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
@@ -111,6 +113,7 @@ pub fn run() {
             automix.automix.settings = settings.automix.cleaned();
             let db = db::Db::open(&data);
             let sampler = sampler::SamplerState::load(&data);
+            let sync = control::SyncSettings::load(&data);
             let folders = db.folders();
 
             let engine = Engine::new();
@@ -134,6 +137,8 @@ pub fn run() {
                 automix: Mutex::new(automix),
                 control: Mutex::new(control::Runtime::load(&data)),
                 midi: control::midi::Midi::default(),
+                clock: control::clock::Clock::new(sync.clock),
+                osc: control::osc::Osc::new(sync.osc),
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
@@ -141,6 +146,8 @@ pub fn run() {
             });
             sampler::activate(app.handle());
             control::midi::start(app.handle().clone());
+            control::clock::start(app.handle().clone());
+            control::osc::start(app.handle().clone());
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
@@ -207,6 +214,9 @@ pub fn run() {
             control::midi_maps_set,
             control::midi_learn,
             control::midi_watch,
+            control::sync_get,
+            control::sync_set,
+            control::clock_start,
             import::import_sources,
             import::import_preview,
             import::import_library,

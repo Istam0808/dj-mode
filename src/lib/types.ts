@@ -495,3 +495,40 @@ export interface MidiIncoming {
   value: number;
   down: boolean;
 }
+
+export type ClockLeader = "auto" | "a" | "b";
+
+export interface ClockSettings {
+  enabled: boolean;
+  /** MIDI outputs the clock goes to. */
+  outputs: string[];
+  /** Mac: the "DJ Mode Clock" port other apps listen to. */
+  virtualPort: boolean;
+  leader: ClockLeader;
+  /** Start and Stop together with the leading deck. */
+  follow: boolean;
+  delayMs: number;
+}
+
+export interface OscSettings {
+  enabled: boolean;
+  port: number;
+  localOnly: boolean;
+  /** Empty: back to whoever sent the last message. */
+  feedbackHost: string;
+  feedbackPort: number;
+}
+
+export interface SyncSettings {
+  clock: ClockSettings;
+  osc: OscSettings;
+}
+
+export interface SyncView {
+  settings: SyncSettings;
+  outputs: string[];
+  clock: { enabled: boolean; bpm: number; deck: number | null; running: boolean; starting: boolean; error: string | null };
+  osc: { listening: string | null; error: string | null; sender: string | null };
+  ip: string | null;
+  virtualPort: boolean;
+}

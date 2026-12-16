@@ -5,12 +5,15 @@
 //! pages) goes to it as `control-ui` events, and mixer values the window
 //! shows come back to it as `control-mixer`.
 
+pub mod clock;
 pub mod midi;
+pub mod osc;
 pub mod run;
 pub mod script;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use dj_engine::{DeckSnapshot, EngineSnapshot, FX_SLOTS, HOT_CUES, SAVED_LOOPS};
@@ -114,6 +117,21 @@ pub fn default_pads() -> Vec<UserPad> {
 
 const FILE: &str = "controls.json";
 const MIDI_FILE: &str = "midi.json";
+const SYNC_FILE: &str = "sync.json";
+
+/// MIDI clock and OSC settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncSettings {
+    pub clock: clock::ClockSettings,
+    pub osc: osc::OscSettings,
+}
+
+impl SyncSettings {
+    pub fn load(dir: &Path) -> SyncSettings {
+        std::fs::read(dir.join(SYNC_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+}
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +163,10 @@ pub struct Runtime {
     faders: HashMap<String, midi::Fader>,
     /// Lights as the devices last got them.
     leds: HashMap<String, bool>,
+    /// OSC addresses that get state back, and what they got last.
+    osc_seen: Vec<osc::Command>,
+    osc_sent: osc::Sent,
+    osc_to: Option<std::net::SocketAddr>,
 }
 
 impl Runtime {
@@ -166,7 +188,74 @@ impl Runtime {
             midi_maps: Vec::new(),
             faders: HashMap::new(),
             leds: HashMap::new(),
+            osc_seen: Vec::new(),
+            osc_sent: HashMap::new(),
+            osc_to: None,
         }
+    }
+
+    /// A message from OSC.
+    pub fn osc_in(&mut self, cmd: &osc::Command) -> Vec<Effect> {
+        if cmd.feedback.is_some() && !self.osc_seen.iter().any(|c| c.id == cmd.id) {
+            if self.osc_seen.len() >= 256 {
+                self.osc_seen.remove(0);
+            }
+            self.osc_seen.push(cmd.clone());
+        }
+        // Send the real state back even if it did not change: a toggle on
+        // a tablet flips itself and must be put right.
+        self.osc_sent.remove(cmd.id.trim_start_matches("osc:"));
+        match cmd.act {
+            osc::Act::Tap => {
+                let mut out = self.press(&cmd.id, &cmd.script, cmd.deck, Input::Press);
+                out.extend(self.release(&cmd.id));
+                out
+            }
+            osc::Act::Press => self.press(&cmd.id, &cmd.script, cmd.deck, Input::Press),
+            osc::Act::Release => self.release(&cmd.id),
+            osc::Act::Input(i) => self.press(&cmd.id, &cmd.script, cmd.deck, i),
+        }
+    }
+
+    /// State for OSC that changed since it was last sent to `to`.
+    pub fn osc_feedback(&mut self, to: std::net::SocketAddr, info: &[osc::DeckInfo]) -> Vec<(String, rosc::OscType)> {
+        if self.osc_to != Some(to) {
+            self.osc_to = Some(to);
+            self.osc_sent.clear();
+        }
+        let mut all = osc::info_messages(info);
+        for c in self.osc_seen.clone() {
+            let Some(stmt) = self.parsed(&c.show) else { continue };
+            let v = match c.feedback {
+                Some(osc::Feedback::Level) => run::position(&self.world, &stmt, c.deck),
+                Some(osc::Feedback::Light) => run::light(&self.world, &stmt, c.deck).map(|on| if on { 1.0 } else { 0.0 }),
+                None => None,
+            };
+            if let Some(v) = v {
+                let addr = c.id.trim_start_matches("osc:").to_string();
+                all.push((addr, rosc::OscType::Float(((v * 1000.0).round() / 1000.0) as f32)));
+            }
+        }
+        all.retain(|(addr, v)| {
+            if self.osc_sent.get(addr) == Some(v) {
+                return false;
+            }
+            self.osc_sent.insert(addr.clone(), v.clone());
+            true
+        });
+        all
+    }
+
+    /// How loud each deck is in the mix: its fader and its crossfader side.
+    fn gains(&self) -> Vec<f64> {
+        let m = &self.world.mirror;
+        let x = m.crossfader as f64;
+        (0..UI_DECKS)
+            .map(|d| {
+                let side = if d == 0 { (1.0 - x).min(1.0) } else { (1.0 + x).min(1.0) };
+                m.decks[d].volume as f64 * side.max(0.0)
+            })
+            .collect()
     }
 
     /// A message from a device: run what is mapped to it.
@@ -281,6 +370,7 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
             }
             Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
             Effect::Shown(s) => shown.push(s),
+            Effect::Clock(start) => st.clock.request(start),
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);
             }
@@ -324,8 +414,35 @@ fn view(s: &DeckSnapshot) -> DeckView {
 
 /// From the status thread: follow the engine, let go of idle jogs.
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
+    static TICKS: AtomicU64 = AtomicU64::new(0);
     let st = app.state::<AppState>();
-    let (effects, lights, leds) = {
+    // OSC state about 20 times a second, to whoever listens; all of it
+    // every 5 s, for a tablet that started listening later.
+    let n = TICKS.fetch_add(1, Ordering::Relaxed);
+    let osc_to = if n.is_multiple_of(3) { st.osc.target() } else { None };
+    let info: Vec<osc::DeckInfo> = match osc_to {
+        Some(_) => {
+            let slots = st.decks.lock().unwrap();
+            snap.decks
+                .iter()
+                .take(UI_DECKS)
+                .enumerate()
+                .map(|(i, d)| {
+                    let meta = slots.get(i).and_then(|s| s.meta.as_ref());
+                    osc::DeckInfo {
+                        title: meta.map(|m| m.title.clone()).unwrap_or_default(),
+                        artist: meta.map(|m| m.artist.clone()).unwrap_or_default(),
+                        bpm: d.bpm.filter(|_| d.loaded).map_or(0.0, |b| b * (1.0 + d.tempo)),
+                        position: d.position,
+                        duration: d.duration,
+                        playing: d.playing,
+                    }
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let (effects, lights, leds, gains, feedback) = {
         let mut rt = st.control.lock().unwrap();
         let w = &mut rt.world;
         for (v, s) in w.decks.iter_mut().zip(&snap.decks) {
@@ -342,9 +459,18 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             rt.lights = lights.clone();
         }
         let leds = rt.midi_leds();
-        (effects, changed.then_some(lights), leds)
+        let gains = rt.gains();
+        if n.is_multiple_of(300) {
+            rt.osc_sent.clear();
+        }
+        let feedback = osc_to.map(|to| (to, rt.osc_feedback(to, &info)));
+        (effects, changed.then_some(lights), leds, gains, feedback)
     };
     st.midi.send(&leds);
+    clock::follow(app, &snap.decks, &gains);
+    if let Some((to, messages)) = feedback {
+        st.osc.send(to, messages);
+    }
     apply(app, effects);
     if let Some(l) = lights {
         let _ = app.emit("control-pad-lights", l);
@@ -563,6 +689,68 @@ pub fn midi_maps_set(app: AppHandle, state: State<AppState>, maps: Vec<MidiMap>)
     Ok(())
 }
 
+// ---------------------------------------------------- MIDI clock, OSC --
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncView {
+    settings: SyncSettings,
+    /// MIDI outputs the clock can go to.
+    outputs: Vec<String>,
+    clock: clock::ClockStatus,
+    osc: osc::OscStatus,
+    /// This computer in the local network.
+    ip: Option<String>,
+    /// A virtual MIDI port can be made here (Mac).
+    virtual_port: bool,
+}
+
+#[tauri::command]
+pub fn sync_get(state: State<AppState>) -> SyncView {
+    SyncView {
+        settings: SyncSettings { clock: state.clock.settings.lock().unwrap().clone(), osc: state.osc.settings.lock().unwrap().clone() },
+        outputs: state.midi.outputs(),
+        clock: state.clock.status.lock().unwrap().clone(),
+        osc: state.osc.status.lock().unwrap().clone(),
+        ip: osc::local_ip(),
+        virtual_port: cfg!(target_os = "macos"),
+    }
+}
+
+#[tauri::command]
+pub fn sync_set(state: State<AppState>, settings: SyncSettings) -> CmdResult<()> {
+    let o = &settings.osc;
+    if o.port < 1024 || o.feedback_port < 1024 {
+        return Err("Порты OSC — от 1024 до 65535".into());
+    }
+    let host = o.feedback_host.trim();
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") && host.parse::<std::net::IpAddr>().is_err() {
+        return Err(format!("«{host}» — не IP-адрес (например, 192.168.1.20)"));
+    }
+    if !(-500.0..=500.0).contains(&settings.clock.delay_ms) {
+        return Err("Задержка клока — от −500 до 500 мс".into());
+    }
+    let b = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(state.paths.data.join(SYNC_FILE), b).map_err(|e| format!("Не удалось сохранить: {e}"))?;
+    *state.clock.settings.lock().unwrap() = settings.clock;
+    let osc_changed = {
+        let mut cur = state.osc.settings.lock().unwrap();
+        let changed = *cur != settings.osc;
+        *cur = settings.osc;
+        changed
+    };
+    if osc_changed {
+        state.osc.changed();
+    }
+    Ok(())
+}
+
+/// Start the MIDI clock on the next bar (or stop it).
+#[tauri::command]
+pub fn clock_start(state: State<AppState>, start: bool) {
+    state.clock.request(start);
+}
+
 /// The next message goes to the window (`midi-in`) instead of a script.
 #[tauri::command]
 pub fn midi_learn(state: State<AppState>, on: bool) {
@@ -627,6 +815,34 @@ mod tests {
         assert!(!rt.midi_leds().is_empty());
         check_midi(&rt.midi_maps).unwrap();
         assert!(check_midi(&[map(Kind::Cc, 200, Mode::Fader, "volume")]).is_err());
+    }
+
+    #[test]
+    fn osc_round_trip() {
+        use rosc::OscType;
+        let mut rt = Runtime::new(default_keymap(), default_pads());
+        rt.world.decks[0].loaded = true;
+        let to: std::net::SocketAddr = "127.0.0.1:9001".parse().unwrap();
+        let play = osc::command("/dj/a/play", &[]).unwrap();
+        assert_eq!(rt.osc_in(&play), [Effect::Deck(0, crate::commands::DeckAction::TogglePlay)]);
+        let vol = osc::command("/dj/b/volume", &[OscType::Float(0.5)]).unwrap();
+        assert_eq!(rt.osc_in(&vol).len(), 2, "the engine and the window");
+        let first = rt.osc_feedback(to, &[osc::DeckInfo::default(), osc::DeckInfo::default()]);
+        let get = |l: &[(String, OscType)], k: &str| l.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
+        assert_eq!(get(&first, "/dj/a/play"), Some(OscType::Float(0.0)));
+        assert_eq!(get(&first, "/dj/a/title"), Some(OscType::String(String::new())));
+        assert!(rt.osc_feedback(to, &[osc::DeckInfo::default(), osc::DeckInfo::default()]).is_empty(), "only changes");
+        // A toggle on the tablet sent 0 while PFL is off: it gets 0 back.
+        let set = osc::command("/dj/a/pfl/set", &[OscType::Float(0.0)]).unwrap();
+        rt.osc_in(&set);
+        assert_eq!(rt.osc_feedback(to, &[osc::DeckInfo::default(), osc::DeckInfo::default()]), [("/dj/a/pfl/set".to_string(), OscType::Float(0.0))]);
+        rt.world.decks[0].playing = true;
+        assert_eq!(rt.osc_feedback(to, &[osc::DeckInfo::default(), osc::DeckInfo::default()]), [("/dj/a/play".to_string(), OscType::Float(1.0))]);
+        let other: std::net::SocketAddr = "127.0.0.1:9100".parse().unwrap();
+        assert!(rt.osc_feedback(other, &[osc::DeckInfo::default(), osc::DeckInfo::default()]).len() > 10, "a new listener gets everything");
+        // The clock from a script.
+        assert_eq!(rt.press("k", "clock stop", 0, Input::Press), [Effect::Clock(false)]);
+        assert_eq!(rt.press("k2", "clock start", 0, Input::Press), [Effect::Clock(true)]);
     }
 
     #[test]

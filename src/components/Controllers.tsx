@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
-import type { MidiIncoming, MidiKind, MidiMap, MidiMode } from "../lib/types";
+import type { MidiIncoming, MidiKind, MidiMap, MidiMode, SyncSettings, SyncView } from "../lib/types";
 import { ScriptDocs, ScriptField } from "./ScriptField";
 
 const MODES: { id: MidiMode; label: string; help: string }[] = [
@@ -59,6 +59,40 @@ export function Controllers() {
 }
 
 function ControllersModal() {
+  const [tab, setTab] = useState<"map" | "sync">("map");
+  const [dirty, setDirty] = useState({ map: false, sync: false });
+  const close = () => useStore.setState({ midiOpen: false });
+  const markMap = useCallback((d: boolean) => setDirty((x) => (x.map === d ? x : { ...x, map: d })), []);
+  const markSync = useCallback((d: boolean) => setDirty((x) => (x.sync === d ? x : { ...x, sync: d })), []);
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && !dirty.map && !dirty.sync && close()}>
+      <div className="modal wide controllers">
+        <header>
+          <div className="modal-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "map"} className={tab === "map" ? "on" : ""} onClick={() => setTab("map")}>
+              Контроллеры MIDI{dirty.map ? " •" : ""}
+            </button>
+            <button role="tab" aria-selected={tab === "sync"} className={tab === "sync" ? "on" : ""} onClick={() => setTab("sync")}>
+              MIDI Clock и OSC{dirty.sync ? " •" : ""}
+            </button>
+          </div>
+          <button className="icon-btn" onClick={close}>
+            ×
+          </button>
+        </header>
+        {/* Both stay mounted, so switching keeps unsaved edits. */}
+        <div className="modal-tab" hidden={tab !== "map"}>
+          <MappingTab onClose={close} onDirty={markMap} />
+        </div>
+        <div className="modal-tab" hidden={tab !== "sync"}>
+          <SyncTab onClose={close} onDirty={markSync} active={tab === "sync"} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: boolean): void }) {
   const devices = useStore((s) => s.midiDevices);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [saved, setSaved] = useState<string>("");
@@ -69,8 +103,6 @@ function ControllersModal() {
   const learnRef = useRef(learning);
   learnRef.current = learning;
   const listEnd = useRef<HTMLDivElement>(null);
-
-  const close = () => useStore.setState({ midiOpen: false });
 
   useEffect(() => {
     api.midiMapsGet().then((maps) => {
@@ -123,6 +155,7 @@ function ControllersModal() {
 
   const maps = rows?.map((r) => ({ ...r.map, script: r.map.script.trim(), label: r.map.label.trim() })) ?? [];
   const dirty = rows !== null && JSON.stringify(maps) !== saved;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
   const ok = rows !== null && rows.every((r) => r.valid && r.map.script.trim());
   const save = async () => {
     setError(null);
@@ -139,82 +172,74 @@ function ControllersModal() {
   const absent = [...new Set((rows ?? []).map((r) => r.map.device).filter((d) => d && !known.has(d)))];
 
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && !dirty && close()}>
-      <div className="modal wide controllers">
-        <header>
-          <h2>Контроллеры MIDI</h2>
-          <button className="icon-btn" onClick={close}>
-            ×
-          </button>
-        </header>
-        <div className="midi-devices">
-          {devices.length ? (
-            devices.map((d) => (
-              <span key={d.name} className="midi-device" title={d.output ? "Подключено, подсветка работает" : "Подключено, без обратной связи (подсветки)"}>
-                <i className="dot on" />
-                {d.name}
-                {d.output && <small>свет</small>}
-              </span>
-            ))
-          ) : (
-            <span className="hint">Нет подключённых MIDI-устройств. Подключите контроллер — он появится здесь сам.</span>
-          )}
-          {absent.map((d) => (
-            <span key={d} className="midi-device off" title="Есть в маппинге, но сейчас не подключено">
-              <i className="dot" />
-              {d}
+    <>
+      <div className="midi-devices">
+        {devices.length ? (
+          devices.map((d) => (
+            <span key={d.name} className="midi-device" title={d.output ? "Подключено, подсветка работает" : "Подключено, без обратной связи (подсветки)"}>
+              <i className="dot on" />
+              {d.name}
+              {d.output && <small>свет</small>}
             </span>
-          ))}
-        </div>
-        <div className="midi-toolbar">
-          <button className={`small primary ${learning === "new" ? "learning" : ""}`} onClick={() => learn(learning === "new" ? null : "new")}>
-            {learning === "new" ? "Нажмите кнопку или двиньте ручку… (отмена)" : "+ Выучить"}
-          </button>
-          <button className="small" onClick={add}>
-            + Строка
-          </button>
-          <span className="midi-monitor" title="Последнее сообщение с контроллера">
-            {last ? `${last.device}: ${describeMessage(last)} = ${last.value}${last.kind === "note" && !last.down ? " (отпущена)" : ""}` : "Сообщений пока нет"}
+          ))
+        ) : (
+          <span className="hint">Нет подключённых MIDI-устройств. Подключите контроллер — он появится здесь сам.</span>
+        )}
+        {absent.map((d) => (
+          <span key={d} className="midi-device off" title="Есть в маппинге, но сейчас не подключено">
+            <i className="dot" />
+            {d}
           </span>
-        </div>
-        <div className="midi-rows">
-          {rows === null ? null : rows.length === 0 ? (
-            <p className="hint">
-              Маппинга пока нет. Нажмите «Выучить» и троньте кнопку, фейдер или ручку на контроллере — появится строка, останется написать, что она делает
-              (например, <code>play</code> или <code>volume</code>).
-            </p>
-          ) : (
-            rows.map((r) => (
-              <MapRow
-                key={r.id}
-                r={r}
-                devices={[...devices.map((d) => d.name), ...absent]}
-                learning={learning === r.id}
-                onLearn={() => learn(learning === r.id ? null : r.id)}
-                onChange={(p) => update(r.id, p)}
-                onValid={(v) => setValid(r.id, v)}
-                onRemove={() => remove(r.id)}
-              />
-            ))
-          )}
-          <div ref={listEnd} />
-        </div>
-        <button className="link" onClick={() => setDocs(!docs)}>
-          {docs ? "Скрыть справку" : "Справка: все действия и условия"}
-        </button>
-        {docs && <ScriptDocs />}
-        {error && <p className="error">{error}</p>}
-        <footer>
-          <span className="hint">Без числа фейдер задаёт уровень сам (volume, eq_low, crossfader, tempo); энкодер — шагами (browse, jog, loop_size).</span>
-          <button className="small" onClick={close}>
-            {dirty ? "Отмена" : "Закрыть"}
-          </button>
-          <button className="small primary" onClick={save} disabled={!dirty || !ok}>
-            Сохранить
-          </button>
-        </footer>
+        ))}
       </div>
-    </div>
+      <div className="midi-toolbar">
+        <button className={`small primary ${learning === "new" ? "learning" : ""}`} onClick={() => learn(learning === "new" ? null : "new")}>
+          {learning === "new" ? "Нажмите кнопку или двиньте ручку… (отмена)" : "+ Выучить"}
+        </button>
+        <button className="small" onClick={add}>
+          + Строка
+        </button>
+        <span className="midi-monitor" title="Последнее сообщение с контроллера">
+          {last ? `${last.device}: ${describeMessage(last)} = ${last.value}${last.kind === "note" && !last.down ? " (отпущена)" : ""}` : "Сообщений пока нет"}
+        </span>
+      </div>
+      <div className="midi-rows">
+        {rows === null ? null : rows.length === 0 ? (
+          <p className="hint">
+            Маппинга пока нет. Нажмите «Выучить» и троньте кнопку, фейдер или ручку на контроллере — появится строка, останется написать, что она делает
+            (например, <code>play</code> или <code>volume</code>).
+          </p>
+        ) : (
+          rows.map((r) => (
+            <MapRow
+              key={r.id}
+              r={r}
+              devices={[...devices.map((d) => d.name), ...absent]}
+              learning={learning === r.id}
+              onLearn={() => learn(learning === r.id ? null : r.id)}
+              onChange={(p) => update(r.id, p)}
+              onValid={(v) => setValid(r.id, v)}
+              onRemove={() => remove(r.id)}
+            />
+          ))
+        )}
+        <div ref={listEnd} />
+      </div>
+      <button className="link" onClick={() => setDocs(!docs)}>
+        {docs ? "Скрыть справку" : "Справка: все действия и условия"}
+      </button>
+      {docs && <ScriptDocs />}
+      {error && <p className="error">{error}</p>}
+      <footer>
+        <span className="hint">Без числа фейдер задаёт уровень сам (volume, eq_low, crossfader, tempo); энкодер — шагами (browse, jog, loop_size).</span>
+        <button className="small" onClick={close}>
+          {dirty ? "Отмена" : "Закрыть"}
+        </button>
+        <button className="small primary" onClick={save} disabled={!dirty || !ok}>
+          Сохранить
+        </button>
+      </footer>
+    </>
   );
 }
 
@@ -294,5 +319,189 @@ function MapRow({
       </div>
       <ScriptField value={m.script} onChange={(script) => onChange({ script })} onValid={onValid} placeholder={PLACEHOLDER[m.mode]} />
     </div>
+  );
+}
+
+const OSC_EXAMPLES: [string, string][] = [
+  ["/dj/a/play", "кнопка play деки A (1 — нажата, 0 — отпущена; без числа — нажатие)"],
+  ["/dj/a/pfl/set 1", "переключатель для toggle-кнопки: 1 — включить, 0 — выключить"],
+  ["/dj/b/volume 0.8", "фейдер деки B, 0…1"],
+  ["/dj/mix/crossfader 0.5", "кроссфейдер, 0…1"],
+  ["/dj/a/hotcue/3", "слова после действия — его аргументы"],
+  ["/dj/a/jog -2", "энкодеры: browse, jog, loop_size — шагами"],
+  ['/dj/run "A sync; B play"', "любой скрипт"],
+];
+
+function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty(d: boolean): void; active: boolean }) {
+  const [view, setView] = useState<SyncView | null>(null);
+  const [draft, setDraft] = useState<SyncSettings | null>(null);
+  const [saved, setSaved] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.syncGet().then((v) => {
+      setView(v);
+      setDraft(v.settings);
+      setSaved(JSON.stringify(v.settings));
+    }, console.warn);
+  }, []);
+  // Live status while the tab is shown.
+  useEffect(() => {
+    if (!active) return;
+    const t = window.setInterval(() => api.syncGet().then(setView, console.warn), 500);
+    return () => window.clearInterval(t);
+  }, [active]);
+
+  const dirty = draft !== null && JSON.stringify(draft) !== saved;
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  if (!view || !draft) return null;
+  const clock = draft.clock;
+  const osc = draft.osc;
+  const setClock = (p: Partial<SyncSettings["clock"]>) => setDraft({ ...draft, clock: { ...clock, ...p } });
+  const setOsc = (p: Partial<SyncSettings["osc"]>) => setDraft({ ...draft, osc: { ...osc, ...p } });
+  const toggleOut = (name: string, on: boolean) => setClock({ outputs: on ? [...clock.outputs, name] : clock.outputs.filter((o) => o !== name) });
+  const outputs = [...new Set([...view.outputs, ...clock.outputs])];
+  const port = (v: string) => Math.max(0, Math.min(65535, Math.round(Number(v) || 0)));
+  const save = async () => {
+    setError(null);
+    try {
+      await api.syncSet(draft);
+      setSaved(JSON.stringify(draft));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const c = view.clock;
+  const deckName = c.deck === null ? "нет деки с сеткой" : `ведёт дека ${c.deck === 0 ? "A" : "B"}`;
+
+  return (
+    <>
+      <section className="sync-section">
+        <div className="sync-head">
+          <h3>MIDI Clock</h3>
+          {c.enabled && (
+            <span className="sync-status">
+              <b>{c.bpm.toFixed(1)}</b> BPM · {deckName} · {c.running ? "идёт" : c.starting ? "старт с такта…" : "стоит"}
+            </span>
+          )}
+          <button className="small" onClick={() => api.clockStart(true)} disabled={!c.enabled} title="Start с ближайшего такта ведущей деки (если она стоит — сразу)">
+            Start
+          </button>
+          <button className="small" onClick={() => api.clockStart(false)} disabled={!c.enabled}>
+            Stop
+          </button>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={clock.enabled} onChange={(e) => setClock({ enabled: e.target.checked })} />
+          Отправлять MIDI Clock — 24 импульса на долю ведущей деки, в её фазе
+        </label>
+        <div className="sync-grid">
+          <span>Ведущая дека</span>
+          <select value={clock.leader} onChange={(e) => setClock({ leader: e.target.value as SyncSettings["clock"]["leader"] })}>
+            <option value="auto">Авто — та, что звучит</option>
+            <option value="a">A</option>
+            <option value="b">B</option>
+          </select>
+          <span>Куда</span>
+          <div className="sync-outputs">
+            {view.virtualPort && (
+              <label className="check" title="Его видят Ableton Live, Logic, Bitwig и другие программы на этом компьютере">
+                <input type="checkbox" checked={clock.virtualPort} onChange={(e) => setClock({ virtualPort: e.target.checked })} />
+                Виртуальный порт «DJ Mode Clock»
+              </label>
+            )}
+            {outputs.map((o) => (
+              <label key={o} className={`check ${view.outputs.includes(o) ? "" : "absent"}`}>
+                <input type="checkbox" checked={clock.outputs.includes(o)} onChange={(e) => toggleOut(o, e.target.checked)} />
+                {o}
+                {!view.outputs.includes(o) && " (не подключён)"}
+              </label>
+            ))}
+            {!outputs.length && <span className="hint">{view.virtualPort ? "Других MIDI-выходов нет." : "Нет MIDI-выходов. Для программ на этом компьютере подойдёт loopMIDI."}</span>}
+          </div>
+          <span>Задержка</span>
+          <div className="sync-inline">
+            <input className="text-input num" type="number" min={-500} max={500} step={1} value={clock.delayMs} onChange={(e) => setClock({ delayMs: Number(e.target.value) || 0 })} />
+            мс <span className="hint">— если внешний инструмент спешит относительно звука, увеличьте</span>
+          </div>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={clock.follow} onChange={(e) => setClock({ follow: e.target.checked })} />
+          Start и Stop вместе с ведущей декой (Start — с ближайшего такта)
+        </label>
+        {c.error && <p className="error">Виртуальный порт: {c.error}</p>}
+      </section>
+
+      <section className="sync-section">
+        <div className="sync-head">
+          <h3>OSC</h3>
+          <span className="sync-status">
+            {view.osc.error ? (
+              <span className="bad">{view.osc.error}</span>
+            ) : view.osc.listening ? (
+              <>
+                слушает порт {osc.port}
+                {view.ip && !osc.localOnly && (
+                  <>
+                    {" "}
+                    · адрес компьютера <b>{view.ip}</b>
+                  </>
+                )}
+                {view.osc.sender && <> · пишет {view.osc.sender}</>}
+              </>
+            ) : (
+              "выключен"
+            )}
+          </span>
+        </div>
+        <div className="sync-grid">
+          <span>Приём</span>
+          <div className="sync-inline">
+            <label className="check">
+              <input type="checkbox" checked={osc.enabled} onChange={(e) => setOsc({ enabled: e.target.checked })} />
+              Принимать OSC на порту
+            </label>
+            <input className="text-input num wide-num" type="number" min={1024} max={65535} value={osc.port} onChange={(e) => setOsc({ port: port(e.target.value) })} />
+            <label className="check" title="Тогда управлять можно только программами на этом компьютере">
+              <input type="checkbox" checked={osc.localOnly} onChange={(e) => setOsc({ localOnly: e.target.checked })} />
+              только с этого компьютера
+            </label>
+          </div>
+          <span>Ответ</span>
+          <div className="sync-inline">
+            <input className="text-input ip" value={osc.feedbackHost} placeholder="тому, кто прислал" onChange={(e) => setOsc({ feedbackHost: e.target.value })} title="IP-адрес планшета или программы, куда слать состояние" />
+            порт
+            <input className="text-input num wide-num" type="number" min={1024} max={65535} value={osc.feedbackPort} onChange={(e) => setOsc({ feedbackPort: port(e.target.value) })} />
+          </div>
+        </div>
+        {osc.enabled && !osc.localOnly && <p className="hint warn">Пока OSC включён, программой может управлять любое устройство в вашей сети.</p>}
+        <table className="osc-examples">
+          <tbody>
+            {OSC_EXAMPLES.map(([a, h]) => (
+              <tr key={a}>
+                <td>
+                  <code>{a}</code>
+                </td>
+                <td>{h}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="hint">
+          Обратно на те же адреса приходит состояние (1/0 для кнопок, 0…1 для фейдеров), а также <code>/dj/a/title</code>, <code>artist</code>, <code>bpm</code>,{" "}
+          <code>elapsed</code>, <code>remaining</code>, <code>progress</code>, <code>playing</code>.
+        </p>
+      </section>
+      {error && <p className="error">{error}</p>}
+      <footer>
+        <span className="hint" />
+        <button className="small" onClick={close}>
+          {dirty ? "Отмена" : "Закрыть"}
+        </button>
+        <button className="small primary" onClick={save} disabled={!dirty}>
+          Сохранить
+        </button>
+      </footer>
+    </>
   );
 }

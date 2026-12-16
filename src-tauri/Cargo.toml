@@ -30,6 +30,8 @@ percent-encoding = "2.3"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # MIDI controllers: CoreMIDI on Mac, WinMM on Windows (MIT).
 midir = "0.11"
+# OSC remote control (MIT/Apache).
+rosc = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The MIDI thread's run loop, where CoreMIDI reports devices coming and going (MIT/Apache).

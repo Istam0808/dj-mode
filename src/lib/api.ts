@@ -8,6 +8,8 @@ import type {
   MidiDevice,
   MidiMap,
   ScriptError,
+  SyncSettings,
+  SyncView,
   UserPad,
   ImportFound,
   ImportPreview,
@@ -166,6 +168,15 @@ export const api = {
   },
   midiWatch(on: boolean) {
     return invoke<void>("midi_watch", { on });
+  },
+  syncGet() {
+    return invoke<SyncView>("sync_get");
+  },
+  syncSet(settings: SyncSettings) {
+    return invoke<void>("sync_set", { settings });
+  },
+  clockStart(start: boolean) {
+    return invoke<void>("clock_start", { start });
   },
   importSources() {
     return invoke<ImportFound[]>("import_sources");

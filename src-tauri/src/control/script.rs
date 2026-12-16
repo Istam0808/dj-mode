@@ -168,6 +168,7 @@ const MIX: &str = "Микшер";
 const FX: &str = "Эффекты";
 const UI: &str = "Браузер и пэды";
 const VARS: &str = "Переменные";
+const SYNC: &str = "Синхронизация";
 
 pub const PAD_PAGES: &[&str] = &["cues", "cueloop", "keycue", "roll", "loop", "saved", "jump", "slicer", "sampler", "user", "next", "prev"];
 
@@ -226,6 +227,7 @@ pub static VERBS: &[Verb] = &[
     g("browse", Sig::OptNum, UI, "Браузер: browse +1 — вниз, -1 — вверх (энкодер — на сколько повернули)"),
     v("load", Sig::Bare, UI, "Загрузить выбранный трек на деку"),
     g("load_free", Sig::Bare, UI, "Загрузить выбранный трек на свободную деку"),
+    g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
     g("shift", Sig::Bare, VARS, "Shift, пока держишь (условие: if shift then …)"),
     g("hold", Sig::VarOnly, VARS, "Переменная = 1, пока держишь: hold x"),
     g("set", Sig::VarNum, VARS, "Задать переменную: set x 2"),

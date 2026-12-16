@@ -3655,3 +3655,139 @@ button.danger {
   height: 22px;
   font-size: 13px;
 }
+
+/* Tabs of a modal */
+.modal-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.modal-tabs button {
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modal-tabs button:hover {
+  color: var(--text);
+}
+
+.modal-tabs button.on {
+  border-color: var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.modal-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.modal-tab[hidden] {
+  display: none;
+}
+
+/* MIDI clock and OSC */
+.sync-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.sync-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sync-head h3 {
+  margin: 0;
+}
+
+.sync-status {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sync-status b {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-status .bad {
+  color: var(--red);
+}
+
+.sync-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.sync-grid > span:nth-child(odd) {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sync-grid select {
+  justify-self: start;
+}
+
+.sync-outputs,
+.sync-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+}
+
+.modal .sync-outputs label.absent {
+  color: var(--dim);
+}
+
+.text-input.num {
+  width: 72px;
+}
+
+.text-input.wide-num {
+  width: 84px;
+}
+
+.text-input.ip {
+  width: 160px;
+}
+
+.hint.warn {
+  margin: 0;
+  color: var(--yellow);
+}
+
+.osc-examples {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.osc-examples td {
+  padding: 3px 12px 3px 0;
+  color: var(--muted);
+  vertical-align: top;
+}
+
+.osc-examples code {
+  color: var(--text);
+  white-space: nowrap;
+}

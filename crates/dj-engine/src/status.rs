@@ -196,7 +196,7 @@ pub struct SavedLoop {
     pub end: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSnapshot {
     pub track_id: u64,
