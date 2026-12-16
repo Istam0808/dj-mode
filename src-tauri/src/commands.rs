@@ -61,7 +61,7 @@ pub fn audio_apply(state: State<AppState>, config: AudioConfig) -> CmdResult<Str
 // ---------------------------------------------------------------- decks --
 
 /// Deck actions as the UI sends them: `{ type: "seek", value: 12.5 }`.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum DeckAction {
     Play,
@@ -168,7 +168,13 @@ impl From<DeckAction> for DeckCmd {
 
 #[tauri::command]
 pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> CmdResult<()> {
+    send_deck(&state, deck, action)
+}
+
+/// Send a deck action to the engine (from the window or a script).
+pub(crate) fn send_deck(state: &AppState, deck: usize, action: DeckAction) -> CmdResult<()> {
     check_deck(deck)?;
+    state.control.lock().unwrap().world.mirror.note_deck(deck, &action);
     let edits_cues = matches!(
         action,
         DeckAction::CueDown
@@ -188,7 +194,7 @@ pub fn deck_action(state: State<AppState>, deck: usize, action: DeckAction) -> C
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum MixerAction {
     Crossfader(f32),
@@ -204,6 +210,11 @@ pub enum MixerAction {
 
 #[tauri::command]
 pub fn mixer_action(state: State<AppState>, action: MixerAction) {
+    send_mixer(&state, action);
+}
+
+pub(crate) fn send_mixer(state: &AppState, action: MixerAction) {
+    state.control.lock().unwrap().world.mirror.note_mixer(&action);
     let cmd = match action {
         MixerAction::Crossfader(x) => MixerCmd::Crossfader(x),
         MixerAction::CrossfaderCurve(c) => MixerCmd::CrossfaderCurve(c),

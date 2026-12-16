@@ -402,3 +402,59 @@ export interface ImportReport {
   tagged: number;
   points: number;
 }
+
+/** A key and what it does (`code` is the physical key, any layout). */
+export interface KeyBinding {
+  code: string;
+  shift: boolean;
+  /** The deck the script is for; null: the mix as a whole. */
+  deck: number | null;
+  script: string;
+  label: string;
+}
+
+/** A pad of the "own" pad page. */
+export interface UserPad {
+  label: string;
+  script: string;
+}
+
+export interface Controls {
+  keys: KeyBinding[];
+  pads: UserPad[];
+  lights: (boolean | null)[][];
+}
+
+export interface ScriptError {
+  at: number;
+  message: string;
+}
+
+export interface ControlDoc {
+  name: string;
+  group: string;
+  help: string;
+}
+
+export interface ControlDocs {
+  verbs: ControlDoc[];
+  queries: ControlDoc[];
+}
+
+/** A value a script changed that the window shows. */
+export interface ControlShown {
+  deck: number | null;
+  key: "volume" | "gainDb" | "eq" | "filter" | "crossfader" | "masterVolume" | "phonesVolume" | "phonesMix" | "loopBeats" | "jumpBeats" | "vinyl";
+  band: number | null;
+  value: number;
+}
+
+/** What a script asks the window to do. */
+export type ControlUi =
+  | { kind: "pad"; deck: number; index: number; down: boolean; shift: boolean }
+  | { kind: "padPage"; deck: number; page: string }
+  | { kind: "sampler"; deck: number; index: number; down: boolean }
+  | { kind: "browse"; by: number }
+  | { kind: "load"; deck: number }
+  | { kind: "loadFree" }
+  | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };

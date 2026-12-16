@@ -1,23 +1,8 @@
-// Keyboard shortcuts. Uses physical key codes, so they work the same on
-// any keyboard layout (Russian included).
+// Keyboard: physical key codes (so any layout works, Russian included),
+// each with a script that the backend runs. The keys are edited in the
+// keyboard window; see src-tauri/src/control for the scripts.
 import { api } from "./api";
-import { padDown, padUp } from "./pads";
-import { live, useStore, type PadPage } from "./store";
-import { loadToFreeDeck, visibleTracks } from "../components/Browser";
-
-interface Binding {
-  code: string;
-  shift?: boolean;
-  label: string;
-  group: string;
-  down(e: KeyboardEvent): void;
-  up?(): void;
-}
-
-const deckKeys = [
-  { play: "KeyF", cue: "KeyD", sync: "KeyS", loop: "KeyR", keyLock: "KeyE", slip: "KeyA", back: "KeyQ", fwd: "KeyW", slow: "KeyZ", fast: "KeyX", pads: ["Digit1", "Digit2", "Digit3", "Digit4"] },
-  { play: "KeyJ", cue: "KeyK", sync: "KeyL", loop: "KeyU", keyLock: "KeyI", slip: "Semicolon", back: "KeyO", fwd: "KeyP", slow: "KeyN", fast: "KeyM", pads: ["Digit7", "Digit8", "Digit9", "Digit0"] },
-];
+import { useStore } from "./store";
 
 const KEY_NAMES: Record<string, string> = {
   ArrowUp: "↑",
@@ -28,122 +13,61 @@ const KEY_NAMES: Record<string, string> = {
   BracketRight: "]",
   Backslash: "\\",
   Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+  IntlBackslash: "§",
   PageUp: "PgUp",
   PageDown: "PgDn",
+  Space: "Пробел",
+  Enter: "Enter",
+  Backspace: "⌫",
+  Delete: "Del",
 };
 
-function keyName(code: string) {
-  return KEY_NAMES[code] ?? code.replace(/^Key|^Digit/, "");
+export function keyName(code: string) {
+  return KEY_NAMES[code] ?? code.replace(/^Key|^Digit/, "").replace(/^Numpad/, "Num ");
 }
 
-function bindings(): Binding[] {
-  const st = () => useStore.getState();
-  const list: Binding[] = [];
-  deckKeys.forEach((k, deck) => {
-    const g = `Дека ${deck === 0 ? "A" : "B"}`;
-    list.push(
-      { code: k.play, label: "Play / Pause", group: g, down: () => api.deck(deck, { type: "togglePlay" }) },
-      {
-        code: k.cue,
-        label: "CUE (держать — прослушка)",
-        group: g,
-        down: () => api.deck(deck, { type: "cueDown" }),
-        up: () => api.deck(deck, { type: "cueUp" }),
-      },
-      {
-        code: k.sync,
-        label: "SYNC вкл/выкл",
-        group: g,
-        down: () => api.deck(deck, { type: "setSync", value: !live.status?.decks[deck]?.sync }),
-      },
-      {
-        code: k.loop,
-        label: "Авто-луп вкл/выкл",
-        group: g,
-        down: () => api.deck(deck, { type: "autoLoop", value: st().deckUi[deck].loopBeats }),
-      },
-      {
-        code: k.keyLock,
-        label: "Key Lock вкл/выкл",
-        group: g,
-        down: () => api.deck(deck, { type: "setKeyLock", value: !live.status?.decks[deck]?.keyLock }),
-      },
-      {
-        code: k.slip,
-        label: "Slip вкл/выкл",
-        group: g,
-        down: () => api.deck(deck, { type: "setSlip", value: !live.status?.decks[deck]?.slip }),
-      },
-      { code: k.back, label: "Прыжок назад", group: g, down: () => api.deck(deck, { type: "beatJump", value: -st().deckUi[deck].jumpBeats }) },
-      { code: k.fwd, label: "Прыжок вперёд", group: g, down: () => api.deck(deck, { type: "beatJump", value: st().deckUi[deck].jumpBeats }) },
-      {
-        code: k.slow,
-        label: "Притормозить (держать)",
-        group: g,
-        down: () => api.deck(deck, { type: "setBend", value: -0.04 }),
-        up: () => api.deck(deck, { type: "setBend", value: 0 }),
-      },
-      {
-        code: k.fast,
-        label: "Подогнать (держать)",
-        group: g,
-        down: () => api.deck(deck, { type: "setBend", value: 0.04 }),
-        up: () => api.deck(deck, { type: "setBend", value: 0 }),
-      },
-    );
-    // Pads follow the deck's pad page.
-    k.pads.forEach((code, i) => {
-      let pressed: PadPage | null = null;
-      const press = (shift: boolean) => {
-        pressed = st().deckUi[deck].padPage;
-        padDown(deck, pressed, i, shift);
-      };
-      const release = () => {
-        if (pressed) padUp(deck, pressed, i);
-        pressed = null;
-      };
-      list.push({ code, label: `Пэд ${i + 1} текущей страницы`, group: g, down: () => press(false), up: release });
-      list.push({ code, shift: true, label: `Пэд ${i + 1} с Shift (удалить хот-кью, ролл ¾…)`, group: g, down: () => press(true), up: release });
-    });
-  });
+export function describeKey(k: { code: string; shift: boolean }) {
+  return (k.shift ? "Shift + " : "") + keyName(k.code);
+}
 
-  const g = "Общие";
-  const move = (d: number) => {
-    const s = st();
-    if (!visibleTracks.length) return;
-    const i = visibleTracks.findIndex((t) => t.path === s.selected);
-    const next = Math.max(0, Math.min(visibleTracks.length - 1, i < 0 ? 0 : i + d));
-    useStore.setState({ selected: visibleTracks[next].path, selection: [visibleTracks[next].path] });
+/** Keys that are not bound on their own. */
+const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Tab", "Fn"]);
+
+/** Keys that repeat while held (the rest act once per press). */
+const REPEATS = /^(Arrow|Page|Bracket)/;
+
+type Learner = (key: { code: string; shift: boolean } | null) => void;
+let learner: Learner | null = null;
+
+/** Key Learn: the next key goes to `cb` (null on Escape) instead of doing
+ *  what it does. Returns a function that stops listening. */
+export function learnKey(cb: Learner) {
+  learner = cb;
+  return () => {
+    if (learner === cb) learner = null;
   };
-  list.push(
-    { code: "ArrowUp", label: "Браузер: вверх", group: g, down: () => move(-1) },
-    { code: "ArrowDown", label: "Браузер: вниз", group: g, down: () => move(1) },
-    { code: "PageUp", label: "Браузер: на страницу вверх", group: g, down: () => move(-10) },
-    { code: "PageDown", label: "Браузер: на страницу вниз", group: g, down: () => move(10) },
-    {
-      code: "Enter",
-      label: "Загрузить выбранный на свободную деку",
-      group: g,
-      down: () => st().selected && loadToFreeDeck(st().selected!),
-    },
-    { code: "ArrowLeft", shift: true, label: "Загрузить выбранный на деку A", group: g, down: () => st().selected && st().loadTrack(0, st().selected!) },
-    { code: "ArrowRight", shift: true, label: "Загрузить выбранный на деку B", group: g, down: () => st().selected && st().loadTrack(1, st().selected!) },
-    { code: "BracketLeft", label: "Кроссфейдер влево", group: g, down: () => st().setCrossfader(st().crossfader - 0.1) },
-    { code: "BracketRight", label: "Кроссфейдер вправо", group: g, down: () => st().setCrossfader(st().crossfader + 0.1) },
-    { code: "Backslash", label: "Кроссфейдер в центр", group: g, down: () => st().setCrossfader(0) },
-  );
-  return list;
-}
-
-export const BINDINGS = bindings();
-
-export function describeKey(b: Binding) {
-  return (b.shift ? "Shift + " : "") + keyName(b.code);
 }
 
 /** Install global handlers. Returns a cleanup function. */
 export function installKeyboard() {
-  const held = new Map<string, Binding>();
+  const held = new Set<string>();
+
+  // Key Learn goes first, before any other handler sees the key.
+  const learn = (e: KeyboardEvent) => {
+    if (!learner || MODIFIERS.has(e.code)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const cb = learner;
+    learner = null;
+    cb(e.code === "Escape" ? null : { code: e.code, shift: e.shiftKey });
+  };
 
   const down = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null;
@@ -158,35 +82,31 @@ export function installKeyboard() {
       useStore.setState({ settingsOpen: false, helpOpen: false });
       return;
     }
-    if (e.repeat && !e.code.startsWith("Arrow") && !e.code.startsWith("Page") && !e.code.startsWith("Bracket")) {
-      e.preventDefault();
-      return;
-    }
-    const b = BINDINGS.find((x) => x.code === e.code && !!x.shift === e.shiftKey);
-    if (!b) return;
+    const k = useStore.getState().keys.find((x) => x.code === e.code && x.shift === e.shiftKey);
+    if (!k) return;
     e.preventDefault();
-    b.down(e);
-    if (b.up) held.set(e.code, b);
+    if (e.repeat && !REPEATS.test(e.code)) return;
+    held.add(e.code);
+    api.controlKey(e.code, e.shiftKey, true).catch(console.warn);
   };
 
   const up = (e: KeyboardEvent) => {
-    const b = held.get(e.code);
-    if (b) {
-      held.delete(e.code);
-      b.up?.();
-    }
+    if (held.delete(e.code)) api.controlKey(e.code, e.shiftKey, false).catch(console.warn);
   };
 
   // Releasing keys when the window loses focus avoids stuck bends/cues.
   const blur = () => {
-    held.forEach((b) => b.up?.());
+    if (!held.size) return;
     held.clear();
+    api.controlKeysUp().catch(console.warn);
   };
 
+  window.addEventListener("keydown", learn, true);
   window.addEventListener("keydown", down);
   window.addEventListener("keyup", up);
   window.addEventListener("blur", blur);
   return () => {
+    window.removeEventListener("keydown", learn, true);
     window.removeEventListener("keydown", down);
     window.removeEventListener("keyup", up);
     window.removeEventListener("blur", blur);

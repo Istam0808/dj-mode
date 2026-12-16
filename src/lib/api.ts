@@ -2,6 +2,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { FxPreset } from "./fx";
 import type {
+  ControlDocs,
+  Controls,
+  KeyBinding,
+  ScriptError,
+  UserPad,
   ImportFound,
   ImportPreview,
   ImportReport,
@@ -115,6 +120,36 @@ export const api = {
     return invoke<void>("automix_settings", { settings });
   },
   /** Put files in the Automix queue: at the end, or `next` to play. */
+  controlKey(code: string, shift: boolean, down: boolean) {
+    return invoke<boolean>("control_key", { code, shift, down });
+  },
+  controlKeysUp() {
+    return invoke<void>("control_keys_up");
+  },
+  controlPad(index: number, deck: number, down: boolean) {
+    return invoke<void>("control_pad", { index, deck, down });
+  },
+  controlUiState(deck: number, ui: { pitchRange: number; vinyl: boolean; loopBeats: number; jumpBeats: number }) {
+    return invoke<void>("control_ui_state", { deck, ui });
+  },
+  controlCheck(script: string) {
+    return invoke<ScriptError | null>("control_check", { script });
+  },
+  controlDocs() {
+    return invoke<ControlDocs>("control_docs");
+  },
+  controlsGet() {
+    return invoke<Controls>("controls_get");
+  },
+  keymapSet(keys: KeyBinding[]) {
+    return invoke<void>("keymap_set", { keys });
+  },
+  keymapReset() {
+    return invoke<KeyBinding[]>("keymap_reset");
+  },
+  userPadsSet(pads: UserPad[]) {
+    return invoke<void>("user_pads_set", { pads });
+  },
   importSources() {
     return invoke<ImportFound[]>("import_sources");
   },

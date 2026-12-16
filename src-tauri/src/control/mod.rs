@@ -1,0 +1,484 @@
+//! Keys, pads and controllers: the action language and what runs it.
+//!
+//! Scripts run here, next to the engine, so a controller keeps working
+//! while the window is hidden; what only the window can do (browsing, pad
+//! pages) goes to it as `control-ui` events, and mixer values the window
+//! shows come back to it as `control-mixer`.
+
+pub mod run;
+pub mod script;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
+
+use dj_engine::{DeckSnapshot, EngineSnapshot, FX_SLOTS, HOT_CUES, SAVED_LOOPS};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{AppState, UI_DECKS};
+use run::{DeckView, Effect, Input, Release, World};
+use script::Stmt;
+
+type CmdResult<T> = Result<T, String>;
+
+/// A key and what it does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyBinding {
+    /// The physical key (`KeyboardEvent.code`), so any layout works.
+    pub code: String,
+    #[serde(default)]
+    pub shift: bool,
+    /// The deck the script is for; None: the mix as a whole.
+    #[serde(default)]
+    pub deck: Option<usize>,
+    pub script: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// A pad of the "own" pad page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPad {
+    pub label: String,
+    pub script: String,
+}
+
+fn key(code: &str, shift: bool, deck: Option<usize>, script: &str, label: &str) -> KeyBinding {
+    KeyBinding { code: code.into(), shift, deck, script: script.into(), label: label.into() }
+}
+
+/// The keys as they were before they became editable.
+pub fn default_keymap() -> Vec<KeyBinding> {
+    let decks = [
+        ("KeyF", "KeyD", "KeyS", "KeyR", "KeyE", "KeyA", "KeyQ", "KeyW", "KeyZ", "KeyX", ["Digit1", "Digit2", "Digit3", "Digit4"]),
+        ("KeyJ", "KeyK", "KeyL", "KeyU", "KeyI", "Semicolon", "KeyO", "KeyP", "KeyN", "KeyM", ["Digit7", "Digit8", "Digit9", "Digit0"]),
+    ];
+    let mut out = Vec::new();
+    for (d, (play, cue, sync, loop_, keylock, slip, back, fwd, slow, fast, pads)) in decks.into_iter().enumerate() {
+        let d = Some(d);
+        out.extend([
+            key(play, false, d, "play", "Play / пауза"),
+            key(cue, false, d, "cue", "CUE (держать — прослушка)"),
+            key(sync, false, d, "sync", "SYNC вкл/выкл"),
+            key(loop_, false, d, "loop", "Авто-луп вкл/выкл"),
+            key(keylock, false, d, "keylock", "Key Lock вкл/выкл"),
+            key(slip, false, d, "slip", "Slip вкл/выкл"),
+            key(back, false, d, "jump back", "Прыжок назад"),
+            key(fwd, false, d, "jump forward", "Прыжок вперёд"),
+            key(slow, false, d, "bend -4", "Притормозить (держать)"),
+            key(fast, false, d, "bend 4", "Подогнать (держать)"),
+        ]);
+        for (i, code) in pads.iter().enumerate() {
+            out.push(key(code, false, d, &format!("pad {}", i + 1), &format!("Пэд {} текущей страницы", i + 1)));
+        }
+        for (i, code) in pads.iter().enumerate() {
+            out.push(key(code, true, d, &format!("pad {} shift", i + 1), &format!("Пэд {} с Shift (удалить хот-кью, ролл ¾…)", i + 1)));
+        }
+    }
+    out.extend([
+        key("ArrowUp", false, None, "browse -1", "Браузер: вверх"),
+        key("ArrowDown", false, None, "browse +1", "Браузер: вниз"),
+        key("PageUp", false, None, "browse -10", "Браузер: на страницу вверх"),
+        key("PageDown", false, None, "browse +10", "Браузер: на страницу вниз"),
+        key("Enter", false, None, "load_free", "Загрузить выбранный на свободную деку"),
+        key("ArrowLeft", true, None, "A load", "Загрузить выбранный на деку A"),
+        key("ArrowRight", true, None, "B load", "Загрузить выбранный на деку B"),
+        key("BracketLeft", false, None, "crossfader -10", "Кроссфейдер влево"),
+        key("BracketRight", false, None, "crossfader +10", "Кроссфейдер вправо"),
+        key("Backslash", false, None, "crossfader to 0", "Кроссфейдер в центр"),
+    ]);
+    out
+}
+
+/// The "own" pad page to start with: examples of what scripts can do.
+pub fn default_pads() -> Vec<UserPad> {
+    [
+        ("Темп 0", "tempo 0"),
+        ("Kill низ", "kill_low"),
+        ("Kill середина", "kill_mid"),
+        ("Kill верх", "kill_high"),
+        ("Луп / выход", "if looping then loop_exit else loop"),
+        ("−16 долей", "jump -16"),
+        ("+16 долей", "jump 16"),
+        ("Сброс EQ", "filter 0; eq_low 0; eq_mid 0; eq_high 0"),
+    ]
+    .into_iter()
+    .map(|(label, script)| UserPad { label: label.into(), script: script.into() })
+    .collect()
+}
+
+const FILE: &str = "controls.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    #[serde(default = "default_keymap")]
+    keys: Vec<KeyBinding>,
+    #[serde(default = "default_pads")]
+    pads: Vec<UserPad>,
+}
+
+pub struct Runtime {
+    pub world: World,
+    /// What to do when a held key, pad or button is let go.
+    held: HashMap<String, (Instant, Vec<Release>)>,
+    keys: Vec<KeyBinding>,
+    pads: Vec<UserPad>,
+    parsed: HashMap<String, Option<Stmt>>,
+    /// The "own" pads' lights as the window last got them.
+    lights: Vec<Vec<Option<bool>>>,
+}
+
+impl Runtime {
+    pub fn load(dir: &Path) -> Runtime {
+        let stored: Option<Stored> = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let (keys, pads) = stored.map_or_else(|| (default_keymap(), default_pads()), |s| (s.keys, s.pads));
+        Runtime { world: World::default(), held: HashMap::new(), keys, pads, parsed: HashMap::new(), lights: Vec::new() }
+    }
+
+    /// Light of each "own" pad, per deck.
+    fn pad_lights(&mut self) -> Vec<Vec<Option<bool>>> {
+        let scripts: Vec<Option<Stmt>> = self.pads.clone().iter().map(|p| self.parsed(&p.script)).collect();
+        (0..UI_DECKS).map(|d| scripts.iter().map(|s| s.as_ref().and_then(|s| run::light(&self.world, s, d))).collect()).collect()
+    }
+
+    fn save(&self, dir: &Path) -> CmdResult<()> {
+        let b = serde_json::to_vec_pretty(&Stored { keys: self.keys.clone(), pads: self.pads.clone() }).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(FILE), b).map_err(|e| format!("Не удалось сохранить: {e}"))
+    }
+
+    fn parsed(&mut self, src: &str) -> Option<Stmt> {
+        if self.parsed.len() > 512 {
+            self.parsed.clear();
+        }
+        self.parsed.entry(src.to_string()).or_insert_with(|| script::parse(src).ok()).clone()
+    }
+
+    /// Run `src` for the control `id` (a key, a pad, a button).
+    pub fn press(&mut self, id: &str, src: &str, deck: usize, input: Input) -> Vec<Effect> {
+        let Some(stmt) = self.parsed(src) else { return Vec::new() };
+        // Pressed again before it was let go: let go first.
+        let mut out = if input == Input::Press { self.release(id) } else { Vec::new() };
+        let (now, release) = run::press(&mut self.world, &stmt, deck, input);
+        out.extend(now);
+        if input == Input::Press {
+            self.held.insert(id.to_string(), (Instant::now(), release));
+        }
+        out
+    }
+
+    pub fn release(&mut self, id: &str) -> Vec<Effect> {
+        match self.held.remove(id) {
+            Some((t, list)) => run::release(&mut self.world, list, t.elapsed().as_secs_f64()),
+            None => Vec::new(),
+        }
+    }
+
+    /// Let go of everything whose id starts with `prefix`.
+    pub fn release_all(&mut self, prefix: &str) -> Vec<Effect> {
+        let ids: Vec<String> = self.held.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        ids.iter().flat_map(|id| self.release(id)).collect()
+    }
+}
+
+/// Send what scripts did to the engine and the window.
+pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
+    if effects.is_empty() {
+        return;
+    }
+    let st = app.state::<AppState>();
+    let mut shown = Vec::new();
+    for e in effects {
+        match e {
+            Effect::Deck(d, a) => {
+                let _ = crate::commands::send_deck(&st, d, a);
+            }
+            Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
+            Effect::Shown(s) => shown.push(s),
+            Effect::Ui(u) => {
+                let _ = app.emit("control-ui", u);
+            }
+        }
+    }
+    if !shown.is_empty() {
+        let _ = app.emit("control-mixer", shown);
+    }
+}
+
+fn view(s: &DeckSnapshot) -> DeckView {
+    let mut v = DeckView {
+        loaded: s.loaded,
+        playing: s.playing,
+        sync: s.sync,
+        quantize: s.quantize,
+        key_lock: s.key_lock,
+        slip: s.slip,
+        metronome: s.metronome,
+        pfl: s.pfl,
+        looping: s.loop_.as_ref().is_some_and(|l| l.active),
+        at_cue: s.loaded && !s.playing && (s.position - s.cue).abs() < 0.01,
+        tempo: s.tempo,
+        key_shift: s.key_shift,
+        position: s.position,
+        duration: s.duration,
+        roll: s.roll,
+        ..DeckView::default()
+    };
+    for (i, h) in s.hot_cues.iter().take(HOT_CUES).enumerate() {
+        v.hot_cues[i] = h.is_some();
+    }
+    for (i, l) in s.saved_loops.iter().take(SAVED_LOOPS).enumerate() {
+        v.saved_loops[i] = l.is_some();
+    }
+    for (i, on) in s.fx_on.iter().take(FX_SLOTS).enumerate() {
+        v.fx_on[i] = *on;
+    }
+    v
+}
+
+/// From the status thread: follow the engine, let go of idle jogs.
+pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
+    let st = app.state::<AppState>();
+    let (effects, lights) = {
+        let mut rt = st.control.lock().unwrap();
+        let w = &mut rt.world;
+        for (v, s) in w.decks.iter_mut().zip(&snap.decks) {
+            *v = view(s);
+        }
+        for (i, on) in snap.master_fx_on.iter().take(FX_SLOTS).enumerate() {
+            w.master_fx_on[i] = *on;
+        }
+        w.now = st.started.elapsed().as_secs_f64();
+        let effects = run::idle(w);
+        let lights = rt.pad_lights();
+        let changed = lights != rt.lights;
+        if changed {
+            rt.lights = lights.clone();
+        }
+        (effects, changed.then_some(lights))
+    };
+    apply(app, effects);
+    if let Some(l) = lights {
+        let _ = app.emit("control-pad-lights", l);
+    }
+}
+
+// ------------------------------------------------------------ commands --
+
+/// A key went down or up. Returns whether it is bound.
+#[tauri::command]
+pub fn control_key(app: AppHandle, state: State<AppState>, code: String, shift: bool, down: bool) -> bool {
+    let id = format!("key:{code}");
+    let (bound, effects) = {
+        let mut rt = state.control.lock().unwrap();
+        rt.world.now = state.started.elapsed().as_secs_f64();
+        if down {
+            match rt.keys.iter().find(|k| k.code == code && k.shift == shift).cloned() {
+                Some(k) => (true, rt.press(&id, &k.script, k.deck.unwrap_or(0), Input::Press)),
+                None => (false, Vec::new()),
+            }
+        } else {
+            (true, rt.release(&id))
+        }
+    };
+    apply(&app, effects);
+    bound
+}
+
+/// The window lost focus: let go of every key.
+#[tauri::command]
+pub fn control_keys_up(app: AppHandle, state: State<AppState>) {
+    let effects = state.control.lock().unwrap().release_all("key:");
+    apply(&app, effects);
+}
+
+/// A pad of the "own" page.
+#[tauri::command]
+pub fn control_pad(app: AppHandle, state: State<AppState>, index: usize, deck: usize, down: bool) {
+    if deck >= UI_DECKS {
+        return;
+    }
+    let id = format!("pad:{deck}:{index}");
+    let effects = {
+        let mut rt = state.control.lock().unwrap();
+        rt.world.now = state.started.elapsed().as_secs_f64();
+        match (down, rt.pads.get(index).cloned()) {
+            (true, Some(p)) => rt.press(&id, &p.script, deck, Input::Press),
+            (false, _) => rt.release(&id),
+            _ => Vec::new(),
+        }
+    };
+    apply(&app, effects);
+}
+
+/// What the window keeps per deck that scripts need.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckUiState {
+    pitch_range: f64,
+    vinyl: bool,
+    loop_beats: f64,
+    jump_beats: f64,
+}
+
+#[tauri::command]
+pub fn control_ui_state(state: State<AppState>, deck: usize, ui: DeckUiState) {
+    let mut rt = state.control.lock().unwrap();
+    if let Some(m) = rt.world.mirror.decks.get_mut(deck) {
+        m.pitch_range = ui.pitch_range.clamp(0.01, 1.0);
+        m.vinyl = ui.vinyl;
+        m.loop_beats = ui.loop_beats.clamp(1.0 / 32.0, 128.0);
+        m.jump_beats = ui.jump_beats.clamp(1.0 / 32.0, 128.0);
+    }
+}
+
+/// Is this script right? None, or what is wrong and where.
+#[tauri::command]
+pub fn control_check(script: String) -> Option<script::ScriptError> {
+    script::parse(&script).err()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerbDoc {
+    name: &'static str,
+    group: &'static str,
+    help: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct Docs {
+    verbs: Vec<VerbDoc>,
+    queries: Vec<VerbDoc>,
+}
+
+/// The list of actions and conditions, for the editors.
+#[tauri::command]
+pub fn control_docs() -> Docs {
+    Docs {
+        verbs: script::VERBS.iter().map(|v| VerbDoc { name: v.name, group: v.group, help: v.help }).collect(),
+        queries: script::QUERIES.iter().map(|q| VerbDoc { name: q.name, group: "Условия", help: q.help }).collect(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct Controls {
+    keys: Vec<KeyBinding>,
+    pads: Vec<UserPad>,
+    lights: Vec<Vec<Option<bool>>>,
+}
+
+#[tauri::command]
+pub fn controls_get(state: State<AppState>) -> Controls {
+    let mut rt = state.control.lock().unwrap();
+    let lights = rt.pad_lights();
+    Controls { keys: rt.keys.clone(), pads: rt.pads.clone(), lights }
+}
+
+fn check_script(what: &str, src: &str) -> CmdResult<()> {
+    script::parse(src).map(|_| ()).map_err(|e| format!("{what}: {e}"))
+}
+
+pub fn check_keymap(keys: &[KeyBinding]) -> CmdResult<()> {
+    let mut seen = std::collections::HashSet::new();
+    for k in keys {
+        if k.code.is_empty() || k.code.len() > 32 {
+            return Err("Не выбрана клавиша".into());
+        }
+        let name = format!("{}{}", if k.shift { "Shift + " } else { "" }, k.code);
+        if !seen.insert((k.code.as_str(), k.shift)) {
+            return Err(format!("Клавиша {name} назначена дважды"));
+        }
+        if k.deck.is_some_and(|d| d >= UI_DECKS) {
+            return Err(format!("{name}: нет такой деки"));
+        }
+        check_script(&name, &k.script)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn keymap_set(state: State<AppState>, keys: Vec<KeyBinding>) -> CmdResult<()> {
+    check_keymap(&keys)?;
+    let mut rt = state.control.lock().unwrap();
+    rt.keys = keys;
+    rt.save(&state.paths.data)
+}
+
+#[tauri::command]
+pub fn keymap_reset(state: State<AppState>) -> CmdResult<Vec<KeyBinding>> {
+    let mut rt = state.control.lock().unwrap();
+    rt.keys = default_keymap();
+    rt.save(&state.paths.data)?;
+    Ok(rt.keys.clone())
+}
+
+#[tauri::command]
+pub fn user_pads_set(state: State<AppState>, pads: Vec<UserPad>) -> CmdResult<()> {
+    if pads.len() != 8 {
+        return Err("Нужно 8 пэдов".into());
+    }
+    for (i, p) in pads.iter().enumerate() {
+        let what = format!("Пэд {}", i + 1);
+        check_script(&what, &p.script)?;
+        // It would press itself.
+        if script::parse(&p.script).is_ok_and(|s| s.calls("pad")) {
+            return Err(format!("{what}: на своих пэдах нельзя вызывать pad"));
+        }
+    }
+    let mut rt = state.control.lock().unwrap();
+    rt.pads = pads;
+    rt.save(&state.paths.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_keys_and_pads_are_valid() {
+        let keys = default_keymap();
+        check_keymap(&keys).unwrap();
+        assert_eq!(keys.iter().filter(|k| k.deck == Some(1)).count(), 18);
+        for p in default_pads() {
+            check_script(&p.label, &p.script).unwrap();
+        }
+        let mut twice = keys.clone();
+        twice.push(keys[0].clone());
+        assert!(check_keymap(&twice).unwrap_err().contains("дважды"));
+    }
+
+    #[test]
+    fn a_key_held_and_let_go() {
+        let mut rt = Runtime { world: World::default(), held: HashMap::new(), keys: default_keymap(), pads: default_pads(), parsed: HashMap::new(), lights: Vec::new() };
+        rt.world.decks[0].looping = true;
+        assert_eq!(rt.pad_lights()[0][4], Some(true), "«Луп / выход» is lit in a loop");
+        assert_eq!(rt.pad_lights()[1][4], Some(false));
+        assert_eq!(rt.pad_lights()[0][5], None, "a jump has no light");
+        let e = rt.press("key:KeyD", "cue", 0, Input::Press);
+        assert_eq!(e, [Effect::Deck(0, crate::commands::DeckAction::CueDown)]);
+        // Pressed again without a release: the first press is let go.
+        let e = rt.press("key:KeyD", "cue", 0, Input::Press);
+        assert_eq!(e, [Effect::Deck(0, crate::commands::DeckAction::CueUp), Effect::Deck(0, crate::commands::DeckAction::CueDown)]);
+        assert_eq!(rt.release_all("key:"), [Effect::Deck(0, crate::commands::DeckAction::CueUp)]);
+        assert!(rt.release("key:KeyD").is_empty());
+        assert!(rt.press("key:X", "not a script", 0, Input::Press).is_empty());
+    }
+
+    #[test]
+    fn stored_controls_survive_a_round_trip() {
+        let dir = std::env::temp_dir().join(format!("djmode-controls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rt = Runtime::load(&dir);
+        assert_eq!(rt.keys, default_keymap());
+        rt.keys.truncate(2);
+        rt.pads[0].script = "sync".into();
+        rt.save(&dir).unwrap();
+        let again = Runtime::load(&dir);
+        assert_eq!((again.keys.len(), again.pads[0].script.as_str()), (2, "sync"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

@@ -5,6 +5,7 @@ mod automix;
 mod cache;
 mod commands;
 mod cues;
+mod control;
 mod db;
 mod import;
 mod library;
@@ -62,6 +63,8 @@ pub struct AppState {
     /// Play history: what each deck has been heard playing.
     pub watch: Mutex<Vec<lists::DeckWatch>>,
     pub automix: Mutex<automix::Runtime>,
+    /// Keys, pads and controllers.
+    pub control: Mutex<control::Runtime>,
     /// When the app started (a clock for timeouts).
     pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
@@ -127,6 +130,7 @@ pub fn run() {
                 analyzing: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
                 automix: Mutex::new(automix),
+                control: Mutex::new(control::Runtime::load(&data)),
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
@@ -147,6 +151,7 @@ pub fn run() {
                 recorder::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
+                control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
             Ok(())
@@ -183,6 +188,16 @@ pub fn run() {
             automix::automix_add,
             automix::transition_get,
             automix::transition_set,
+            control::control_key,
+            control::control_keys_up,
+            control::control_pad,
+            control::control_ui_state,
+            control::control_check,
+            control::control_docs,
+            control::controls_get,
+            control::keymap_set,
+            control::keymap_reset,
+            control::user_pads_set,
             import::import_sources,
             import::import_preview,
             import::import_library,

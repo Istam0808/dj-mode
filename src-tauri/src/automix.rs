@@ -529,10 +529,12 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             }
             Action::Bass(deck, v) => {
                 st.engine.deck(deck, DeckCmd::SetEq(0, v));
+                st.control.lock().unwrap().world.mirror.note_deck(deck, &crate::commands::DeckAction::SetEq { band: 0, value: v });
                 let _ = app.emit("automix-mixer", MixerMoved { crossfader: None, bass: Some((deck, v)) });
             }
             Action::Crossfader(x) => {
                 st.engine.mixer(MixerCmd::Crossfader(x));
+                st.control.lock().unwrap().world.mirror.note_mixer(&crate::commands::MixerAction::Crossfader(x));
                 // The window's fader follows, a little coarser.
                 let mut rt = st.automix.lock().unwrap();
                 if (x - rt.shown_xf).abs() >= 0.01 || x.abs() == 1.0 && x != rt.shown_xf {

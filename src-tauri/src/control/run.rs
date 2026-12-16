@@ -1,0 +1,994 @@
+//! Running scripts: what an action does to the decks, the mixer and the
+//! window, what happens when the button is let go, and whether its light
+//! is on.
+
+use std::collections::HashMap;
+
+use dj_engine::{XfAssign, FX_SLOTS, HOT_CUES, SAVED_LOOPS};
+use serde::Serialize;
+
+use super::script::{Arg, Call, Cond, DeckRef, Query, Stmt, Verb};
+use crate::commands::{DeckAction, MixerAction};
+use crate::UI_DECKS as DECKS;
+
+/// 33⅓ rpm: one platter turn is 1.8 s of audio.
+const SECS_PER_TURN: f64 = 1.8;
+/// A jog that stops turning lets go of the bend / scratch after this long.
+const JOG_IDLE: f64 = 0.08;
+
+/// What the engine reports about a deck.
+#[derive(Clone, Debug, Default)]
+pub struct DeckView {
+    pub loaded: bool,
+    pub playing: bool,
+    pub sync: bool,
+    pub quantize: bool,
+    pub key_lock: bool,
+    pub slip: bool,
+    pub metronome: bool,
+    pub pfl: bool,
+    pub looping: bool,
+    pub at_cue: bool,
+    /// Fraction (0.05 = +5 %).
+    pub tempo: f64,
+    pub key_shift: f64,
+    pub position: f64,
+    pub duration: f64,
+    pub hot_cues: [bool; HOT_CUES],
+    pub saved_loops: [bool; SAVED_LOOPS],
+    pub fx_on: [bool; FX_SLOTS],
+    pub roll: Option<f64>,
+}
+
+/// What the window sets and the engine does not report, kept so that
+/// relative moves and toggles work (engine units).
+#[derive(Clone, Debug)]
+pub struct DeckMirror {
+    pub volume: f32,
+    pub gain_db: f32,
+    pub eq: [f32; 3],
+    pub filter: f32,
+    /// EQ before a kill switch took it out.
+    pub killed: [Option<f32>; 3],
+    pub pitch_range: f64,
+    pub vinyl: bool,
+    pub loop_beats: f64,
+    pub jump_beats: f64,
+    pub touched: bool,
+    /// The touch reached the engine as a scratch.
+    pub scratching: bool,
+    /// Jog: last movement, and what it started.
+    pub jog_at: f64,
+    pub jog_bend: bool,
+    pub jog_scratch: bool,
+}
+
+impl Default for DeckMirror {
+    fn default() -> Self {
+        DeckMirror {
+            volume: 1.0,
+            gain_db: 0.0,
+            eq: [0.0; 3],
+            filter: 0.0,
+            killed: [None; 3],
+            pitch_range: 0.08,
+            vinyl: true,
+            loop_beats: 4.0,
+            jump_beats: 4.0,
+            touched: false,
+            scratching: false,
+            jog_at: f64::NEG_INFINITY,
+            jog_bend: false,
+            jog_scratch: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Mirror {
+    pub decks: [DeckMirror; DECKS],
+    pub crossfader: f32,
+    pub master_volume: f32,
+    pub phones_volume: f32,
+    pub phones_mix: f32,
+}
+
+impl Default for Mirror {
+    fn default() -> Self {
+        Mirror { decks: Default::default(), crossfader: 0.0, master_volume: 0.8, phones_volume: 0.8, phones_mix: 0.0 }
+    }
+}
+
+impl Mirror {
+    /// Follow an action sent to a deck (from the window or a script).
+    pub fn note_deck(&mut self, deck: usize, a: &DeckAction) {
+        let Some(d) = self.decks.get_mut(deck) else { return };
+        match *a {
+            DeckAction::SetVolume(v) => d.volume = v,
+            DeckAction::SetGainDb(g) => d.gain_db = g,
+            DeckAction::SetEq { band, value } if band < 3 => {
+                d.eq[band] = value;
+                if value > -1.0 {
+                    d.killed[band] = None;
+                }
+            }
+            DeckAction::SetFilter(f) => d.filter = f,
+            _ => {}
+        }
+    }
+
+    pub fn note_mixer(&mut self, a: &MixerAction) {
+        match *a {
+            MixerAction::Crossfader(x) => self.crossfader = x,
+            MixerAction::MasterVolume(v) => self.master_volume = v,
+            MixerAction::HeadphoneVolume(v) => self.phones_volume = v,
+            MixerAction::HeadphoneMix(v) => self.phones_mix = v,
+            _ => {}
+        }
+    }
+}
+
+/// Everything a script can see and change.
+#[derive(Clone, Debug, Default)]
+pub struct World {
+    pub decks: [DeckView; DECKS],
+    pub master_fx_on: [bool; FX_SLOTS],
+    pub mirror: Mirror,
+    pub vars: HashMap<String, f64>,
+    /// Seconds (any steady clock), for the jog.
+    pub now: f64,
+}
+
+/// What set a script off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// A key, a pad or a button went down.
+    Press,
+    /// A fader or knob, 0…1.
+    Abs(f64),
+    /// An encoder moved this many steps.
+    Rel(f64),
+}
+
+/// A value the window shows but did not set.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub deck: Option<usize>,
+    /// volume, gainDb, eq, filter, crossfader, masterVolume, phonesVolume,
+    /// phonesMix, loopBeats, jumpBeats, vinyl.
+    pub key: &'static str,
+    pub band: Option<usize>,
+    pub value: f64,
+}
+
+/// What only the window can do.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Ui {
+    Pad { deck: usize, index: usize, down: bool, shift: bool },
+    PadPage { deck: usize, page: String },
+    Sampler { deck: usize, index: usize, down: bool },
+    Browse { by: i32 },
+    Load { deck: usize },
+    LoadFree,
+    /// Effect parameter of the deck's first slot with an effect: `value`
+    /// 0…1, or `by` encoder steps.
+    FxParam { deck: usize, index: usize, value: Option<f64>, by: Option<f64> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Deck(usize, DeckAction),
+    Mixer(MixerAction),
+    Shown(Shown),
+    Ui(Ui),
+}
+
+/// What to do when the button that ran a script is let go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Release {
+    Effect(Effect),
+    /// A variable held at 1 (`shift`, `hold x`) goes back to 0.
+    Var(String),
+    Touch(usize),
+    /// A statement that asks `held`: decided now.
+    Later { stmt: Stmt, deck: usize },
+}
+
+struct Run<'w> {
+    w: &'w mut World,
+    input: Input,
+    /// Seconds the button was held, when running at release.
+    held: Option<f64>,
+    out: Vec<Effect>,
+    release: Vec<Release>,
+}
+
+/// Run a script for deck `deck`: the effects now, and what to do on release.
+pub fn press(w: &mut World, stmt: &Stmt, deck: usize, input: Input) -> (Vec<Effect>, Vec<Release>) {
+    let mut r = Run { w, input, held: None, out: Vec::new(), release: Vec::new() };
+    r.stmt(stmt, deck);
+    let release = if input == Input::Press { r.release } else { Vec::new() };
+    (r.out, release)
+}
+
+/// The button was let go after `held` seconds.
+pub fn release(w: &mut World, list: Vec<Release>, held: f64) -> Vec<Effect> {
+    let mut out = Vec::new();
+    // Last pressed, first released (a held cue inside a held shift…).
+    for item in list.into_iter().rev() {
+        match item {
+            Release::Effect(e) => {
+                note(w, &e);
+                out.push(e);
+            }
+            Release::Var(name) => {
+                w.vars.insert(name, 0.0);
+            }
+            Release::Touch(d) => {
+                let m = &mut w.mirror.decks[d];
+                m.touched = false;
+                if m.scratching {
+                    m.scratching = false;
+                    out.push(Effect::Deck(d, DeckAction::ScratchTouch(false)));
+                }
+            }
+            Release::Later { stmt, deck } => {
+                let (now, later) = {
+                    let mut r = Run { w: &mut *w, input: Input::Press, held: Some(held), out: Vec::new(), release: Vec::new() };
+                    r.stmt(&stmt, deck);
+                    (r.out, r.release)
+                };
+                out.extend(now);
+                // Momentary actions decided at release are a tap.
+                out.extend(release(w, later, 0.0));
+            }
+        }
+    }
+    out
+}
+
+/// Let go of jog bends and scratches once the wheel stops.
+pub fn idle(w: &mut World) -> Vec<Effect> {
+    let mut out = Vec::new();
+    for (d, m) in w.mirror.decks.iter_mut().enumerate() {
+        if w.now - m.jog_at < JOG_IDLE {
+            continue;
+        }
+        if m.jog_bend {
+            m.jog_bend = false;
+            out.push(Effect::Deck(d, DeckAction::SetBend(0.0)));
+        }
+        if m.jog_scratch && !m.touched {
+            m.jog_scratch = false;
+            out.push(Effect::Deck(d, DeckAction::ScratchTouch(false)));
+        }
+    }
+    out
+}
+
+/// Keep the mirror in step with an effect.
+fn note(w: &mut World, e: &Effect) {
+    match e {
+        Effect::Deck(d, a) => w.mirror.note_deck(*d, a),
+        Effect::Mixer(a) => w.mirror.note_mixer(a),
+        _ => {}
+    }
+}
+
+fn switch(args: &[Arg], cur: bool) -> bool {
+    match args.last().and_then(Arg::word) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => !cur,
+    }
+}
+
+fn index(args: &[Arg]) -> usize {
+    args.first().and_then(Arg::num).map_or(0, |n| (n as usize).saturating_sub(1))
+}
+
+fn resolve(r: DeckRef, deck: usize) -> Option<usize> {
+    let d = match r {
+        DeckRef::This => deck,
+        DeckRef::Other => (deck + 1) % DECKS,
+        DeckRef::Fixed(i) => i,
+    };
+    (d < DECKS).then_some(d)
+}
+
+impl Run<'_> {
+    fn emit(&mut self, e: Effect) {
+        note(self.w, &e);
+        self.out.push(e);
+    }
+
+    fn deck(&mut self, d: usize, a: DeckAction) {
+        self.emit(Effect::Deck(d, a));
+    }
+
+    fn on_release(&mut self, d: usize, a: DeckAction) {
+        self.release.push(Release::Effect(Effect::Deck(d, a)));
+    }
+
+    fn stmt(&mut self, s: &Stmt, deck: usize) {
+        match s {
+            Stmt::Seq(list) => list.iter().for_each(|s| self.stmt(s, deck)),
+            Stmt::If { .. } if self.held.is_none() && self.input == Input::Press && s.uses_held() => {
+                self.release.push(Release::Later { stmt: s.clone(), deck });
+            }
+            Stmt::If { cond, then, other } => {
+                if self.cond(cond, deck) {
+                    self.stmt(then, deck);
+                } else if let Some(o) = other {
+                    self.stmt(o, deck);
+                }
+            }
+            Stmt::Call(c) => {
+                if c.verb.global {
+                    self.call(c, deck);
+                } else if let Some(d) = resolve(c.deck, deck) {
+                    self.call(c, d);
+                }
+            }
+        }
+    }
+
+    fn cond(&self, c: &Cond, deck: usize) -> bool {
+        eval(self.w, c, deck, self.input, self.held)
+    }
+
+    /// A level in user units after this action, or None to leave it.
+    fn level(&self, verb: &Verb, args: &[Arg], cur: f64) -> Option<f64> {
+        let (lo, hi) = verb.range;
+        let new = match (args.first(), self.input) {
+            (Some(Arg::Num { v, rel: true }), _) => cur + v,
+            (Some(Arg::Num { v, rel: false } | Arg::To(v)), _) => *v,
+            (None, Input::Abs(x)) => lo + x.clamp(0.0, 1.0) * (hi - lo),
+            (None, Input::Rel(steps)) => cur + steps * (hi - lo) / 128.0,
+            _ => return None,
+        };
+        Some(new.clamp(lo, hi))
+    }
+
+    fn show(&mut self, deck: Option<usize>, key: &'static str, band: Option<usize>, value: f64) {
+        self.out.push(Effect::Shown(Shown { deck, key, band, value }));
+    }
+
+    fn size(&self, args: &[Arg], cur: f64) -> Option<f64> {
+        let new = match (args.first(), self.input) {
+            (Some(Arg::Word(w)), _) if w == "up" => cur * 2.0,
+            (Some(Arg::Word(_)), _) => cur / 2.0,
+            (Some(a), _) => a.num()?,
+            (None, _) => return None,
+        };
+        Some(new.clamp(1.0 / 32.0, 128.0))
+    }
+
+    fn call(&mut self, c: &Call, d: usize) {
+        let args = c.args.as_slice();
+        let view = self.w.decks[d].clone();
+        let press = self.input == Input::Press;
+        match c.verb.name {
+            "play" => match args.first().and_then(Arg::word) {
+                Some("on") => self.deck(d, DeckAction::Play),
+                Some("off") => self.deck(d, DeckAction::Pause),
+                _ if press => self.deck(d, DeckAction::TogglePlay),
+                _ => {}
+            },
+            "pause" if press => self.deck(d, DeckAction::Pause),
+            "stop" if press => self.deck(d, DeckAction::Stop),
+            "cue" if press => {
+                self.deck(d, DeckAction::CueDown);
+                self.on_release(d, DeckAction::CueUp);
+            }
+            "sync" if press => self.deck(d, DeckAction::SetSync(switch(args, view.sync))),
+            "quantize" if press => self.deck(d, DeckAction::SetQuantize(switch(args, view.quantize))),
+            "keylock" if press => self.deck(d, DeckAction::SetKeyLock(switch(args, view.key_lock))),
+            "slip" if press => self.deck(d, DeckAction::SetSlip(switch(args, view.slip))),
+            "metronome" if press => self.deck(d, DeckAction::SetMetronome(switch(args, view.metronome))),
+            "pfl" if press => self.deck(d, DeckAction::SetPfl(switch(args, view.pfl))),
+            "vinyl" if press => {
+                let on = switch(args, self.w.mirror.decks[d].vinyl);
+                self.w.mirror.decks[d].vinyl = on;
+                self.show(Some(d), "vinyl", None, if on { 1.0 } else { 0.0 });
+            }
+            "tempo" => {
+                let range = self.w.mirror.decks[d].pitch_range;
+                let t = match (args.first(), self.input) {
+                    (None, Input::Abs(x)) => Some((x.clamp(0.0, 1.0) * 2.0 - 1.0) * range),
+                    (None, Input::Rel(steps)) => Some(view.tempo + steps * range / 128.0),
+                    _ => self.level(c.verb, args, view.tempo * 100.0).map(|t| t / c.verb.per),
+                };
+                if let Some(t) = t {
+                    let t = t.clamp(-1.0, 1.0);
+                    self.w.decks[d].tempo = t;
+                    self.deck(d, DeckAction::SetTempo(t));
+                }
+            }
+            "key" => {
+                if let Some(k) = self.level(c.verb, args, view.key_shift) {
+                    self.w.decks[d].key_shift = k;
+                    self.deck(d, DeckAction::SetKeyShift(k));
+                }
+            }
+            "bend" => {
+                let amount = args.first().and_then(Arg::num).unwrap_or(4.0) * 0.01;
+                match self.input {
+                    Input::Press => {
+                        self.deck(d, DeckAction::SetBend(amount));
+                        self.on_release(d, DeckAction::SetBend(0.0));
+                    }
+                    Input::Abs(x) => self.deck(d, DeckAction::SetBend((x * 2.0 - 1.0) * amount.abs())),
+                    Input::Rel(_) => {}
+                }
+            }
+            "jog" => {
+                let Input::Rel(steps) = self.input else { return };
+                let per_turn = args.first().and_then(Arg::num).filter(|n| *n > 0.0).unwrap_or(512.0);
+                let turns = steps / per_turn;
+                let now = self.w.now;
+                let m = &mut self.w.mirror.decks[d];
+                let dt = (now - m.jog_at).clamp(0.001, 0.05);
+                m.jog_at = now;
+                if (m.touched && m.vinyl) || !view.playing {
+                    // Scratch with the hand on the platter; on a paused deck
+                    // the wheel moves through the track.
+                    let start = !m.scratching && !m.jog_scratch;
+                    m.jog_scratch |= start;
+                    if start {
+                        self.deck(d, DeckAction::ScratchTouch(true));
+                    }
+                    self.deck(d, DeckAction::ScratchMove(turns * SECS_PER_TURN));
+                } else {
+                    m.jog_bend = true;
+                    self.deck(d, DeckAction::SetBend((turns / dt * 0.12).clamp(-0.2, 0.2)));
+                }
+            }
+            "touch" if press => {
+                let m = &mut self.w.mirror.decks[d];
+                m.touched = true;
+                if m.vinyl {
+                    if m.jog_scratch {
+                        // The wheel already holds the deck: keep that touch.
+                        m.jog_scratch = false;
+                        m.scratching = true;
+                    } else {
+                        m.scratching = true;
+                        self.deck(d, DeckAction::ScratchTouch(true));
+                    }
+                }
+                self.release.push(Release::Touch(d));
+            }
+            "hotcue" if press => {
+                let i = index(args);
+                self.deck(d, DeckAction::HotCue(i));
+                self.on_release(d, DeckAction::HotCueRelease(i));
+            }
+            "hotcue_delete" if press => self.deck(d, DeckAction::HotCueDelete(index(args))),
+            "loop" if press => {
+                let beats = args.first().and_then(Arg::num).unwrap_or(self.w.mirror.decks[d].loop_beats);
+                self.deck(d, DeckAction::AutoLoop(beats));
+            }
+            "loop_in" if press => self.deck(d, DeckAction::LoopIn),
+            "loop_out" if press => self.deck(d, DeckAction::LoopOut),
+            "loop_exit" if press => self.deck(d, DeckAction::LoopExit),
+            "reloop" if press => self.deck(d, DeckAction::Reloop),
+            "loop_halve" if press => self.deck(d, DeckAction::LoopHalve),
+            "loop_double" if press => self.deck(d, DeckAction::LoopDouble),
+            "loop_size" | "jump_size" => {
+                let loop_ = c.verb.name == "loop_size";
+                let m = &self.w.mirror.decks[d];
+                let cur = if loop_ { m.loop_beats } else { m.jump_beats };
+                let new = match self.input {
+                    Input::Rel(steps) if args.is_empty() => Some(if steps > 0.0 { cur * 2.0 } else { cur / 2.0 }.clamp(1.0 / 32.0, 128.0)),
+                    Input::Press => self.size(args, cur),
+                    _ => None,
+                };
+                if let Some(n) = new {
+                    let m = &mut self.w.mirror.decks[d];
+                    if loop_ {
+                        m.loop_beats = n;
+                    } else {
+                        m.jump_beats = n;
+                    }
+                    self.show(Some(d), if loop_ { "loopBeats" } else { "jumpBeats" }, None, n);
+                }
+            }
+            "roll" if press => {
+                let beats = args.first().and_then(Arg::num).unwrap_or(self.w.mirror.decks[d].loop_beats);
+                self.deck(d, DeckAction::LoopRoll(beats));
+                self.on_release(d, DeckAction::LoopRollEnd);
+            }
+            "saved_loop" if press => self.deck(d, DeckAction::SavedLoop(index(args))),
+            "saved_loop_jump" if press => self.deck(d, DeckAction::SavedLoopJump(index(args))),
+            "jump" => {
+                let size = self.w.mirror.decks[d].jump_beats;
+                let beats = match (args.first(), self.input) {
+                    (Some(Arg::Word(w)), Input::Press) => Some(if w == "back" { -size } else { size }),
+                    (Some(a), Input::Press) => a.num(),
+                    (None, Input::Press) => Some(size),
+                    (None, Input::Rel(steps)) if steps != 0.0 => Some(size * steps.signum()),
+                    _ => None,
+                };
+                if let Some(b) = beats {
+                    self.deck(d, DeckAction::BeatJump(b));
+                }
+            }
+            "volume" => {
+                if let Some(v) = self.level(c.verb, args, self.w.mirror.decks[d].volume as f64 * 100.0) {
+                    let v = (v / c.verb.per) as f32;
+                    self.deck(d, DeckAction::SetVolume(v));
+                    self.show(Some(d), "volume", None, v as f64);
+                }
+            }
+            "gain" => {
+                if let Some(g) = self.level(c.verb, args, self.w.mirror.decks[d].gain_db as f64) {
+                    self.deck(d, DeckAction::SetGainDb(g as f32));
+                    self.show(Some(d), "gainDb", None, g);
+                }
+            }
+            "eq_low" | "eq_mid" | "eq_high" => {
+                let band = match c.verb.name {
+                    "eq_low" => 0,
+                    "eq_mid" => 1,
+                    _ => 2,
+                };
+                if let Some(v) = self.level(c.verb, args, self.w.mirror.decks[d].eq[band] as f64 * 100.0) {
+                    let v = (v / c.verb.per) as f32;
+                    self.deck(d, DeckAction::SetEq { band, value: v });
+                    self.show(Some(d), "eq", Some(band), v as f64);
+                }
+            }
+            "kill_low" | "kill_mid" | "kill_high" if press => {
+                let band = match c.verb.name {
+                    "kill_low" => 0,
+                    "kill_mid" => 1,
+                    _ => 2,
+                };
+                let m = &self.w.mirror.decks[d];
+                let killed = m.killed[band].is_some();
+                let kill = switch(args, killed);
+                if kill == killed {
+                    return;
+                }
+                let before = m.eq[band];
+                let value = if kill { -1.0 } else { m.killed[band].unwrap_or(0.0) };
+                self.deck(d, DeckAction::SetEq { band, value });
+                self.w.mirror.decks[d].killed[band] = kill.then_some(before);
+                self.show(Some(d), "eq", Some(band), value as f64);
+            }
+            "filter" => {
+                if let Some(v) = self.level(c.verb, args, self.w.mirror.decks[d].filter as f64 * 100.0) {
+                    let v = (v / c.verb.per) as f32;
+                    self.deck(d, DeckAction::SetFilter(v));
+                    self.show(Some(d), "filter", None, v as f64);
+                }
+            }
+            "xf_assign" if press => {
+                let side = match args.first().and_then(Arg::word) {
+                    Some("left") => XfAssign::Left,
+                    Some("right") => XfAssign::Right,
+                    _ => XfAssign::Thru,
+                };
+                self.deck(d, DeckAction::SetXfAssign(side));
+            }
+            "crossfader" | "master_volume" | "phones_volume" | "phones_mix" => {
+                let m = &self.w.mirror;
+                let (cur, key) = match c.verb.name {
+                    "crossfader" => (m.crossfader, "crossfader"),
+                    "master_volume" => (m.master_volume, "masterVolume"),
+                    "phones_volume" => (m.phones_volume, "phonesVolume"),
+                    _ => (m.phones_mix, "phonesMix"),
+                };
+                if let Some(v) = self.level(c.verb, args, cur as f64 * c.verb.per) {
+                    let v = (v / c.verb.per) as f32;
+                    let a = match key {
+                        "crossfader" => MixerAction::Crossfader(v),
+                        "masterVolume" => MixerAction::MasterVolume(v),
+                        "phonesVolume" => MixerAction::HeadphoneVolume(v),
+                        _ => MixerAction::HeadphoneMix(v),
+                    };
+                    self.emit(Effect::Mixer(a));
+                    self.show(None, key, None, v as f64);
+                }
+            }
+            "fx" if press => {
+                let slot = index(args);
+                let on = switch(&args[1..], view.fx_on.get(slot).copied().unwrap_or(false));
+                self.deck(d, DeckAction::SetFxOn { slot, on });
+            }
+            "master_fx" if press => {
+                let slot = index(args);
+                let on = switch(&args[1..], self.w.master_fx_on.get(slot).copied().unwrap_or(false));
+                self.emit(Effect::Mixer(MixerAction::MasterFxOn { slot, on }));
+            }
+            "fx_param" => {
+                let index = index(args);
+                let (value, by) = match self.input {
+                    Input::Abs(x) => (Some(x.clamp(0.0, 1.0)), None),
+                    Input::Rel(s) => (None, Some(s)),
+                    Input::Press => return,
+                };
+                self.emit(Effect::Ui(Ui::FxParam { deck: d, index, value, by }));
+            }
+            "pad" if press => {
+                let index = index(args);
+                let shift = args.get(1).and_then(Arg::word) == Some("shift") || self.w.vars.get("shift").is_some_and(|v| *v != 0.0);
+                self.emit(Effect::Ui(Ui::Pad { deck: d, index, down: true, shift }));
+                self.release.push(Release::Effect(Effect::Ui(Ui::Pad { deck: d, index, down: false, shift })));
+            }
+            "pad_page" if press => {
+                let page = args.first().and_then(Arg::word).unwrap_or("next").to_string();
+                self.emit(Effect::Ui(Ui::PadPage { deck: d, page }));
+            }
+            "sampler" if press => {
+                let index = index(args);
+                self.emit(Effect::Ui(Ui::Sampler { deck: d, index, down: true }));
+                self.release.push(Release::Effect(Effect::Ui(Ui::Sampler { deck: d, index, down: false })));
+            }
+            "browse" => {
+                let by = match (args.first().and_then(Arg::num), self.input) {
+                    (Some(n), Input::Press) => n,
+                    (None, Input::Press) => 1.0,
+                    (None, Input::Rel(s)) => s,
+                    (Some(n), Input::Rel(s)) => n * s.signum(),
+                    _ => return,
+                };
+                if by != 0.0 {
+                    self.emit(Effect::Ui(Ui::Browse { by: by.round() as i32 }));
+                }
+            }
+            "load" if press => self.emit(Effect::Ui(Ui::Load { deck: d })),
+            "load_free" if press => self.emit(Effect::Ui(Ui::LoadFree)),
+            "shift" | "hold" if press => {
+                let name = args.first().and_then(Arg::word).unwrap_or("shift").to_string();
+                self.w.vars.insert(name.clone(), 1.0);
+                self.release.push(Release::Var(name));
+            }
+            "set" if press => {
+                if let (Some(name), Some(v)) = (args.first().and_then(Arg::word), args.get(1).and_then(Arg::num)) {
+                    self.w.vars.insert(name.to_string(), v);
+                }
+            }
+            "toggle" if press => {
+                if let Some(name) = args.first().and_then(Arg::word) {
+                    let v = self.w.vars.entry(name.to_string()).or_insert(0.0);
+                    *v = if *v != 0.0 { 0.0 } else { 1.0 };
+                }
+            }
+            "cycle" if press => {
+                if let (Some(name), Some(n)) = (args.first().and_then(Arg::word), args.get(1).and_then(Arg::num)) {
+                    let v = self.w.vars.entry(name.to_string()).or_insert(0.0);
+                    *v = ((*v as i64 + 1).rem_euclid(n as i64)) as f64;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A condition, as it stands now.
+fn eval(w: &World, c: &Cond, deck: usize, input: Input, held: Option<f64>) -> bool {
+    match c {
+        Cond::Or(l) => l.iter().any(|c| eval(w, c, deck, input, held)),
+        Cond::And(l) => l.iter().all(|c| eval(w, c, deck, input, held)),
+        Cond::Not(c) => !eval(w, c, deck, input, held),
+        Cond::Test { deck: r, query, arg, cmp } => {
+            let Some(d) = resolve(*r, deck) else { return false };
+            let v = value(w, d, query, *arg, input, held);
+            match cmp {
+                Some((op, n)) => op.test(v, *n),
+                None => v != 0.0,
+            }
+        }
+    }
+}
+
+fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: Option<f64>) -> f64 {
+    let b = |x: bool| if x { 1.0 } else { 0.0 };
+    let view = &w.decks[d];
+    let m = &w.mirror.decks[d];
+    let slot = arg.map_or(0, |n| (n as usize).saturating_sub(1));
+    let name = match q {
+        Query::Var(name) => return w.vars.get(name).copied().unwrap_or(0.0),
+        Query::Builtin(q) => q.name,
+    };
+    match name {
+        "playing" => b(view.playing),
+        "loaded" => b(view.loaded),
+        "synced" => b(view.sync),
+        "looping" => b(view.looping),
+        "slip" => b(view.slip),
+        "keylock" => b(view.key_lock),
+        "quantize" => b(view.quantize),
+        "pfl" => b(view.pfl),
+        "vinyl" => b(m.vinyl),
+        "touched" => b(m.touched),
+        "metronome" => b(view.metronome),
+        "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
+        "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
+        "hotcue" => b(view.hot_cues.get(slot).copied().unwrap_or(false)),
+        "saved_loop" => b(view.saved_loops.get(slot).copied().unwrap_or(false)),
+        "fx" => b(view.fx_on.get(slot).copied().unwrap_or(false)),
+        "master_fx" => b(w.master_fx_on.get(slot).copied().unwrap_or(false)),
+        "tempo" => view.tempo * 100.0,
+        "key" => view.key_shift,
+        "volume" => m.volume as f64 * 100.0,
+        "crossfader" => w.mirror.crossfader as f64 * 100.0,
+        "position" => view.position,
+        "remaining" => (view.duration - view.position).max(0.0),
+        "value" => match input {
+            Input::Abs(x) => x * 100.0,
+            Input::Rel(s) => s,
+            Input::Press => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
+/// Whether a button running this script should be lit: the state of the
+/// first action it would take now.
+pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
+    match s {
+        Stmt::Seq(list) => list.iter().find_map(|s| light(w, s, deck)),
+        Stmt::If { cond, then, other } => {
+            if eval(w, cond, deck, Input::Press, None) {
+                light(w, then, deck)
+            } else {
+                other.as_ref().and_then(|o| light(w, o, deck))
+            }
+        }
+        Stmt::Call(c) => {
+            let d = if c.verb.global { deck } else { resolve(c.deck, deck)? };
+            let view = &w.decks[d];
+            let m = &w.mirror.decks[d];
+            let var = |name: &str| w.vars.get(name).is_some_and(|v| *v != 0.0);
+            let word = c.args.first().and_then(Arg::word).unwrap_or("");
+            let slot = index(&c.args);
+            Some(match c.verb.name {
+                "play" => view.playing,
+                "pause" | "stop" => view.loaded && !view.playing,
+                "cue" => view.loaded && !view.playing && view.at_cue,
+                "sync" => view.sync,
+                "quantize" => view.quantize,
+                "keylock" => view.key_lock,
+                "slip" => view.slip,
+                "metronome" => view.metronome,
+                "pfl" => view.pfl,
+                "vinyl" => m.vinyl,
+                "touch" => m.touched,
+                "tempo" => view.tempo == 0.0,
+                "hotcue" | "hotcue_delete" => view.hot_cues.get(slot).copied().unwrap_or(false),
+                "loop" | "loop_exit" | "reloop" | "loop_halve" | "loop_double" | "loop_in" | "loop_out" => view.looping,
+                "roll" => view.roll.is_some(),
+                "saved_loop" | "saved_loop_jump" => view.saved_loops.get(slot).copied().unwrap_or(false),
+                "kill_low" => m.killed[0].is_some(),
+                "kill_mid" => m.killed[1].is_some(),
+                "kill_high" => m.killed[2].is_some(),
+                "fx" => view.fx_on.get(slot).copied().unwrap_or(false),
+                "master_fx" => w.master_fx_on.get(slot).copied().unwrap_or(false),
+                "shift" => var("shift"),
+                "hold" | "toggle" => var(word),
+                "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),
+                _ => return None,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::script::parse;
+    use super::*;
+
+    fn world() -> World {
+        let mut w = World::default();
+        w.decks[0].loaded = true;
+        w.decks[1].loaded = true;
+        w
+    }
+
+    fn run(w: &mut World, src: &str, deck: usize, input: Input) -> (Vec<Effect>, Vec<Release>) {
+        press(w, &parse(src).unwrap(), deck, input)
+    }
+
+    fn decks(effects: &[Effect]) -> Vec<(usize, DeckAction)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Deck(d, a) => Some((*d, a.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transport_toggles_follow_the_engine() {
+        let mut w = world();
+        let (e, _) = run(&mut w, "play", 1, Input::Press);
+        assert_eq!(decks(&e), [(1, DeckAction::TogglePlay)]);
+        assert_eq!(decks(&run(&mut w, "A play off", 1, Input::Press).0), [(0, DeckAction::Pause)]);
+        w.decks[0].sync = true;
+        assert_eq!(decks(&run(&mut w, "sync", 0, Input::Press).0), [(0, DeckAction::SetSync(false))]);
+        assert_eq!(decks(&run(&mut w, "other sync", 1, Input::Press).0), [(0, DeckAction::SetSync(false))]);
+        assert_eq!(decks(&run(&mut w, "sync on", 0, Input::Press).0), [(0, DeckAction::SetSync(true))]);
+        // A fader does not press buttons.
+        assert!(run(&mut w, "sync", 0, Input::Abs(1.0)).0.is_empty());
+    }
+
+    #[test]
+    fn momentary_actions_undo_on_release() {
+        let mut w = world();
+        let (e, rel) = run(&mut w, "cue", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::CueDown)]);
+        assert_eq!(decks(&release(&mut w, rel, 0.2)), [(0, DeckAction::CueUp)]);
+
+        let (e, rel) = run(&mut w, "hotcue 3; roll 1/4", 1, Input::Press);
+        assert_eq!(decks(&e), [(1, DeckAction::HotCue(2)), (1, DeckAction::LoopRoll(0.25))]);
+        assert_eq!(decks(&release(&mut w, rel, 0.2)), [(1, DeckAction::LoopRollEnd), (1, DeckAction::HotCueRelease(2))]);
+
+        let (e, rel) = run(&mut w, "bend -4", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::SetBend(-0.04))]);
+        assert_eq!(decks(&release(&mut w, rel, 1.0)), [(0, DeckAction::SetBend(0.0))]);
+    }
+
+    #[test]
+    fn shift_and_variables() {
+        let mut w = world();
+        let s = parse("if shift then hotcue_delete 1 else hotcue 1").unwrap();
+        assert_eq!(decks(&press(&mut w, &s, 0, Input::Press).0), [(0, DeckAction::HotCue(0))]);
+        let (_, shift_rel) = run(&mut w, "shift", 0, Input::Press);
+        assert_eq!(decks(&press(&mut w, &s, 0, Input::Press).0), [(0, DeckAction::HotCueDelete(0))]);
+        release(&mut w, shift_rel, 0.5);
+        assert_eq!(decks(&press(&mut w, &s, 0, Input::Press).0), [(0, DeckAction::HotCue(0))]);
+
+        let page = parse("cycle page 3").unwrap();
+        for want in [1.0, 2.0, 0.0, 1.0] {
+            press(&mut w, &page, 0, Input::Press);
+            assert_eq!(w.vars["page"], want);
+        }
+        let (e, _) = run(&mut w, "if page == 1 then loop 8 else loop 2", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::AutoLoop(8.0))]);
+        run(&mut w, "toggle x", 0, Input::Press);
+        assert_eq!(w.vars["x"], 1.0);
+        run(&mut w, "toggle x; set y 5", 0, Input::Press);
+        assert_eq!((w.vars["x"], w.vars["y"]), (0.0, 5.0));
+    }
+
+    #[test]
+    fn held_is_decided_when_the_button_is_let_go() {
+        let mut w = world();
+        let s = parse("if held 500ms then loop_exit else loop 4").unwrap();
+        let (now, rel) = press(&mut w, &s, 0, Input::Press);
+        assert!(now.is_empty());
+        assert_eq!(decks(&release(&mut w, rel.clone(), 0.2)), [(0, DeckAction::AutoLoop(4.0))]);
+        assert_eq!(decks(&release(&mut w, rel, 0.8)), [(0, DeckAction::LoopExit)]);
+        // A momentary action chosen at release is a tap.
+        let (_, rel) = run(&mut w, "if held then cue", 0, Input::Press);
+        assert_eq!(decks(&release(&mut w, rel, 1.0)), [(0, DeckAction::CueDown), (0, DeckAction::CueUp)]);
+    }
+
+    #[test]
+    fn levels_absolute_relative_and_from_controls() {
+        let mut w = world();
+        let vol = |w: &World| w.mirror.decks[0].volume;
+        run(&mut w, "volume 50", 0, Input::Press);
+        assert_eq!(vol(&w), 0.5);
+        let (e, _) = run(&mut w, "volume +10; volume +10", 0, Input::Press);
+        assert!((vol(&w) - 0.7).abs() < 1e-6);
+        assert!(e.contains(&Effect::Shown(Shown { deck: Some(0), key: "volume", band: None, value: vol(&w) as f64 })));
+        run(&mut w, "volume +80", 0, Input::Press);
+        assert_eq!(vol(&w), 1.0, "clamped");
+        run(&mut w, "volume", 0, Input::Abs(0.25));
+        assert_eq!(vol(&w), 0.25);
+        run(&mut w, "volume", 0, Input::Rel(-64.0));
+        assert!(vol(&w).abs() < 1e-6, "an encoder sweeps the range in 128 steps");
+
+        let (e, _) = run(&mut w, "crossfader to -50", 1, Input::Press);
+        assert_eq!(e[0], Effect::Mixer(MixerAction::Crossfader(-0.5)));
+        run(&mut w, "crossfader", 1, Input::Abs(0.5));
+        assert_eq!(w.mirror.crossfader, 0.0, "the centre of a knob is the centre");
+        run(&mut w, "eq_low", 1, Input::Abs(0.0));
+        assert_eq!(w.mirror.decks[1].eq[0], -1.0);
+
+        // Tempo: a fader covers the deck's pitch range; numbers are percent.
+        w.mirror.decks[0].pitch_range = 0.16;
+        assert_eq!(decks(&run(&mut w, "tempo", 0, Input::Abs(1.0)).0), [(0, DeckAction::SetTempo(0.16))]);
+        assert_eq!(decks(&run(&mut w, "tempo -0.5", 0, Input::Press).0), [(0, DeckAction::SetTempo(0.155))]);
+        assert_eq!(decks(&run(&mut w, "tempo 0", 0, Input::Press).0), [(0, DeckAction::SetTempo(0.0))]);
+        assert_eq!(decks(&run(&mut w, "key +2; key +2", 0, Input::Press).0), [(0, DeckAction::SetKeyShift(2.0)), (0, DeckAction::SetKeyShift(4.0))]);
+        // A button with a level and no number does nothing.
+        assert!(run(&mut w, "volume", 0, Input::Press).0.is_empty());
+    }
+
+    #[test]
+    fn kill_switches_bring_back_what_was_there() {
+        let mut w = world();
+        run(&mut w, "eq_low 30", 0, Input::Press);
+        let (e, _) = run(&mut w, "kill_low", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::SetEq { band: 0, value: -1.0 })]);
+        let (e, _) = run(&mut w, "kill_low", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::SetEq { band: 0, value: 0.3 })]);
+        run(&mut w, "kill_low on", 0, Input::Press);
+        assert!(run(&mut w, "kill_low on", 0, Input::Press).0.is_empty());
+        // Turning the knob ends the kill.
+        run(&mut w, "eq_low 10", 0, Input::Press);
+        assert!(w.mirror.decks[0].killed[0].is_none());
+    }
+
+    #[test]
+    fn loops_jumps_and_sizes() {
+        let mut w = world();
+        assert_eq!(decks(&run(&mut w, "loop", 0, Input::Press).0), [(0, DeckAction::AutoLoop(4.0))]);
+        let (e, _) = run(&mut w, "loop_size down", 0, Input::Press);
+        assert_eq!(e, [Effect::Shown(Shown { deck: Some(0), key: "loopBeats", band: None, value: 2.0 })]);
+        run(&mut w, "loop_size", 0, Input::Rel(-1.0));
+        assert_eq!(decks(&run(&mut w, "loop", 0, Input::Press).0), [(0, DeckAction::AutoLoop(1.0))]);
+        assert_eq!(decks(&run(&mut w, "jump back", 1, Input::Press).0), [(1, DeckAction::BeatJump(-4.0))]);
+        assert_eq!(decks(&run(&mut w, "jump 16", 1, Input::Press).0), [(1, DeckAction::BeatJump(16.0))]);
+        run(&mut w, "jump_size 32", 1, Input::Press);
+        assert_eq!(decks(&run(&mut w, "jump", 1, Input::Rel(-2.0)).0), [(1, DeckAction::BeatJump(-32.0))]);
+    }
+
+    #[test]
+    fn the_window_gets_pads_browsing_and_loading() {
+        let mut w = world();
+        let (e, rel) = run(&mut w, "pad 2", 1, Input::Press);
+        assert_eq!(e, [Effect::Ui(Ui::Pad { deck: 1, index: 1, down: true, shift: false })]);
+        assert_eq!(release(&mut w, rel, 0.1), [Effect::Ui(Ui::Pad { deck: 1, index: 1, down: false, shift: false })]);
+        let (e, _) = run(&mut w, "pad 1 shift", 0, Input::Press);
+        assert!(matches!(e[0], Effect::Ui(Ui::Pad { shift: true, .. })));
+        assert_eq!(run(&mut w, "browse", 0, Input::Rel(-3.0)).0, [Effect::Ui(Ui::Browse { by: -3 })]);
+        assert_eq!(run(&mut w, "browse -10", 0, Input::Press).0, [Effect::Ui(Ui::Browse { by: -10 })]);
+        assert_eq!(run(&mut w, "B load", 0, Input::Press).0, [Effect::Ui(Ui::Load { deck: 1 })]);
+    }
+
+    #[test]
+    fn the_jog_scratches_when_touched_and_nudges_otherwise() {
+        let mut w = world();
+        w.decks[0].playing = true;
+        let (e, touch) = run(&mut w, "touch", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::ScratchTouch(true))]);
+        w.now = 1.0;
+        let (e, _) = run(&mut w, "jog 512", 0, Input::Rel(256.0));
+        assert_eq!(decks(&e), [(0, DeckAction::ScratchMove(0.9))]);
+        assert_eq!(decks(&release(&mut w, touch, 1.0)), [(0, DeckAction::ScratchTouch(false))]);
+
+        w.now = 2.0;
+        let (e, _) = run(&mut w, "jog", 0, Input::Rel(5.0));
+        assert!(matches!(decks(&e)[..], [(0, DeckAction::SetBend(b))] if b > 0.0));
+        w.now = 2.01;
+        assert!(idle(&mut w).is_empty());
+        w.now = 2.2;
+        assert_eq!(decks(&idle(&mut w)), [(0, DeckAction::SetBend(0.0))]);
+
+        // On a paused deck the wheel moves through the track.
+        w.decks[0].playing = false;
+        w.now = 3.0;
+        let (e, _) = run(&mut w, "jog", 0, Input::Rel(-512.0));
+        assert_eq!(decks(&e), [(0, DeckAction::ScratchTouch(true)), (0, DeckAction::ScratchMove(-1.8))]);
+        w.now = 3.5;
+        assert_eq!(decks(&idle(&mut w)), [(0, DeckAction::ScratchTouch(false))]);
+    }
+
+    #[test]
+    fn lights_show_the_state_of_the_first_action() {
+        let mut w = world();
+        let light_of = |w: &World, s: &str, d: usize| light(w, &parse(s).unwrap(), d);
+        assert_eq!(light_of(&w, "play", 0), Some(false));
+        w.decks[0].playing = true;
+        assert_eq!(light_of(&w, "play", 0), Some(true));
+        assert_eq!(light_of(&w, "B play", 0), Some(false));
+        w.decks[1].hot_cues[2] = true;
+        assert_eq!(light_of(&w, "hotcue 3", 1), Some(true));
+        let s = "if shift then sync else hotcue 1";
+        assert_eq!(light_of(&w, s, 1), Some(false));
+        w.vars.insert("shift".into(), 1.0);
+        w.decks[1].sync = true;
+        assert_eq!(light_of(&w, s, 1), Some(true));
+        assert_eq!(light_of(&w, "browse +1", 0), None);
+        assert_eq!(light_of(&w, "nothing; slip", 0), Some(false));
+    }
+}

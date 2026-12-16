@@ -8,6 +8,9 @@ import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
   AutomixState,
   ColorFx,
+  ControlShown,
+  KeyBinding,
+  UserPad,
   CrossfaderCurve,
   DeckAnalyzedEvent,
   DeckGridEvent,
@@ -96,7 +99,7 @@ export interface Channel {
   resonance: number;
 }
 
-export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler";
+export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler" | "user";
 
 export interface SamplerUi {
   volume: number;
@@ -215,6 +218,12 @@ interface State {
   helpOpen: boolean;
   toast: string | null;
 
+  /** Keys and the "own" pads, as the backend runs them. */
+  keys: KeyBinding[];
+  userPads: UserPad[];
+  /** Light of each "own" pad per deck (null: the action has no light). */
+  padLights: (boolean | null)[][];
+
   record: RecordStatus;
   /** Recording starts by itself when music starts. */
   recordAutoStart: boolean;
@@ -298,6 +307,9 @@ export const useStore = create<State>()((set, get) => ({
 
   settingsOpen: false,
   helpOpen: false,
+  keys: [],
+  userPads: [],
+  padLights: Array.from({ length: DECKS }, () => Array(8).fill(null)),
   toast: null,
 
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
@@ -329,6 +341,9 @@ export const useStore = create<State>()((set, get) => ({
   },
   setDeckUi(deck, patch) {
     set({ deckUi: get().deckUi.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
+    if (patch.pitchRange !== undefined || patch.vinyl !== undefined || patch.loopBeats !== undefined || patch.jumpBeats !== undefined) {
+      pushDeckUi(deck);
+    }
   },
   setCrossfader(x) {
     const v = Math.max(-1, Math.min(1, x));
@@ -371,6 +386,52 @@ function patchDeck(deck: number, patch: Partial<DeckInfo>) {
 }
 
 let started = false;
+
+/** Tell the backend what scripts need from a deck's settings. */
+function pushDeckUi(deck: number) {
+  const { pitchRange, vinyl, loopBeats, jumpBeats } = useStore.getState().deckUi[deck];
+  api.controlUiState(deck, { pitchRange, vinyl, loopBeats, jumpBeats }).catch(console.warn);
+}
+
+/** Show values a key, pad or controller changed, without sending them back. */
+function showControlled(list: ControlShown[]) {
+  const s = useStore.getState();
+  let { channels, deckUi } = s;
+  const top: Partial<State> = {};
+  for (const v of list) {
+    const d = v.deck ?? 0;
+    switch (v.key) {
+      case "volume":
+      case "gainDb":
+      case "filter":
+        channels = channels.map((c, i) => (i === d ? { ...c, [v.key]: v.value } : c));
+        break;
+      case "eq":
+        channels = channels.map((c, i) => (i === d ? { ...c, eq: c.eq.map((e, b) => (b === v.band ? v.value : e)) as [number, number, number] } : c));
+        break;
+      case "loopBeats":
+      case "jumpBeats":
+        deckUi = deckUi.map((u, i) => (i === d ? { ...u, [v.key]: v.value } : u));
+        break;
+      case "vinyl":
+        deckUi = deckUi.map((u, i) => (i === d ? { ...u, vinyl: v.value !== 0 } : u));
+        break;
+      case "crossfader":
+        top.crossfader = v.value;
+        break;
+      case "masterVolume":
+        top.masterVolume = v.value;
+        break;
+      case "phonesVolume":
+        top.phonesVolume = v.value;
+        break;
+      case "phonesMix":
+        top.phonesMix = v.value;
+        break;
+    }
+  }
+  useStore.setState({ ...top, channels, deckUi });
+}
 
 /** Subscribe to backend events and push initial mixer state. Call once. */
 export async function startBridge() {
@@ -517,6 +578,8 @@ export async function startBridge() {
     if (s.source.kind === "list" && s.source.id === e.payload) s.refreshSource();
   });
   await listen<AutomixState>("automix", (e) => useStore.setState({ automix: e.payload }));
+  await listen<ControlShown[]>("control-mixer", (e) => showControlled(e.payload));
+  await listen<(boolean | null)[][]>("control-pad-lights", (e) => useStore.setState({ padLights: e.payload }));
   // Automix moves the crossfader and the bass: show it without sending it back.
   await listen<{ crossfader: number | null; bass: [number, number] | null }>("automix-mixer", (e) => {
     const s = useStore.getState();
@@ -540,6 +603,7 @@ export async function startBridge() {
   api.lists().then((lists) => useStore.setState({ lists }), console.warn);
   api.historyDays().then((historyDays) => useStore.setState({ historyDays }), console.warn);
   api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
+  api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
 
   // The engine starts with its own defaults: send ours.
   const s = useStore.getState();
@@ -549,4 +613,5 @@ export async function startBridge() {
   s.setPhones(s.phonesVolume, s.phonesMix);
   s.channels.forEach((c, i) => s.setChannel(i, { ...c }));
   s.setMixFx(s.mixFx);
+  for (let d = 0; d < DECKS; d++) pushDeckUi(d);
 }

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "./lib/api";
+import { installControlUi } from "./lib/controlUi";
 import { installKeyboard } from "./lib/keyboard";
 import { dropOnSamplerPad } from "./lib/sampler";
 import { startBridge, useStore } from "./lib/store";
@@ -54,6 +55,18 @@ export default function App() {
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
     return installKeyboard();
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    installControlUi().then((u) => {
+      if (cancelled) u();
+      else unlisten = u;
+    }, console.error);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
   useOsDrop();
 

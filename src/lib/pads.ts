@@ -15,6 +15,7 @@ export const PAD_PAGES: { id: PadPage; label: string; help: string }[] = [
   { id: "jump", label: "BEAT JUMP", help: "Прыжок назад или вперёд на 1, 4, 16 или 32 доли" },
   { id: "slicer", label: "SLICER", help: "Участок трека делится на 8 шагов; пэд зацикливает свой шаг, пока зажат, не сбиваясь с бита" },
   { id: "sampler", label: "SAMPLER", help: "Пэды активного банка сэмплера. Пустой пэд своего банка записывает с этой деки включённый луп или выбранное число долей. Shift — стоп" },
+  { id: "user", label: "СВОИ", help: "Свои действия: каждый пэд выполняет скрипт. Правый клик по пэду — изменить" },
 ];
 
 export const LOOP_SIZES = [1 / 8, 1 / 4, 1 / 2, 1, 2, 4, 8, 16];
@@ -56,6 +57,8 @@ export function padDown(deck: number, page: PadPage, i: number, shift: boolean) 
       return api.deck(deck, { type: "slice", value: { index: i, beats: useStore.getState().deckUi[deck].sliceBeats } });
     case "sampler":
       return samplerPadDown(i, shift, deck);
+    case "user":
+      return api.controlPad(i, deck, true);
   }
 }
 
@@ -69,6 +72,8 @@ export function padUp(deck: number, page: PadPage, i: number) {
       return api.deck(deck, { type: "loopRollEnd" });
     case "sampler":
       return samplerPadUp(i);
+    case "user":
+      return api.controlPad(i, deck, false);
     case "cueloop":
     case "keycue": {
       const key = `${deck}:${page}:${i}`;

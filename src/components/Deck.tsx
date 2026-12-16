@@ -32,6 +32,7 @@ import { FxRack } from "./FxRack";
 import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
+import { UserPadEditor } from "./UserPadEditor";
 import { HOT_CUE_COLORS } from "./waveDraw";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
@@ -285,7 +286,40 @@ function Pads({ deck }: { deck: number }) {
       {page === "jump" && <JumpPads deck={deck} />}
       {page === "slicer" && <SlicerPads deck={deck} />}
       {page === "sampler" && <SamplerPads deck={deck} />}
+      {page === "user" && <UserPads deck={deck} />}
     </div>
+  );
+}
+
+/** The "own" page: each pad runs a script; right click edits it. */
+function UserPads({ deck }: { deck: number }) {
+  const pads = useStore((s) => s.userPads);
+  const lights = useStore(useShallow((s) => s.padLights[deck] ?? []));
+  const [editing, setEditing] = useState<number | null>(null);
+  return (
+    <>
+      <div className="pads">
+        {Array.from({ length: 8 }, (_, i) => {
+          const p = pads[i];
+          return (
+            <button
+              key={i}
+              className={`pad user-pad ${lights[i] ? "on" : ""}`}
+              style={{ "--pad": DECK_COLORS[deck] } as React.CSSProperties}
+              {...padHandlers(deck, "user", i)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setEditing(i);
+              }}
+              title={p ? `${p.label}: ${p.script}\nПравый клик — изменить` : "Правый клик — изменить"}
+            >
+              {p?.label || i + 1}
+            </button>
+          );
+        })}
+      </div>
+      {editing != null && <UserPadEditor index={editing} deck={deck} onClose={() => setEditing(null)} />}
+    </>
   );
 }
 
