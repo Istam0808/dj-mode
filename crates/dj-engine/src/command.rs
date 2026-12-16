@@ -134,6 +134,8 @@ pub enum DeckCmd {
     /// The filter knob: -1 … 0 (off) … 1; what it does is the Color FX.
     SetFilter(f32),
     SetColorFx(ColorFx),
+    /// Resonance of the filter knob's filter, 0 … 1 (0.2 by default).
+    SetFilterResonance(f32),
     SetPfl(bool),
     SetXfAssign(XfAssign),
 }
@@ -151,6 +153,8 @@ pub enum MixerCmd {
     MasterFx { slot: usize, kind: Option<FxKind> },
     MasterFxOn { slot: usize, on: bool },
     MasterFxParam { slot: usize, index: usize, value: f32 },
+    /// An effect that comes in on the deck the crossfader moves away from.
+    MixFx(Option<ColorFx>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

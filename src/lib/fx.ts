@@ -87,6 +87,16 @@ export const COLOR_FX: { id: ColorFx; label: string; help: string }[] = [
 
 export const colorFxDef = (id: ColorFx) => COLOR_FX.find((c) => c.id === id) ?? COLOR_FX[0];
 
+/** Mix FX: what each does to the deck being faded out. */
+export const MIX_FX: { id: ColorFx; label: string; help: string }[] = [
+  { id: "filter", label: "FILTER", help: "Уходящая дека теряет низы: фильтр поднимается вместе с кроссфейдером" },
+  { id: "echo", label: "ECHO", help: "Уходящая дека тонет в эхе; повторы звучат и после того, как дека выведена" },
+  { id: "space", label: "SPACE", help: "Уходящая дека растворяется в реверберации; хвост остаётся после вывода" },
+  { id: "noise", label: "NOISE", help: "Уходящую деку накрывает шипение" },
+  { id: "crush", label: "CRUSH", help: "Уходящая дека крошится в биткрашере" },
+  { id: "jet", label: "JET", help: "Уходящая дека улетает «самолётом»" },
+];
+
 /** Text under a knob: the step in beats, or the param's name. */
 export function paramText(p: FxParam, v: number) {
   return p.steps ? beatsLabel(v) : p.label;

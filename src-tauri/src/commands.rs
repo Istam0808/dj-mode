@@ -107,6 +107,7 @@ pub enum DeckAction {
     SetEq { band: usize, value: f32 },
     SetFilter(f32),
     SetColorFx(ColorFx),
+    SetFilterResonance(f32),
     SetPfl(bool),
     SetXfAssign(XfAssign),
 }
@@ -158,6 +159,7 @@ impl From<DeckAction> for DeckCmd {
             A::SetEq { band, value } => DeckCmd::SetEq(band, value),
             A::SetFilter(f) => DeckCmd::SetFilter(f),
             A::SetColorFx(c) => DeckCmd::SetColorFx(c),
+            A::SetFilterResonance(r) => DeckCmd::SetFilterResonance(r),
             A::SetPfl(on) => DeckCmd::SetPfl(on),
             A::SetXfAssign(x) => DeckCmd::SetXfAssign(x),
         }
@@ -197,6 +199,7 @@ pub enum MixerAction {
     MasterFx { slot: usize, kind: Option<FxKind> },
     MasterFxOn { slot: usize, on: bool },
     MasterFxParam { slot: usize, index: usize, value: f32 },
+    MixFx(Option<ColorFx>),
 }
 
 #[tauri::command]
@@ -210,6 +213,7 @@ pub fn mixer_action(state: State<AppState>, action: MixerAction) {
         MixerAction::MasterFx { slot, kind } => MixerCmd::MasterFx { slot, kind },
         MixerAction::MasterFxOn { slot, on } => MixerCmd::MasterFxOn { slot, on },
         MixerAction::MasterFxParam { slot, index, value } => MixerCmd::MasterFxParam { slot, index, value },
+        MixerAction::MixFx(kind) => MixerCmd::MixFx(kind),
     };
     state.engine.mixer(cmd);
 }

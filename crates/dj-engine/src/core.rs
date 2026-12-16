@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use crate::color::{Color, ColorFx};
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
 use crate::deck::Deck;
 use crate::dsp::Limiter;
@@ -34,6 +35,9 @@ pub(crate) struct Core {
     sampler: Sampler,
     sampler_buf: Vec<f32>,
     master_fx: FxRack,
+    mix_fx: Option<ColorFx>,
+    /// Each deck's Mix FX, after its fader and crossfader.
+    mix_units: Vec<Color>,
     /// The master effects' beat: from the deck heard most, or running on
     /// at the last tempo when no deck plays.
     mfx_secs: f64,
@@ -94,6 +98,8 @@ impl Core {
             sampler: Sampler::new(sr),
             sampler_buf: vec![0.0; BLOCK * 2],
             master_fx: FxRack::new(sr),
+            mix_fx: None,
+            mix_units: (0..MAX_DECKS).map(|_| Color::new(sr)).collect(),
             mfx_secs: 0.5,
             mfx_pos: 0.0,
             rec: None,
@@ -114,6 +120,9 @@ impl Core {
         self.limiter.set_sample_rate(sr);
         self.sampler.set_sample_rate(sr);
         self.master_fx.set_sample_rate(sr);
+        for u in &mut self.mix_units {
+            u.set_sample_rate(sr);
+        }
         // A recording cannot change rate half way: end it (its writer
         // notices and closes the file).
         self.rec = None;
@@ -190,6 +199,14 @@ impl Core {
             }
             MixerCmd::MasterFxParam { slot, index, value } => self.master_fx.set_param(slot, index, value),
             MixerCmd::MasterFx { .. } => {}
+            MixerCmd::MixFx(kind) => {
+                self.mix_fx = kind;
+                if let Some(k) = kind {
+                    for u in &mut self.mix_units {
+                        u.set_kind(k);
+                    }
+                }
+            }
         }
     }
 
@@ -261,6 +278,15 @@ impl Core {
             }
         }
         let tempo = self.sampler_tempo();
+        // The mixer's beat (master and Mix FX): from the deck heard most, or
+        // running on at the last tempo when no deck plays.
+        if let Some(t) = tempo {
+            self.mfx_secs = (1.0 / (t.step * self.sr)).clamp(0.2, 2.0);
+            self.mfx_pos = t.beat;
+        }
+        let step = 1.0 / (self.mfx_secs * self.sr);
+        let beat = Beat { secs: self.mfx_secs, pos: self.mfx_pos, step };
+        self.mfx_pos += step * n as f64;
 
         let (xl, xr) = self.curve.gains(self.crossfader);
         let master = &mut self.master[..n * 2];
@@ -285,12 +311,35 @@ impl Core {
                 XfAssign::Right => xr,
             };
             let g = fader_gain(deck.volume) * xg;
-            mix_ramped(master, buf, self.deck_gain[i], g);
-            self.deck_gain[i] = g;
             if deck.pfl {
                 any_pfl = true;
                 mix_ramped(phones, buf, 1.0, 1.0);
             }
+            // Mix FX: the further the crossfader is from the deck's side,
+            // the more of it. After the fader, so echoes ring on after the
+            // deck is faded out.
+            let away = match deck.xf {
+                XfAssign::Thru => None,
+                XfAssign::Left => Some(self.crossfader.max(0.0)),
+                XfAssign::Right => Some((-self.crossfader).max(0.0)),
+            };
+            let unit = &mut self.mix_units[i];
+            match away {
+                Some(a) if self.mix_fx.is_some() || unit.busy() => {
+                    let a = if self.mix_fx.is_some() { a } else { 0.0 };
+                    let g0 = self.deck_gain[i];
+                    let inv = 1.0 / n.max(1) as f32;
+                    for (k, f) in buf.chunks_exact_mut(2).enumerate() {
+                        let gk = g0 + (g - g0) * (k + 1) as f32 * inv;
+                        f[0] *= gk;
+                        f[1] *= gk;
+                    }
+                    unit.process(buf, a, beat);
+                    mix_ramped(master, buf, 1.0, 1.0);
+                }
+                _ => mix_ramped(master, buf, self.deck_gain[i], g),
+            }
+            self.deck_gain[i] = g;
         }
 
         // The sampler joins after the crossfader.
@@ -301,13 +350,7 @@ impl Core {
         any_pfl |= self.sampler.pfl;
 
         // Master effects, on everything that goes out.
-        if let Some(t) = tempo {
-            self.mfx_secs = (1.0 / (t.step * self.sr)).clamp(0.2, 2.0);
-            self.mfx_pos = t.beat;
-        }
-        let step = 1.0 / (self.mfx_secs * self.sr);
-        self.master_fx.process(master, Beat { secs: self.mfx_secs, pos: self.mfx_pos, step });
-        self.mfx_pos += step * n as f64;
+        self.master_fx.process(master, beat);
 
         // Master volume and limiter.
         let mv0 = self.master_vol_now;
@@ -538,6 +581,47 @@ mod tests {
         c.process(&mut out);
         let quiet = out[4800..].chunks(480).filter(|w| w.iter().all(|x| x.abs() < 0.002)).count();
         assert!(quiet < 3, "open again: {quiet}");
+    }
+
+    #[test]
+    fn mix_fx_echo_rings_on_after_the_deck_is_faded_out() {
+        let (mut c, mut tx, _g) = core();
+        // A 300 Hz tone (the echo filters out DC).
+        let samples: Vec<f32> = (0..48000 * 20).flat_map(|i| {
+            let x = 0.3 * (i as f32 * 300.0 * std::f32::consts::TAU / 48000.0).sin();
+            [x, x]
+        }).collect();
+        let track = Arc::new(Track::new(48000, samples));
+        tx.push(Command::Deck(0, DeckCmd::Load(track.clone()))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Mixer(MixerCmd::MixFx(Some(ColorFx::Echo)))).ok();
+        let mut out = vec![0.0; 48000];
+        c.process(&mut out);
+        // At A's side the deck is untouched: Mix FX off gives the same.
+        let mut plain = core();
+        plain.1.push(Command::Deck(0, DeckCmd::Load(track))).ok();
+        plain.1.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let mut want = vec![0.0; 48000];
+        plain.0.process(&mut want);
+        assert_eq!(out, want, "no effect at A's side");
+
+        // Fade over to B: A's echo is heard, then still heard with A cut.
+        for step in 1..=10 {
+            tx.push(Command::Mixer(MixerCmd::Crossfader(step as f32 / 10.0))).ok();
+            c.process(&mut out[..4800]);
+        }
+        tx.push(Command::Deck(0, DeckCmd::Pause)).ok();
+        let mut tail = vec![0.0; 48000];
+        c.process(&mut tail);
+        let peak = tail[24000..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.002, "echo tail after the fade: {peak}");
+
+        // Switched off: nothing more is added once the tails are gone.
+        tx.push(Command::Mixer(MixerCmd::MixFx(None))).ok();
+        for _ in 0..12 {
+            c.process(&mut tail);
+        }
+        assert!(tail.iter().all(|&x| x == 0.0));
     }
 
     #[test]

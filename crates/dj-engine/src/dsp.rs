@@ -195,7 +195,7 @@ pub fn db_to_gain(db: f32) -> f32 {
 }
 
 /// One-knob DJ filter: left of centre is a low-pass sweeping down, right of
-/// centre a high-pass sweeping up. 4th order with a little resonance.
+/// centre a high-pass sweeping up. 4th order with some resonance.
 pub struct DjFilter {
     lp: [Coefs; 2],
     hp: [Coefs; 2],
@@ -203,12 +203,19 @@ pub struct DjFilter {
     st_hp: [[Biquad; 2]; 2],
     sr: f64,
     knob: f32,
+    /// 0 … 1; [`DjFilter::DEFAULT_RESONANCE`] is the classic sound.
+    resonance: f32,
     active: bool,
 }
 
 impl DjFilter {
     const Q1: f64 = 0.54;
-    const Q2: f64 = 1.6;
+    pub const DEFAULT_RESONANCE: f32 = 0.2;
+
+    /// Q of the resonant stage: 0.7 (none) … 1.6 (default) … 5.2.
+    fn q2(r: f32) -> f64 {
+        0.7 + 4.5 * r.clamp(0.0, 1.0) as f64
+    }
 
     pub fn new(sr: f64) -> Self {
         let mut f = DjFilter {
@@ -218,10 +225,21 @@ impl DjFilter {
             st_hp: Default::default(),
             sr,
             knob: f32::NAN,
+            resonance: Self::DEFAULT_RESONANCE,
             active: false,
         };
         f.set_knob(0.0);
         f
+    }
+
+    pub fn set_resonance(&mut self, r: f32) {
+        let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { Self::DEFAULT_RESONANCE };
+        if r != self.resonance {
+            self.resonance = r;
+            let k = self.knob;
+            self.knob = f32::NAN;
+            self.set_knob(k);
+        }
     }
 
     pub fn set_sample_rate(&mut self, sr: f64) {
@@ -232,7 +250,7 @@ impl DjFilter {
     }
 
     fn set_knob(&mut self, k: f32) {
-        let k = k.clamp(-1.0, 1.0);
+        let k = if k.is_nan() { 0.0 } else { k.clamp(-1.0, 1.0) };
         if k == self.knob {
             return;
         }
@@ -240,8 +258,9 @@ impl DjFilter {
         let sr = self.sr;
         let lp_hz = if k < 0.0 { 20000.0 * (70.0f64 / 20000.0).powf(-k as f64) } else { 22000.0 };
         let hp_hz = if k > 0.0 { 12.0 * (9000.0f64 / 12.0).powf(k as f64) } else { 12.0 };
-        self.lp = [Coefs::lowpass(lp_hz, Self::Q1, sr), Coefs::lowpass(lp_hz, Self::Q2, sr)];
-        self.hp = [Coefs::highpass(hp_hz, Self::Q1, sr), Coefs::highpass(hp_hz, Self::Q2, sr)];
+        let q2 = Self::q2(self.resonance);
+        self.lp = [Coefs::lowpass(lp_hz, Self::Q1, sr), Coefs::lowpass(lp_hz, q2, sr)];
+        self.hp = [Coefs::highpass(hp_hz, Self::Q1, sr), Coefs::highpass(hp_hz, q2, sr)];
         let was_active = self.active;
         self.active = k.abs() > 0.01;
         if self.active && !was_active {
@@ -386,6 +405,24 @@ mod tests {
         let mut buf = sine(8000.0, sr, 48000);
         f.process(&mut buf, -0.8);
         assert!(rms_tail(&buf) < 0.05);
+    }
+
+    #[test]
+    fn resonance_lifts_the_cutoff() {
+        let sr = 48000.0;
+        // Knob -0.5 puts the low-pass near 1.2 kHz: a tone there gets louder
+        // with more resonance, and the default is the old sound.
+        let hz = 20000.0 * (70.0f64 / 20000.0).powf(0.5);
+        let level = |r: f32| {
+            let mut f = DjFilter::new(sr);
+            f.set_resonance(r);
+            let mut buf = sine(hz, sr, 24000);
+            f.process(&mut buf, -0.5);
+            rms_tail(&buf)
+        };
+        let (none, def, full) = (level(0.0), level(DjFilter::DEFAULT_RESONANCE), level(1.0));
+        assert!(none < def && def < full, "{none} {def} {full}");
+        assert!(full > 1.5, "a real peak: {full}");
     }
 
     #[test]

@@ -98,6 +98,15 @@ impl Color {
         }
     }
 
+    pub fn set_resonance(&mut self, r: f32) {
+        self.filter.set_resonance(r);
+    }
+
+    /// Something is still sounding (a turned knob, a tail).
+    pub fn busy(&self) -> bool {
+        self.amount > 0.0 || self.echo.awake || self.space.awake || self.jet.awake
+    }
+
     pub fn set_kind(&mut self, kind: ColorFx) {
         if kind != self.kind {
             // The track filters start clean next time they are used.

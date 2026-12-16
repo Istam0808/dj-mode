@@ -202,6 +202,7 @@ export type DeckAction =
   | { type: "setFxOn"; value: { slot: number; on: boolean } }
   | { type: "setFxParam"; value: { slot: number; index: number; value: number } }
   | { type: "setColorFx"; value: ColorFx }
+  | { type: "setFilterResonance"; value: number }
   | { type: "setEq"; value: { band: number; value: number } }
   | { type: "setXfAssign"; value: XfAssign };
 
@@ -210,7 +211,8 @@ export type MixerAction =
   | { type: "crossfaderCurve"; value: CrossfaderCurve }
   | { type: "masterFx"; value: { slot: number; kind: FxKind | null } }
   | { type: "masterFxOn"; value: { slot: number; on: boolean } }
-  | { type: "masterFxParam"; value: { slot: number; index: number; value: number } };
+  | { type: "masterFxParam"; value: { slot: number; index: number; value: number } }
+  | { type: "mixFx"; value: ColorFx | null };
 
 export type RecordFormat = "wav" | "flac";
 

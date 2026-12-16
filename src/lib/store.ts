@@ -88,6 +88,8 @@ export interface Channel {
   filter: number;
   /** What the filter knob does. */
   colorFx: ColorFx;
+  /** Of the filter, 0 … 1. */
+  resonance: number;
 }
 
 export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler";
@@ -133,6 +135,9 @@ interface State {
   deckUi: DeckUi[];
   masterFx: FxSlotUi[];
   masterFxOpen: boolean;
+  /** Effect on the deck the crossfader moves away from. */
+  mixFx: ColorFx | null;
+  setMixFx(kind: ColorFx | null): void;
   crossfader: number;
   curve: CrossfaderCurve;
   masterVolume: number;
@@ -171,9 +176,14 @@ interface State {
 export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
-  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx })),
+  channels: Array.from({ length: DECKS }, () => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2 })),
   masterFx: defaultSlots(DEFAULT_MASTER_FX),
   masterFxOpen: false,
+  mixFx: null,
+  setMixFx(kind) {
+    set({ mixFx: kind });
+    api.mixer({ type: "mixFx", value: kind });
+  },
   deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false, fx: defaultSlots() })),
   crossfader: 0,
   curve: "full",
@@ -213,6 +223,7 @@ export const useStore = create<State>()((set, get) => ({
     if (patch.gainDb !== undefined) api.deck(deck, { type: "setGainDb", value: next.gainDb });
     if (patch.filter !== undefined) api.deck(deck, { type: "setFilter", value: next.filter });
     if (patch.colorFx !== undefined) api.deck(deck, { type: "setColorFx", value: next.colorFx });
+    if (patch.resonance !== undefined) api.deck(deck, { type: "setFilterResonance", value: next.resonance });
     if (patch.eq) {
       next.eq.forEach((v, band) => {
         if (v !== prev.eq[band]) api.deck(deck, { type: "setEq", value: { band, value: v } });
@@ -366,4 +377,5 @@ export async function startBridge() {
   s.setMasterVolume(s.masterVolume);
   s.setPhones(s.phonesVolume, s.phonesMix);
   s.channels.forEach((c, i) => s.setChannel(i, { ...c }));
+  s.setMixFx(s.mixFx);
 }

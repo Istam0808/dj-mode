@@ -874,6 +874,7 @@ impl Deck {
             }
             DeckCmd::SetFilter(k) => self.filter = k.clamp(-1.0, 1.0),
             DeckCmd::SetColorFx(c) => self.color.set_kind(c),
+            DeckCmd::SetFilterResonance(r) => self.color.set_resonance(r),
             DeckCmd::SetPfl(on) => self.pfl = on,
             DeckCmd::SetXfAssign(x) => self.xf = x,
         }

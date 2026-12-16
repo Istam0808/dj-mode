@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { COLOR_FX, colorFxDef } from "../lib/fx";
+import { COLOR_FX, colorFxDef, MIX_FX } from "../lib/fx";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import type { CrossfaderCurve } from "../lib/types";
 import { Fader } from "./Fader";
@@ -11,6 +11,7 @@ import { VuMeter } from "./VuMeter";
 /** Picks what the deck's filter knob does. */
 function ColorFxPick({ deck }: { deck: number }) {
   const current = useStore((s) => s.channels[deck].colorFx);
+  const resonance = useStore((s) => s.channels[deck].resonance);
   const setChannel = useStore((s) => s.setChannel);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -45,6 +46,79 @@ function ColorFxPick({ deck }: { deck: number }) {
               {c.label}
             </button>
           ))}
+          <label className="color-res" title="Резонанс фильтра: пик на частоте среза (двойной клик — как было)">
+            <span>РЕЗОНАНС</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={resonance}
+              onChange={(e) => setChannel(deck, { resonance: Number(e.target.value) })}
+              onDoubleClick={() => setChannel(deck, { resonance: 0.2 })}
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Picks the effect the crossfader brings in on the deck it leaves. */
+function MixFxPick() {
+  const current = useStore((s) => s.mixFx);
+  const setMixFx = useStore((s) => s.setMixFx);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const def = MIX_FX.find((m) => m.id === current);
+  return (
+    <div className="mix-fx" ref={box}>
+      <button
+        className={`mix-fx-name ${def ? "on" : ""}`}
+        onClick={() => setOpen(!open)}
+        title={def ? `Mix FX: ${def.help}` : "Mix FX: эффект на деку, которую уводит кроссфейдер"}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <span>MIX</span>
+        {def?.label ?? "OFF"} ▾
+      </button>
+      {open && (
+        <div className="color-menu mix-menu" role="menu">
+          {MIX_FX.map((m) => (
+            <button
+              key={m.id}
+              role="menuitemradio"
+              aria-checked={m.id === current}
+              className={m.id === current ? "on" : ""}
+              title={m.help}
+              onClick={() => {
+                setOpen(false);
+                setMixFx(m.id);
+              }}
+            >
+              {m.label}
+            </button>
+          ))}
+          <button
+            role="menuitemradio"
+            aria-checked={current === null}
+            className={`mix-off ${current === null ? "on" : ""}`}
+            onClick={() => {
+              setOpen(false);
+              setMixFx(null);
+            }}
+          >
+            OFF
+          </button>
         </div>
       )}
     </div>
@@ -229,13 +303,17 @@ export function Mixer() {
         <span className="xf-label" style={{ color: DECK_COLORS[1] }}>
           B
         </span>
-        <div className="curves">
-          {CURVES.map((c) => (
-            <button key={c.id} className={`tiny ${curve === c.id ? "on" : ""}`} title={c.title} onClick={() => st.setCurve(c.id)}>
-              {c.label}
+        <MixFxPick />
+        {(() => {
+          // One button cycles the curves, to leave the crossfader its length.
+          const i = Math.max(0, CURVES.findIndex((c) => c.id === curve));
+          const next = CURVES[(i + 1) % CURVES.length];
+          return (
+            <button className="tiny curve-btn" title={`Кривая кроссфейдера: ${CURVES[i].title}. Клик — ${next.title.toLowerCase()}`} onClick={() => st.setCurve(next.id)}>
+              {CURVES[i].label}
             </button>
-          ))}
-        </div>
+          );
+        })()}
       </div>
     </section>
   );
