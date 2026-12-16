@@ -13,6 +13,7 @@ mod lists;
 mod presets;
 mod recorder;
 mod sampler;
+mod sandbox;
 mod settings;
 mod tags;
 mod timecode;
@@ -226,6 +227,7 @@ pub fn run() {
             timecode::timecode_status,
             timecode::timecode_apply,
             timecode::timecode_calibrate,
+            sandbox::sandbox_set,
             import::import_sources,
             import::import_preview,
             import::import_library,

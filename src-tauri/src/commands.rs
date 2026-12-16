@@ -27,6 +27,15 @@ fn check_deck(deck: usize) -> CmdResult<()> {
     }
 }
 
+/// The deck the audience hears in the sandbox keeps its track.
+fn not_heard_in_sandbox(state: &AppState, deck: usize) -> CmdResult<()> {
+    if crate::sandbox::deck(state) == Some(deck) {
+        let n = (b'A' + deck as u8) as char;
+        return Err(format!("Дека {n} сейчас звучит в зале (Sandbox) — загрузите на другую деку или выйдите из Sandbox"));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- audio --
 
 #[derive(Serialize)]
@@ -280,6 +289,7 @@ pub fn load_track(app: AppHandle, deck: usize, path: String) -> CmdResult<()> {
 pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResult<()> {
     check_deck(deck)?;
     let state = app.state::<AppState>();
+    not_heard_in_sandbox(&state, deck)?;
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
     {
         let mut decks = state.decks.lock().unwrap();
@@ -448,6 +458,7 @@ pub fn reset_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id:
 #[tauri::command]
 pub fn eject(state: State<AppState>, deck: usize) -> CmdResult<()> {
     check_deck(deck)?;
+    not_heard_in_sandbox(&state, deck)?;
     let mut decks = state.decks.lock().unwrap();
     decks[deck] = crate::DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
     state.engine.deck(deck, DeckCmd::Unload);

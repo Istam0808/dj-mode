@@ -572,9 +572,11 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let Some(session) = st.recorder.lock().unwrap().clone() else { return };
     let added = {
         let decks = st.decks.lock().unwrap();
+        // What the audience hears (in the sandbox, not the rehearsal).
+        let heard = snap.heard();
         let now: Vec<DeckNow> = decks
             .iter()
-            .zip(&snap.decks)
+            .zip(heard.iter())
             .map(|(slot, d)| DeckNow {
                 track_id: if d.loaded { d.track_id } else { 0 },
                 heard: d.playing && d.out_gain > HEARD_GAIN,

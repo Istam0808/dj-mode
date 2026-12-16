@@ -432,7 +432,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         }
         None => Vec::new(),
     };
-    let (effects, lights, leds, gains, feedback) = {
+    let (effects, lights, leds, feedback) = {
         let mut rt = st.control.lock().unwrap();
         let w = &mut rt.world;
         for (v, s) in w.decks.iter_mut().zip(&snap.decks) {
@@ -441,6 +441,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         for (i, on) in snap.master_fx_on.iter().take(FX_SLOTS).enumerate() {
             w.master_fx_on[i] = *on;
         }
+        w.sandbox = snap.sandbox.is_some();
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();
@@ -449,17 +450,19 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             rt.lights = lights.clone();
         }
         let leds = rt.midi_leds();
-        // How loud each deck is in the mix, as the engine has it (fader,
-        // crossfader side and curve).
-        let gains: Vec<f64> = snap.decks.iter().take(UI_DECKS).map(|d| d.out_gain as f64).collect();
         if n.is_multiple_of(300) {
             rt.osc_sent.clear();
         }
         let feedback = osc_to.map(|to| (to, rt.osc_feedback(to, &info)));
-        (effects, changed.then_some(lights), leds, gains, feedback)
+        (effects, changed.then_some(lights), leds, feedback)
     };
     st.midi.send(&leds);
-    clock::follow(app, &snap.decks, &gains);
+    // The clock goes with what the audience hears (in the sandbox, not the
+    // rehearsal): how loud each deck is, as the engine has it (fader,
+    // crossfader side and curve).
+    let heard = snap.heard();
+    let gains: Vec<f64> = heard.iter().take(UI_DECKS).map(|d| d.out_gain as f64).collect();
+    clock::follow(app, &heard, &gains);
     if let Some((to, messages)) = feedback {
         st.osc.send(to, messages);
     }
@@ -835,6 +838,11 @@ mod tests {
         // The clock from a script.
         assert_eq!(rt.press("k", "clock stop", 0, Input::Press), [Effect::Clock(false)]);
         assert_eq!(rt.press("k2", "clock start", 0, Input::Press), [Effect::Clock(true)]);
+        // The sandbox: the window does it, and keeps what to put back.
+        assert_eq!(rt.press("k3", "sandbox", 0, Input::Press), [Effect::Ui(run::Ui::Sandbox { on: true })]);
+        rt.world.sandbox = true;
+        assert_eq!(rt.press("k4", "sandbox", 0, Input::Press), [Effect::Ui(run::Ui::Sandbox { on: false })]);
+        assert_eq!(rt.press("k5", "if sandbox then sandbox off", 0, Input::Press), [Effect::Ui(run::Ui::Sandbox { on: false })]);
     }
 
     #[test]

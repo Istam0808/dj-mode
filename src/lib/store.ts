@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { DEFAULT_MASTER_FX, defaultSlots, syncFx, type FxPreset, type FxSlotUi } from "./fx";
+import { colorFxDef, DEFAULT_MASTER_FX, defaultSlots, sendFx, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
   AudioStatus,
@@ -33,6 +33,16 @@ import type {
 export const DECKS = 4;
 export const DECK_COLORS = ["#35c8ff", "#ff9f2e", "#4ee6b0", "#ff6fa8"];
 export const DECK_NAMES = ["A", "B", "C", "D"];
+
+/** What the sandbox puts back when it ends: the mixer as the audience heard
+ * it, and where the other decks stood. */
+export interface SandboxBack {
+  channels: Channel[];
+  crossfader: number;
+  curve: CrossfaderCurve;
+  mixFx: ColorFx | null;
+  decks: { position: number; fxOn: boolean[]; loaded: boolean }[];
+}
 
 /** Outputs going to a hardware mixer, 0 when the decks are mixed here. */
 export function externalOutputs(s: AudioStatus): number {
@@ -265,6 +275,10 @@ interface State {
   /** Two decks on screen or four. */
   fourDecks: boolean;
   setFourDecks(on: boolean): void;
+  /** The sandbox is on: what to put back when it ends. */
+  sandbox: SandboxBack | null;
+  sandboxStart(): Promise<void>;
+  sandboxEnd(): Promise<void>;
   setDeckUi(deck: number, patch: Partial<DeckUi>): void;
   setCrossfader(x: number): void;
   setCurve(c: CrossfaderCurve): void;
@@ -279,6 +293,59 @@ export const useStore = create<State>()((set, get) => ({
   decks: Array.from({ length: DECKS }, emptyDeck),
   channels: Array.from({ length: DECKS }, (_, i) => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2, xf: (i % 2 === 0 ? "left" : "right") as XfAssign })),
   fourDecks: localStorage.getItem(FOUR_KEY) === "1",
+  sandbox: null,
+  async sandboxStart() {
+    const st = get();
+    if (st.sandbox) return;
+    const snap = live.status;
+    // The engine refuses a turned Color FX too; say which.
+    const d = snap?.decks.findIndex((x) => x?.playing) ?? -1;
+    const ch = d >= 0 ? st.channels[d] : null;
+    if (ch && Math.abs(ch.filter) >= 0.02 && ch.colorFx !== "filter") {
+      st.notify(`На деке ${DECK_NAMES[d]} повёрнута ручка ${colorFxDef(ch.colorFx).label} — верните её в центр`);
+      return;
+    }
+    const back: SandboxBack = {
+      channels: st.channels.map((c) => ({ ...c, eq: [...c.eq] as [number, number, number] })),
+      crossfader: st.crossfader,
+      curve: st.curve,
+      mixFx: st.mixFx,
+      decks: (snap?.decks ?? []).map((x) => ({ position: x?.position ?? 0, fxOn: [...(x?.fxOn ?? [])], loaded: !!x?.loaded })),
+    };
+    try {
+      await api.sandboxSet(true);
+      set({ sandbox: back });
+    } catch (e) {
+      st.notify(String(e));
+    }
+  },
+  async sandboxEnd() {
+    const st = get();
+    const back = st.sandbox;
+    if (!back) return api.sandboxSet(false).catch(() => undefined);
+    const heard = live.status?.sandbox?.deck ?? -1;
+    // The mixer as the audience heard it, then the decks: the one it heard
+    // carries on, the others go back to where they were, stopped.
+    back.channels.forEach((c, i) => st.setChannel(i, c));
+    st.setCrossfader(back.crossfader);
+    st.setCurve(back.curve);
+    st.setMixFx(back.mixFx);
+    const now = live.status;
+    now?.masterFxOn.forEach((on, slot) => on && sendFx("master", { type: "setFxOn", value: { slot, on: false } }));
+    now?.decks.forEach((x, i) => {
+      if (!x) return;
+      x.fxOn.forEach((on, slot) => {
+        const want = i !== heard && (back.decks[i]?.fxOn[slot] ?? false);
+        if (on !== want) sendFx(i, { type: "setFxOn", value: { slot, on: want } });
+      });
+      if (i === heard || !x.loaded) return;
+      if (x.playing) api.deck(i, { type: "pause" });
+      if (x.loop?.active) api.deck(i, { type: "loopExit" });
+      if (back.decks[i]?.loaded) api.deck(i, { type: "seek", value: back.decks[i].position });
+    });
+    set({ sandbox: null });
+    await api.sandboxSet(false).catch((e) => st.notify(String(e)));
+  },
   masterFx: defaultSlots(DEFAULT_MASTER_FX),
   masterFxOpen: false,
   fxPresets: [],

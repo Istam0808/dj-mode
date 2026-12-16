@@ -274,8 +274,9 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
     let Seen { plays, sidelist: later } = {
         let slots = st.decks.lock().unwrap();
+        // What the audience hears (in the sandbox, not the rehearsal).
         let decks: Vec<DeckNow> = snap
-            .decks
+            .heard()
             .iter()
             .enumerate()
             .map(|(i, d)| {

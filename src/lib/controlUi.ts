@@ -83,6 +83,8 @@ export function handleControlUi(u: ControlUi) {
       return;
     case "browse":
       return moveSelection(u.by);
+    case "sandbox":
+      return u.on ? s.sandboxStart() : s.sandboxEnd();
     case "load":
       if (s.selected) s.loadTrack(u.deck, s.selected);
       return;

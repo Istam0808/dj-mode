@@ -123,6 +123,10 @@ impl Color {
         self.filter.set_resonance(r);
     }
 
+    pub fn resonance(&self) -> f32 {
+        self.filter.resonance()
+    }
+
     /// Something is still sounding (a turned knob, a tail).
     pub fn busy(&self) -> bool {
         self.amount > 0.0 || self.echo.awake || self.space.awake || self.jet.awake

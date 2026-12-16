@@ -16,6 +16,15 @@ use crate::MAX_DECKS;
 /// Internal processing block, in frames.
 const BLOCK: usize = 256;
 
+/// The sandbox: the audience goes on hearing the deck that was playing,
+/// as it was, while a stand-in takes its place and everything else is
+/// heard in the headphones only.
+struct Sandbox {
+    deck: usize,
+    /// The deck's fader and crossfader gain when it began.
+    gain: f32,
+}
+
 pub(crate) struct Core {
     cmds: rtrb::Consumer<Command>,
     garbage: rtrb::Producer<Arc<Track>>,
@@ -52,6 +61,13 @@ pub(crate) struct Core {
     channels: usize,
     shared: Arc<Shared>,
     peaks: Vec<(f32, f32)>,
+    sandbox: Option<Sandbox>,
+    /// A spare deck, made ready off the audio thread: the stand-in while the
+    /// sandbox is on — and meanwhile it holds the deck the audience hears.
+    shadow: Box<Deck>,
+    shadow_buf: Vec<f32>,
+    /// The mix while the sandbox plays: for the headphones.
+    rehearsal: Vec<f32>,
 }
 
 /// Channel fader position (0 … 1) to gain.
@@ -114,6 +130,10 @@ impl Core {
             channels: 2,
             shared,
             peaks: vec![(0.0, 0.0); MAX_DECKS],
+            sandbox: None,
+            shadow: Box::new(Deck::new(sr, XfAssign::Thru)),
+            shadow_buf: vec![0.0; BLOCK * 2],
+            rehearsal: vec![0.0; BLOCK * 2],
         }
     }
 
@@ -133,6 +153,9 @@ impl Core {
         // A recording cannot change rate half way: end it (its writer
         // notices and closes the file).
         self.rec = None;
+        // Nor the sandbox.
+        self.sandbox_end();
+        self.shadow.set_sample_rate(sr);
     }
 
     pub fn set_routing(&mut self, r: Routing) {
@@ -216,7 +239,61 @@ impl Core {
                     }
                 }
             }
+            MixerCmd::Sandbox(true) => self.sandbox_start(),
+            MixerCmd::Sandbox(false) => self.sandbox_end(),
         }
+    }
+
+    /// The deck the sandbox can copy: the one deck playing, heard, with
+    /// nothing on it or on the master a copy could not carry on.
+    fn sandbox_deck(&self) -> Option<usize> {
+        let phones_out = match self.routing {
+            Routing::MasterHeadphones => self.channels >= 4,
+            Routing::SplitMono => true,
+            _ => false,
+        };
+        let mut playing = (0..self.decks.len()).filter(|&i| self.decks[i].playing);
+        let (Some(i), None) = (playing.next(), playing.next()) else { return None };
+        let d = &self.decks[i];
+        let away = match d.xf {
+            XfAssign::Thru => 0.0,
+            XfAssign::Left => self.crossfader.max(0.0),
+            XfAssign::Right => (-self.crossfader).max(0.0),
+        };
+        let mix_fx = (self.mix_fx.is_some() && away > 0.0) || self.mix_units[i].busy();
+        let sampler = self.shared.sampler_playing.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        let ok = phones_out
+            && d.sandbox_ready()
+            && self.deck_gain[i] > 0.0
+            && !mix_fx
+            && !sampler
+            && self.master_fx.on_bits() == 0;
+        ok.then_some(i)
+    }
+
+    fn sandbox_start(&mut self) {
+        if self.sandbox.is_some() {
+            return;
+        }
+        let Some(i) = self.sandbox_deck() else { return };
+        let old = self.shadow.stand_in_for(&mut self.decks[i]);
+        std::mem::swap(&mut self.decks[i], &mut *self.shadow);
+        if let Some(t) = old {
+            self.dispose(t);
+        }
+        self.sandbox = Some(Sandbox { deck: i, gain: self.deck_gain[i] });
+    }
+
+    fn sandbox_end(&mut self) {
+        let Some(sb) = self.sandbox.take() else { return };
+        let i = sb.deck;
+        std::mem::swap(&mut self.decks[i], &mut *self.shadow);
+        self.decks[i].take_back_from(&mut self.shadow);
+        if let Some(t) = self.shadow.drop_copy() {
+            self.dispose(t);
+        }
+        // From the gain the audience heard it at.
+        self.deck_gain[i] = sb.gain;
     }
 
     /// The deck that deck `i` follows when synced: preferably a playing deck
@@ -383,8 +460,22 @@ impl Core {
             }
         }
 
-        // Master effects, on everything that goes out.
-        self.master_fx.process(master, beat);
+        // The sandbox: the mix (master effects and all) is a rehearsal for
+        // the headphones; the audience hears the deck as it was, at the gain
+        // it had.
+        let rehearsing = self.sandbox.is_some();
+        if let Some(sb) = &self.sandbox {
+            let rehearsal = &mut self.rehearsal[..n * 2];
+            rehearsal.copy_from_slice(master);
+            self.master_fx.process(rehearsal, beat);
+            let heard = &mut self.shadow_buf[..n * 2];
+            self.shadow.render_with(heard, None);
+            master.fill(0.0);
+            mix_ramped(master, heard, sb.gain, sb.gain);
+        } else {
+            // Master effects, on everything that goes out.
+            self.master_fx.process(master, beat);
+        }
 
         // A loop sample taken from the master: from the next beat (now, if
         // nothing plays), before the master volume.
@@ -426,13 +517,20 @@ impl Core {
         self.master_vol_now = mv1;
         self.limiter.process(master);
 
-        // Headphones: cue bus blended with master.
+        // Headphones: cue bus blended with master (in the sandbox, with the
+        // rehearsal).
+        if rehearsing {
+            for s in &mut self.rehearsal[..n * 2] {
+                *s *= mv1;
+            }
+        }
+        let heard: &[f32] = if rehearsing { &self.rehearsal[..n * 2] } else { master };
         if !any_pfl {
-            phones.copy_from_slice(master);
+            phones.copy_from_slice(heard);
         }
         let mix = self.phones_mix;
         let vol = self.phones_vol;
-        for (h, m) in phones.chunks_exact_mut(2).zip(master.chunks_exact(2)) {
+        for (h, m) in phones.chunks_exact_mut(2).zip(heard.chunks_exact(2)) {
             h[0] = ((h[0] * (1.0 - mix) + m[0] * mix) * vol).clamp(-1.0, 1.0);
             h[1] = ((h[1] * (1.0 - mix) + m[1] * mix) * vol).clamp(-1.0, 1.0);
         }
@@ -515,6 +613,13 @@ impl Core {
             self.peaks[i] = (0.0, 0.0);
         }
         self.shared.master_fx_on.store(self.master_fx.on_bits(), std::sync::atomic::Ordering::Relaxed);
+        let sandbox = self.sandbox.as_ref();
+        self.shared.sandbox_deck.store(sandbox.map_or(-1, |s| s.deck as i32), std::sync::atomic::Ordering::Relaxed);
+        self.shared.sandbox_pos.set(if sandbox.is_some() { self.shadow.pos_secs() } else { f64::NAN });
+        if let Some(s) = sandbox {
+            self.shared.sandbox_tempo.set(self.shadow.tempo);
+            self.shared.sandbox_gain.store(s.gain.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
         self.shared.recording.store(self.rec.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.sampler.publish(&self.shared);
         self.shared.limiter_gain.fetch_min(
@@ -826,6 +931,124 @@ mod tests {
         let f = 2000 * 8;
         assert!((out[f + 6] - 0.2).abs() < 1e-3 && (out[f + 7] - 0.2).abs() < 1e-3, "D on 7-8: {}", out[f + 6]);
         assert_eq!(out[f..f + 6], [0.0; 6], "nothing else");
+    }
+
+    /// A deck playing a rising ramp: the level tells where in the track it is.
+    fn sandbox_core() -> (Core, rtrb::Producer<Command>, rtrb::Consumer<Arc<Track>>) {
+        let (mut c, mut tx, g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::MasterHeadphones);
+        let n = 48000 * 20;
+        let ramp: Vec<f32> = (0..n).flat_map(|i| [0.4 * i as f32 / n as f32; 2]).collect();
+        tx.push(Command::Deck(0, DeckCmd::Load(Arc::new(Track::new(48000, ramp))))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        (c, tx, g)
+    }
+
+    /// Master and headphones (left) at the end of a 2048-frame callback.
+    fn sandbox_run(c: &mut Core, blocks: usize) -> (f32, f32) {
+        let mut out = vec![0.0; 4 * 2048];
+        for _ in 0..blocks {
+            c.process(&mut out);
+        }
+        (out[2047 * 4], out[2047 * 4 + 2])
+    }
+
+    #[test]
+    fn the_sandbox_keeps_the_audience_on_the_track() {
+        let (mut c, mut tx, _g) = sandbox_core();
+        let (m0, _) = sandbox_run(&mut c, 10);
+        let p0 = c.shared.snapshot().decks[0].position;
+        // Master level per second of track.
+        let per_sec = m0 as f64 / p0;
+
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        sandbox_run(&mut c, 1);
+        let s = c.shared.snapshot().sandbox.expect("sandbox on");
+        assert_eq!(s.deck, 0);
+
+        // A rehearsal: back to 15 s, crossfader to the other side, a kill.
+        tx.push(Command::Deck(0, DeckCmd::Seek(15.0))).ok();
+        tx.push(Command::Mixer(MixerCmd::Crossfader(1.0))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetEq(2, -1.0))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetPfl(true))).ok();
+        tx.push(Command::Deck(0, DeckCmd::HotCue(3))).ok();
+        let (m, phones) = sandbox_run(&mut c, 20);
+        let snap = c.shared.snapshot();
+        let heard = snap.sandbox.unwrap().position;
+        assert!(snap.decks[0].position > 15.0, "the deck itself moved: {}", snap.decks[0].position);
+        assert!((heard - p0 - 21.0 * 2048.0 / 48000.0).abs() < 0.05, "the copy plays on: {heard}");
+        assert!((m as f64 - heard * per_sec).abs() < 0.01, "the audience hears the copy: {m} vs {}", heard * per_sec);
+        assert!(phones > m * 1.5, "the headphones hear the deck at 15 s: {phones} vs {m}");
+
+        // The end: the mixer put back as it was, the deck takes over from the
+        // copy, without a jump in the master.
+        tx.push(Command::Mixer(MixerCmd::Crossfader(0.0))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetEq(2, 0.0))).ok();
+        tx.push(Command::Mixer(MixerCmd::Sandbox(false))).ok();
+        let mut out = vec![0.0; 4 * 2048];
+        let mut last = m;
+        for _ in 0..4 {
+            c.process(&mut out);
+            for f in out.chunks_exact(4) {
+                assert!((f[0] - last).abs() < 0.002, "a jump in the master: {last} → {}", f[0]);
+                last = f[0];
+            }
+        }
+        let snap = c.shared.snapshot();
+        assert!(snap.sandbox.is_none(), "over");
+        assert!(snap.decks[0].playing);
+        assert!(snap.decks[0].hot_cues[3] == Some(15.0), "the cue set in the rehearsal stays");
+        assert!((last as f64 - snap.decks[0].position * per_sec).abs() < 0.01, "the deck is where the copy was");
+    }
+
+    #[test]
+    fn the_sandbox_takes_over_a_key_locked_deck_smoothly() {
+        let (mut c, mut tx, _g) = sandbox_core();
+        tx.push(Command::Deck(0, DeckCmd::SetKeyLock(true))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetTempo(0.06))).ok();
+        let (m0, _) = sandbox_run(&mut c, 20);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        // The rehearsal stops the deck at once: whatever the master plays
+        // now comes from the copy.
+        tx.push(Command::Deck(0, DeckCmd::Pause)).ok();
+        let mut out = vec![0.0; 4 * 2048];
+        let mut low = f32::MAX;
+        for _ in 0..4 {
+            c.process(&mut out);
+            low = out.chunks_exact(4).map(|f| f[0]).fold(low, f32::min);
+        }
+        assert!(c.shared.snapshot().sandbox.is_some());
+        assert!(low > m0 * 0.97, "no dip as the copy takes over: {low} vs {m0}");
+    }
+
+    #[test]
+    fn the_sandbox_needs_one_plain_deck_and_headphones() {
+        let refused = |setup: &dyn Fn(&mut Core, &mut rtrb::Producer<Command>)| {
+            let (mut c, mut tx, _g) = sandbox_core();
+            sandbox_run(&mut c, 2);
+            setup(&mut c, &mut tx);
+            sandbox_run(&mut c, 2);
+            tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+            sandbox_run(&mut c, 2);
+            c.shared.snapshot().sandbox.is_none()
+        };
+        assert!(!refused(&|_, _| {}), "a plain deck: on");
+        assert!(refused(&|c, _| c.set_routing(Routing::Master)), "no headphones out");
+        assert!(refused(&|c, _| c.set_format(48000.0, 2)), "master + headphones on two outputs");
+        assert!(
+            refused(&|_, tx| {
+                load(tx, 1, 120.0);
+                tx.push(Command::Deck(1, DeckCmd::Play)).ok();
+            }),
+            "two decks playing"
+        );
+        assert!(refused(&|_, tx| drop(tx.push(Command::Deck(0, DeckCmd::AutoLoop(4.0))))), "a loop");
+        assert!(refused(&|_, tx| drop(tx.push(Command::Deck(0, DeckCmd::SetVolume(0.0))))), "not heard");
+        assert!(
+            refused(&|_, tx| drop(tx.push(Command::Mixer(MixerCmd::MasterFxOn { slot: 0, on: true })))),
+            "master effects"
+        );
     }
 
     #[test]

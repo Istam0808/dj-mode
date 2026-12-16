@@ -232,6 +232,10 @@ impl DjFilter {
         f
     }
 
+    pub fn resonance(&self) -> f32 {
+        self.resonance
+    }
+
     pub fn set_resonance(&mut self, r: f32) {
         let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { Self::DEFAULT_RESONANCE };
         if r != self.resonance {

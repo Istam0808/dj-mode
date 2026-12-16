@@ -1,6 +1,6 @@
 //! State the audio thread publishes for the UI, through atomics only.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -148,6 +148,12 @@ pub(crate) struct Shared {
     pub recording: AtomicBool,
     /// Frames the recorder could not keep up with (lost from the recording).
     pub record_dropped: AtomicU64,
+    /// The deck the audience hears in the sandbox (-1: none): where it is
+    /// (secs), its tempo and gain.
+    pub sandbox_deck: AtomicI32,
+    pub sandbox_pos: AtomicF64,
+    pub sandbox_tempo: AtomicF64,
+    pub sandbox_gain: AtomicU32,
 }
 
 impl Default for Shared {
@@ -168,13 +174,17 @@ impl Default for Shared {
             sampler_progress: Default::default(),
             sampler_peak: Default::default(),
             master_fx_on: AtomicU32::new(0),
+            sandbox_deck: AtomicI32::new(-1),
+            sandbox_pos: AtomicF64::new(f64::NAN),
+            sandbox_tempo: AtomicF64::new(0.0),
+            sandbox_gain: AtomicU32::new(0),
             recording: AtomicBool::new(false),
             record_dropped: AtomicU64::new(0),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SamplerSnapshot {
     pub loaded: Vec<bool>,
@@ -265,6 +275,46 @@ pub struct EngineSnapshot {
     pub master_fx_on: Vec<bool>,
     pub recording: bool,
     pub record_dropped: u64,
+    /// The sandbox, while on: the deck the audience hears and where.
+    pub sandbox: Option<SandboxSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxSnapshot {
+    pub deck: usize,
+    /// Seconds into the track.
+    pub position: f64,
+    pub tempo: f64,
+    /// Its fader and crossfader gain.
+    pub gain: f32,
+}
+
+impl EngineSnapshot {
+    /// The decks as the audience hears them: in the sandbox, the deck it
+    /// hears plays on where it is, and nothing else is heard.
+    pub fn heard(&self) -> std::borrow::Cow<'_, [DeckSnapshot]> {
+        let Some(s) = self.sandbox else { return std::borrow::Cow::Borrowed(&self.decks) };
+        let decks = self.decks.iter().enumerate().map(|(i, d)| {
+            let mut d = d.clone();
+            if i == s.deck {
+                d.position = s.position;
+                d.tempo = s.tempo;
+                d.playing = true;
+                d.out_gain = s.gain;
+                d.sync = false;
+                d.loop_ = None;
+                d.slip_position = None;
+                d.roll = None;
+                d.slice = None;
+            } else {
+                d.playing = false;
+                d.out_gain = 0.0;
+            }
+            d
+        });
+        std::borrow::Cow::Owned(decks.collect())
+    }
 }
 
 impl Shared {
@@ -341,6 +391,16 @@ impl Shared {
             },
             recording: self.recording.load(Relaxed),
             record_dropped: self.record_dropped.load(Relaxed),
+            sandbox: {
+                let deck = self.sandbox_deck.load(Relaxed);
+                let position = self.sandbox_pos.get();
+                (deck >= 0 && !position.is_nan()).then(|| SandboxSnapshot {
+                    deck: deck as usize,
+                    position,
+                    tempo: self.sandbox_tempo.get(),
+                    gain: f32::from_bits(self.sandbox_gain.load(Relaxed)),
+                })
+            },
             sampler: {
                 let bits = |a: &AtomicU32| {
                     let b = a.load(Relaxed);

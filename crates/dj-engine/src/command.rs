@@ -160,6 +160,10 @@ pub enum MixerCmd {
     MasterFxParam { slot: usize, index: usize, value: f32 },
     /// An effect that comes in on the deck the crossfader moves away from.
     MixFx(Option<ColorFx>),
+    /// Sandbox on: the audience goes on hearing a copy of the one deck
+    /// playing, everything else goes to the headphones only. Off: the deck
+    /// carries on from where the copy has got to.
+    Sandbox(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

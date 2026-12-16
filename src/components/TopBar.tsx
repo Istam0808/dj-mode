@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { fileStamp, formatBytes, formatDuration } from "../lib/format";
-import { useStore } from "../lib/store";
+import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/format";
+import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 
 function RecButton() {
   const r = useStore((s) => s.record);
@@ -40,6 +40,53 @@ function Clock() {
   return <span className="clock">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>;
 }
 
+/** Sandbox: a button, and while it is on, what the audience hears. */
+function SandboxBar() {
+  const sb = useStore((s) => s.status?.sandbox ?? null);
+  const deck = sb?.deck ?? 0;
+  const info = useStore((s) => s.decks[deck]);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (!sb) return;
+    // Between status updates, run the clock on.
+    const t = window.setInterval(() => setNow(performance.now()), 200);
+    return () => window.clearInterval(t);
+  }, [sb]);
+  if (!sb) {
+    return (
+      <button
+        className="sandbox-btn"
+        onClick={() => useStore.getState().sandboxStart()}
+        title={"Sandbox: отрепетировать следующий переход в наушниках.\nЗал слышит трек, как он играл; всё, что вы делаете, — только в наушниках.\nВыход — трек продолжится с того места, где его слышит зал"}
+      >
+        SANDBOX
+      </button>
+    );
+  }
+  const playing = live.status?.sandbox;
+  const pos = playing ? playing.position + Math.min((now - live.receivedAt) / 1000, 0.25) * (1 + playing.tempo) : sb.position;
+  const left = Math.max(0, info.duration - pos);
+  const meta = info.meta;
+  const title = meta ? `${meta.artist ? `${meta.artist} — ` : ""}${meta.title}` : "";
+  return (
+    <div className={`sandbox-bar ${left < 30 ? "late" : ""}`} style={{ "--deck": DECK_COLORS[deck] } as React.CSSProperties}>
+      <span className="sandbox-tag" title="Зал слышит этот трек, как он играл. Всё остальное — только в наушниках">
+        В ЗАЛЕ <b>{DECK_NAMES[deck]}</b>
+      </span>
+      <span className="sandbox-title">{title}</span>
+      <span className="sandbox-time" title={left < 30 ? "Трек в зале скоро кончится — пора вернуться" : "Осталось в зале"}>
+        −{formatTime(left)}
+      </span>
+      <span className="sandbox-progress">
+        <span style={{ width: `${info.duration ? Math.min(100, (pos / info.duration) * 100) : 0}%` }} />
+      </span>
+      <button className="sandbox-exit" onClick={() => useStore.getState().sandboxEnd()} title="Выйти из Sandbox: микшер вернётся как был, трек продолжится с того места, где его слышит зал">
+        Вернуться
+      </button>
+    </div>
+  );
+}
+
 /** Two decks or four on screen. */
 function DecksSwitch() {
   const four = useStore((s) => s.fourDecks);
@@ -73,6 +120,7 @@ export function TopBar() {
       <div className="topbar-mid">
         {!running && <span className="warn">Нет звука: {error ?? "аудиоустройство не открыто"}</span>}
         {running && error && <span className="warn">{error}</span>}
+        {running && !error && <SandboxBar />}
       </div>
       <div className="topbar-right">
         {running && (

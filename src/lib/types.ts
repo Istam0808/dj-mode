@@ -57,6 +57,16 @@ export interface EngineSnapshot {
   error: string | null;
   sampler: SamplerSnapshot;
   masterFxOn: boolean[];
+  /** The sandbox, while on: the deck the audience hears, where and how. */
+  sandbox: SandboxSnapshot | null;
+}
+
+export interface SandboxSnapshot {
+  deck: number;
+  /** Seconds into the track. */
+  position: number;
+  tempo: number;
+  gain: number;
 }
 
 /** What a deck's filter knob does. */
@@ -460,6 +470,7 @@ export type ControlUi =
   | { kind: "browse"; by: number }
   | { kind: "load"; deck: number }
   | { kind: "loadFree" }
+  | { kind: "sandbox"; on: boolean }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
 
 export type MidiKind = "note" | "cc" | "pitch";

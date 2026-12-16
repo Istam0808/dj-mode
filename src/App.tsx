@@ -67,6 +67,7 @@ function Decks() {
 
 export default function App() {
   const toast = useStore((s) => s.toast);
+  const sandbox = useStore((s) => s.status?.sandbox != null);
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
     return installKeyboard();
@@ -86,7 +87,7 @@ export default function App() {
   useOsDrop();
 
   return (
-    <div className="app" onContextMenu={(e) => e.preventDefault()}>
+    <div className={`app ${sandbox ? "sandbox" : ""}`} onContextMenu={(e) => e.preventDefault()}>
       <TopBar />
       <WaveformStrip />
       <Decks />

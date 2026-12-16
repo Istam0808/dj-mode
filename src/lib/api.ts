@@ -194,6 +194,9 @@ export const api = {
   clockStart(start: boolean) {
     return invoke<void>("clock_start", { start });
   },
+  sandboxSet(on: boolean) {
+    return invoke<void>("sandbox_set", { on });
+  },
   importSources() {
     return invoke<ImportFound[]>("import_sources");
   },

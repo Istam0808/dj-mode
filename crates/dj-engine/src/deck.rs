@@ -1027,6 +1027,98 @@ impl Deck {
         self.timecode = speed;
     }
 
+    /// The sandbox can copy the deck: it just plays, with nothing a fresh
+    /// copy could not carry on (a loop, a roll or slice, slip under way,
+    /// effects, a scratch, the record, a turned Color FX other than the
+    /// filter).
+    pub fn sandbox_ready(&self) -> bool {
+        self.track.is_some()
+            && self.playing
+            && self.active_loop().is_none()
+            && self.momentary.is_none()
+            && self.slip_ghost.is_none()
+            && self.roll_ghost.is_none()
+            && !self.scratching
+            && self.spin.is_none()
+            && self.timecode.is_none()
+            && self.fx.on_bits() == 0
+            && (self.filter.abs() < 0.02 || self.color.kind() == ColorFx::Filter)
+    }
+
+    /// Take `o`'s place for a sandbox rehearsal: everything the window and
+    /// controllers have set, where and how it plays, its effects rack. `o`
+    /// itself plays on for the audience, its sound (key lock, filters) warm
+    /// and untouched. Returns the track this deck held, to be freed off the
+    /// audio thread.
+    pub fn stand_in_for(&mut self, o: &mut Deck) -> Option<Arc<Track>> {
+        let old = std::mem::replace(&mut self.track, o.track.clone());
+        self.grid = o.grid;
+        self.pos = o.pos;
+        self.playing = o.playing;
+        self.tempo = o.tempo;
+        self.bend = 0.0;
+        self.cue = o.cue;
+        self.cue_preview = false;
+        self.hot_cues = o.hot_cues;
+        self.saved_loops = o.saved_loops;
+        (self.loop_in, self.loop_out, self.loop_active) = (o.loop_in, o.loop_out, false);
+        self.sync = o.sync;
+        self.quantize = o.quantize;
+        self.key_lock = o.key_lock;
+        self.key_shift = o.key_shift;
+        self.stop_stretch();
+        self.slip = o.slip;
+        self.clear_slip();
+        self.momentary = None;
+        self.roll_ghost = None;
+        self.scratching = false;
+        self.prev_v = o.prev_v;
+        self.volume = o.volume;
+        self.gain_db = o.gain_db;
+        self.gain_now = o.gain_now;
+        self.eq_knobs = o.eq_knobs;
+        self.filter = o.filter;
+        self.pfl = o.pfl;
+        self.xf = o.xf;
+        self.color.set_kind(o.color.kind());
+        self.color.set_resonance(o.color.resonance());
+        (self.mix_roll, self.fx_roll, self.mix_pitch) = (None, None, 0.0);
+        std::mem::swap(&mut self.fx, &mut o.fx);
+        self.spin = None;
+        self.timecode = None;
+        self.met.on = o.met.on;
+        old
+    }
+
+    /// The sandbox is over: play on as the audience heard it, keeping what
+    /// the rehearsal deck `r` set up for later (cues, saved loops, the grid,
+    /// the effects chosen) and the channel strip as the window has it now.
+    pub fn take_back_from(&mut self, r: &mut Deck) {
+        self.grid = r.grid;
+        self.cue = r.cue;
+        self.hot_cues = r.hot_cues;
+        self.saved_loops = r.saved_loops;
+        self.quantize = r.quantize;
+        self.slip = r.slip;
+        self.volume = r.volume;
+        self.gain_db = r.gain_db;
+        self.eq_knobs = r.eq_knobs;
+        self.filter = r.filter;
+        self.pfl = r.pfl;
+        self.xf = r.xf;
+        self.color.set_kind(r.color.kind());
+        self.color.set_resonance(r.color.resonance());
+        std::mem::swap(&mut self.fx, &mut r.fx);
+        self.met.on = r.met.on;
+    }
+
+    /// The stand-in is done with: hand back its track, to be freed off the
+    /// audio thread.
+    pub fn drop_copy(&mut self) -> Option<Arc<Track>> {
+        self.playing = false;
+        self.track.take()
+    }
+
     /// The track, played: speed, loops, key lock, scratching.
     fn render_source(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
         let track = Arc::clone(track);
