@@ -23,6 +23,7 @@ Key Lock и сдвиг тональности, Slip, хот-кью и сохра
 | Анализ | [RustFFT](https://github.com/ejmahler/RustFFT) | BPM, сетка битов, тональность, цветная волна |
 | Key Lock | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (C++, MIT) | Темп без смены тональности и тональность без смены темпа; исходники в `crates/dj-engine/vendor` |
 | Теги | [Lofty](https://github.com/Serial-ATA/lofty-rs) | Название, артист, BPM, обложка |
+| Библиотека | [SQLite](https://sqlite.org) через [rusqlite](https://github.com/rusqlite/rusqlite) | Треки, папки, плейлисты и история в одном файле `library.db`; каждое изменение — маленькая запись, а не перезапись всей библиотеки |
 | Запись микса | Свой кодер FLAC и WAV; OGG через libvorbis (BSD); AAC и MP3 — кодерами системы | Без потерь — без внешних библиотек, проверяется через Symphonia бит в бит. AAC: AudioToolbox на Mac, Media Foundation на Windows; MP3: только Windows (у LAME лицензия LGPL) |
 | Интерфейс | React + TypeScript + Vite | Волны и джоги на Canvas, 60 кадров в секунду |
 

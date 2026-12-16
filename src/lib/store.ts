@@ -12,6 +12,7 @@ import type {
   DeckGridEvent,
   DeckLoadedEvent,
   EngineSnapshot,
+  AnalyzeProgress,
   Library,
   LibraryTrack,
   RecordStatus,
@@ -155,8 +156,12 @@ interface State {
   search: string;
   folder: string | null;
   sort: { key: SortKey; desc: boolean };
+  /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
+  /** All selected rows (several with Shift / Cmd-click). */
+  selection: string[];
   drag: DragState | null;
+  analyze: AnalyzeProgress | null;
 
   settingsOpen: boolean;
   helpOpen: boolean;
@@ -213,6 +218,8 @@ export const useStore = create<State>()((set, get) => ({
   folder: null,
   sort: { key: "artist", desc: false },
   selected: null,
+  selection: [],
+  analyze: null,
   drag: null,
 
   settingsOpen: false,
@@ -387,12 +394,26 @@ export async function startBridge() {
     useStore.getState().notify(`Не удалось открыть файл: ${e.payload.message}`);
   });
 
+  // Batch analysis sends many updates: apply them a few times a second.
+  const updates = new Map<string, LibraryTrack>();
+  let flush = 0;
   await listen<LibraryTrack>("library-track-updated", (e) => {
-    const s = useStore.getState();
-    const t = e.payload;
-    useStore.setState({
-      library: { ...s.library, tracks: s.library.tracks.map((x) => (x.path === t.path ? t : x)) },
-    });
+    updates.set(e.payload.path, e.payload);
+    if (flush) return;
+    flush = window.setTimeout(() => {
+      flush = 0;
+      const s = useStore.getState();
+      const tracks = s.library.tracks.map((x) => updates.get(x.path) ?? x);
+      updates.clear();
+      useStore.setState({ library: { ...s.library, tracks } });
+    }, 250);
+  });
+
+  await listen<AnalyzeProgress>("library-analyze", (e) => {
+    useStore.setState({ analyze: e.payload });
+    if (!e.payload.running && e.payload.failed) {
+      useStore.getState().notify(`Не удалось проанализировать: ${e.payload.failed}`);
+    }
   });
 
   await listen<{ folder: string; found: number; done: boolean }>("library-scan", (e) => {

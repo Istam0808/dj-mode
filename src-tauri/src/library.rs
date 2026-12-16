@@ -1,5 +1,5 @@
-//! Music library: watched folders and the tracks found in them
-//! (library.json in the app data folder). A proper database comes later.
+//! Music library: watched folders and the tracks found in them. Stored in
+//! the database (see `db`); this module scans folders and reads tags.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LibraryTrack {
     pub path: String,
     pub title: String,
@@ -29,6 +29,17 @@ pub struct LibraryTrack {
     pub folder: String,
     /// Unix seconds when first added.
     pub added: u64,
+    /// Analysis (grid, key) has run on this file.
+    pub analyzed: bool,
+    /// 0-5 stars.
+    pub rating: u8,
+    /// A colour the DJ gave the track ("#e5484d"), if any.
+    pub color: Option<String>,
+    pub comment: String,
+    /// Times played for at least a minute.
+    pub plays: u32,
+    /// Unix seconds of the last such play.
+    pub last_played: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -38,27 +49,20 @@ pub struct Library {
     pub tracks: Vec<LibraryTrack>,
 }
 
-const FILE: &str = "library.json";
+/// The library file of versions before the database.
+pub const OLD_FILE: &str = "library.json";
 
-pub fn load(dir: &Path) -> Library {
-    std::fs::read(dir.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-pub fn save(dir: &Path, lib: &Library) {
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let res = serde_json::to_vec(lib)
-        .map_err(|e| e.to_string())
-        .and_then(|b| std::fs::write(&tmp, b).map_err(|e| e.to_string()))
-        .and_then(|_| std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| e.to_string()));
-    if let Err(e) = res {
-        log::warn!("could not save library: {e}");
+/// The library as kept before the database, if that file is there.
+pub fn load_old(dir: &Path) -> Option<Library> {
+    let mut lib: Library = serde_json::from_slice(&std::fs::read(dir.join(OLD_FILE)).ok()?).ok()?;
+    for t in &mut lib.tracks {
+        // Only analysis gives a Camelot code.
+        t.analyzed = t.camelot.is_some();
     }
+    Some(lib)
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -112,6 +116,7 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
                                 camelot: None,
                                 folder: folder.to_string(),
                                 added,
+                                ..LibraryTrack::default()
                             };
                             if let Some(a) = cache::load_analysis(cache_dir, p) {
                                 apply_analysis(&mut t, &a);
@@ -130,31 +135,12 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
 }
 
 pub fn apply_analysis(t: &mut LibraryTrack, a: &dj_engine::analysis::Analysis) {
+    t.analyzed = true;
     if let Some(g) = a.grid {
         t.bpm = Some(g.bpm);
     }
     if let Some(k) = a.key {
         t.key = Some(k.name());
         t.camelot = Some(k.camelot());
-    }
-}
-
-/// Replace the tracks of `folder` with a fresh scan, keeping "added" dates.
-pub fn merge_folder(lib: &mut Library, folder: &str, fresh: Vec<LibraryTrack>) {
-    let old: std::collections::HashMap<String, u64> = lib
-        .tracks
-        .iter()
-        .filter(|t| t.folder == folder)
-        .map(|t| (t.path.clone(), t.added))
-        .collect();
-    lib.tracks.retain(|t| t.folder != folder);
-    for mut t in fresh {
-        if let Some(a) = old.get(&t.path) {
-            t.added = *a;
-        }
-        lib.tracks.push(t);
-    }
-    if !lib.folders.iter().any(|f| f == folder) {
-        lib.folders.push(folder.to_string());
     }
 }

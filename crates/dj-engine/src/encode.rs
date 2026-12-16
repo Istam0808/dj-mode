@@ -759,6 +759,21 @@ mod tests {
     }
 
     /// A compressed file decodes back to about the same length and sound.
+    #[test]
+    fn mono_decoding_matches_the_track_mixdown() {
+        let dir = std::env::temp_dir().join(format!("djmode-mono-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.wav");
+        let mut w = create(&path, Format::Wav, 24, 48000).unwrap();
+        w.write(&signal(20000)).unwrap();
+        w.finish().unwrap();
+        let t = decode_file(&path).unwrap();
+        let (sr, mono) = crate::decode::decode_mono_cancellable(&path, &|| false).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(sr, 48000);
+        assert_eq!(mono, t.mono());
+    }
+
     fn lossy_round_trip(format: Format, quality: Quality) {
         let dir = std::env::temp_dir().join(format!("djmode-enc-{}-{}", format.extension(), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

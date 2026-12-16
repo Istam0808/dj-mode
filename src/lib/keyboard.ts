@@ -113,7 +113,7 @@ function bindings(): Binding[] {
     if (!visibleTracks.length) return;
     const i = visibleTracks.findIndex((t) => t.path === s.selected);
     const next = Math.max(0, Math.min(visibleTracks.length - 1, i < 0 ? 0 : i + d));
-    useStore.setState({ selected: visibleTracks[next].path });
+    useStore.setState({ selected: visibleTracks[next].path, selection: [visibleTracks[next].path] });
   };
   list.push(
     { code: "ArrowUp", label: "Браузер: вверх", group: g, down: () => move(-1) },

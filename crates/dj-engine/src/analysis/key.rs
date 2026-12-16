@@ -32,29 +32,32 @@ impl Key {
 }
 
 pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
-    const N: usize = 8192;
-    if mono.len() < N * 8 {
+    // The same resolution in Hz at any rate: 8192 at 44.1 / 48 kHz, 16384 at
+    // 88.2 / 96 kHz and so on.
+    let n = 8192 * (sr as usize).div_ceil(48_000).max(1).next_power_of_two();
+    if mono.len() < n * 8 {
         return None;
     }
-    let window: Vec<f32> = (0..N)
-        .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / N as f64).cos()) as f32)
+    let window: Vec<f32> = (0..n)
+        .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32)
         .collect();
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(N);
-    let mut buf = vec![Complex::new(0.0f32, 0.0); N];
+    let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+    let mut buf = vec![Complex::new(0.0f32, 0.0); n];
     let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
 
     // Only tonal peaks count: a sharp local maximum well above its
     // neighbourhood. Kick drums sweep in pitch and smear across many bins, so
     // they no longer swamp the bass notes; square roots stop loud notes from
     // drowning quiet ones.
-    let bin_hz = sr as f64 / N as f64;
-    let k_lo = ((65.0 / bin_hz).floor() as usize).max(2);
-    let k_hi = ((2100.0 / bin_hz).ceil() as usize).min(N / 2 - 10);
-    let mut mags = vec![0f32; N / 2];
+    let bin_hz = sr as f64 / n as f64;
+    // (Each peak is compared with the 8 bins either side.)
+    let k_lo = ((65.0 / bin_hz).floor() as usize).max(9);
+    let k_hi = ((2100.0 / bin_hz).ceil() as usize).min(n / 2 - 10);
+    let mut mags = vec![0f32; n / 2];
     let mut chroma = [0f64; 12];
     let mut start = 0;
-    while start + N <= mono.len() {
-        for ((b, &x), &w) in buf.iter_mut().zip(&mono[start..start + N]).zip(&window) {
+    while start + n <= mono.len() {
+        for ((b, &x), &w) in buf.iter_mut().zip(&mono[start..start + n]).zip(&window) {
             *b = Complex::new(x * w, 0.0);
         }
         fft.process_with_scratch(&mut buf, &mut scratch);
@@ -83,7 +86,7 @@ pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
             }
             chroma[(nearest as i64).rem_euclid(12) as usize] += (m as f64).sqrt();
         }
-        start += N;
+        start += n;
     }
     if chroma.iter().sum::<f64>() <= 0.0 {
         return None;
@@ -152,6 +155,14 @@ mod tests {
         let pad = chord(&[220.0, 261.63, 329.63, 110.0], 12.0, sr);
         let mix: Vec<f32> = beat.iter().zip(&pad).map(|(b, p)| b + 0.3 * p).collect();
         assert_eq!(detect(&mix, sr), Some(Key { root: 9, minor: true }));
+    }
+
+    #[test]
+    fn high_sample_rates_work_too() {
+        for sr in [96_000, 192_000, 22_050] {
+            let audio = chord(&[220.0, 261.63, 329.63, 110.0], 10.0, sr);
+            assert_eq!(detect(&audio, sr), Some(Key { root: 9, minor: true }), "{sr} Hz");
+        }
     }
 
     #[test]

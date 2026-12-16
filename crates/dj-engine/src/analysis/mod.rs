@@ -25,13 +25,16 @@ pub struct Analysis {
 /// Analyse a decoded track. Takes about a second for a 5-minute track in an
 /// optimised build.
 pub fn analyze(track: &Track) -> (Analysis, Waveform) {
-    let mono = track.mono();
-    let sr = track.sample_rate;
-    let waveform = waveform::compute(&mono, sr);
-    let grid = bpm::detect(&mono, sr).map(|t| Beatgrid { bpm: t.bpm, first_beat: t.first_beat });
-    let key = key::detect(&mono, sr);
-    let first_sound = first_sound(&mono, sr);
-    let loudness_db = loudness(&mono, sr);
+    analyze_mono(&track.mono(), track.sample_rate)
+}
+
+/// Analyse a mono mixdown at `sr`.
+pub fn analyze_mono(mono: &[f32], sr: u32) -> (Analysis, Waveform) {
+    let waveform = waveform::compute(mono, sr);
+    let grid = bpm::detect(mono, sr).map(|t| Beatgrid { bpm: t.bpm, first_beat: t.first_beat });
+    let key = key::detect(mono, sr);
+    let first_sound = first_sound(mono, sr);
+    let loudness_db = loudness(mono, sr);
     (Analysis { grid, key, first_sound, loudness_db }, waveform)
 }
 
@@ -55,4 +58,25 @@ fn loudness(mono: &[f32], sr: u32) -> f32 {
         return -60.0;
     }
     (10.0 * (sum / n as f64).log10()) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_runs_at_any_sample_rate() {
+        for sr in [8_000, 22_050, 44_100, 96_000, 192_000] {
+            let beat = bpm::tests::synth_beat(124.0, 0.2, 30.0, sr);
+            let (a, wf) = analyze_mono(&beat, sr);
+            let g = a.grid.unwrap_or_else(|| panic!("no tempo at {sr} Hz"));
+            assert!((g.bpm - 124.0).abs() < 0.5, "{} at {sr} Hz", g.bpm);
+            assert!((wf.bins() as f64 / wf.rate - 30.0).abs() < 0.1);
+        }
+        // Too short or silent: no tempo, no key, no crash.
+        for sr in [8_000, 96_000] {
+            let (a, _) = analyze_mono(&vec![0.0; sr as usize], sr);
+            assert!(a.grid.is_none() && a.key.is_none());
+        }
+    }
 }

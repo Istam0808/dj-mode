@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
 import { folderName, formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore, type SortKey } from "../lib/store";
 import type { LibraryTrack } from "../lib/types";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
+
+const IS_MAC = navigator.userAgent.includes("Mac");
 
 const ROW = 28;
 
@@ -55,7 +58,12 @@ export function Browser() {
   const folder = useStore((s) => s.folder);
   const sort = useStore((s) => s.sort);
   const selected = useStore((s) => s.selected);
+  const selection = useStore((s) => s.selection);
   const scanning = useStore((s) => s.scanning);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const picked = useMemo(() => new Set(selection), [selection]);
+  const unanalyzed = useMemo(() => library.tracks.reduce((n, t) => n + (t.analyzed ? 0 : 1), 0), [library]);
   const reference = useReference();
   const list = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -114,8 +122,45 @@ export function Browser() {
     }
   };
 
+  /** Click, Shift-click (a range) and Cmd/Ctrl-click (one more) select rows. */
+  const pick = (e: React.PointerEvent, t: LibraryTrack) => {
+    const s = useStore.getState();
+    if (e.shiftKey && s.selected) {
+      const a = tracks.findIndex((x) => x.path === s.selected);
+      const b = tracks.findIndex((x) => x.path === t.path);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        useStore.setState({ selection: tracks.slice(lo, hi + 1).map((x) => x.path) });
+        return;
+      }
+    }
+    if (e.metaKey || (e.ctrlKey && !IS_MAC)) {
+      const has = s.selection.includes(t.path);
+      useStore.setState({
+        selected: t.path,
+        selection: has ? s.selection.filter((p) => p !== t.path) : [...s.selection, t.path],
+      });
+      return;
+    }
+    // Keep a selection of several when pressing on one of them (to drag
+    // them all, or for the menu); a plain click on it narrows it later.
+    if (s.selection.includes(t.path) && s.selection.length > 1) useStore.setState({ selected: t.path });
+    else useStore.setState({ selected: t.path, selection: [t.path] });
+  };
+
+  const openMenu = (e: React.MouseEvent, t: LibraryTrack) => {
+    e.preventDefault();
+    let paths = useStore.getState().selection;
+    if (!paths.includes(t.path)) {
+      paths = [t.path];
+      useStore.setState({ selected: t.path, selection: paths });
+    }
+    setMenu({ x: e.clientX, y: e.clientY, items: trackMenu(paths) });
+  };
+
   const startDrag = (e: React.PointerEvent, t: LibraryTrack) => {
     if (e.button !== 0) return;
+    const plain = !e.shiftKey && !e.metaKey && !e.ctrlKey;
     const x0 = e.clientX;
     const y0 = e.clientY;
     let dragging = false;
@@ -132,6 +177,8 @@ export function Browser() {
         if (dropOnSamplerPad(el, t.path)) return;
         const target = el?.closest("[data-deck]");
         if (target) useStore.getState().loadTrack(Number(target.getAttribute("data-deck")), t.path);
+      } else if (plain) {
+        useStore.setState({ selected: t.path, selection: [t.path] });
       }
     };
     window.addEventListener("pointermove", move);
@@ -170,6 +217,7 @@ export function Browser() {
           </button>
         </div>
         {scanning && <div className="scanning">Сканирую {folderName(scanning)}…</div>}
+        <AnalyzeBar unanalyzed={unanalyzed} />
       </aside>
 
       <div className="tracks">
@@ -226,12 +274,13 @@ export function Browser() {
                 return (
                   <div
                     key={t.path}
-                    className={`tr ${selected === t.path ? "selected" : ""} ${i % 2 ? "odd" : ""}`}
+                    className={`tr ${picked.has(t.path) ? "selected" : ""} ${selected === t.path ? "cursor" : ""} ${i % 2 ? "odd" : ""} ${t.analyzed ? "" : "raw"}`}
                     style={{ top: i * ROW, height: ROW }}
                     onPointerDown={(e) => {
-                      useStore.setState({ selected: t.path });
+                      if (e.button === 0) pick(e, t);
                       startDrag(e, t);
                     }}
+                    onContextMenu={(e) => openMenu(e, t)}
                     onDoubleClick={() => loadToFreeDeck(t.path)}
                     title={t.path}
                   >
@@ -262,7 +311,63 @@ export function Browser() {
           )}
         </div>
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
     </section>
+  );
+}
+
+/** What can be done with the selected tracks. */
+function trackMenu(paths: string[]): MenuItem[] {
+  const one = paths.length === 1 ? paths[0] : null;
+  const st = useStore.getState();
+  const fail = (e: unknown) => st.notify(String(e));
+  return [
+    ...[0, 1].map((d) => ({
+      label: `На деку ${DECK_NAMES[d]}`,
+      disabled: !one,
+      onClick: () => one && st.loadTrack(d, one),
+    })),
+    {
+      label: "Анализировать",
+      hint: paths.length > 1 ? String(paths.length) : undefined,
+      separator: true,
+      disabled: !!st.analyze?.running,
+      onClick: () => api.analyze(paths).catch(fail),
+    },
+    {
+      label: IS_MAC ? "Показать в Finder" : "Показать в Проводнике",
+      disabled: !one,
+      onClick: () => one && api.reveal(one).catch(fail),
+    },
+  ];
+}
+
+/** Batch analysis: start it for the tracks not analysed yet, or follow it. */
+function AnalyzeBar({ unanalyzed }: { unanalyzed: number }) {
+  const progress = useStore((s) => s.analyze);
+  if (progress?.running) {
+    const pct = progress.total ? (100 * progress.done) / progress.total : 0;
+    return (
+      <div className="analyze-bar running" title="Анализ темпа, сетки и тональности">
+        <div className="analyze-fill" style={{ width: `${pct}%` }} />
+        <span>
+          Анализ {progress.done} / {progress.total}
+        </span>
+        <button className="analyze-stop" title="Остановить" onClick={() => api.analyzeStop()}>
+          ×
+        </button>
+      </div>
+    );
+  }
+  if (!unanalyzed) return null;
+  return (
+    <button
+      className="analyze-bar"
+      title="Найти BPM, сетку и тональность треков, которые ещё не анализировались (в фоне)"
+      onClick={() => api.analyze().catch((e) => useStore.getState().notify(String(e)))}
+    >
+      Анализировать {unanalyzed}
+    </button>
   );
 }
 

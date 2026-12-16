@@ -51,6 +51,25 @@ pub fn decode_file_cancellable(
     path: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Track, DecodeError> {
+    let (sample_rate, samples) = decode_samples(path, cancelled, false)?;
+    Ok(Track::new(sample_rate, samples))
+}
+
+/// Decode to a mono mixdown (sample rate, samples): what analysis needs, in
+/// half the memory of a [`Track`].
+pub fn decode_mono_cancellable(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(u32, Vec<f32>), DecodeError> {
+    decode_samples(path, cancelled, true)
+}
+
+/// Interleaved stereo, or mono when `mono` is set.
+fn decode_samples(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    mono: bool,
+) -> Result<(u32, Vec<f32>), DecodeError> {
     let file = File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -80,8 +99,9 @@ pub fn decode_file_cancellable(
         .map_err(|e| DecodeError::Format(e.to_string()))?;
 
     let mut sample_rate = params.sample_rate.unwrap_or(0);
+    let per_frame = if mono { 1 } else { 2 };
     let mut out: Vec<f32> =
-        Vec::with_capacity(num_frames.map(|n| n as usize * 2).unwrap_or(0));
+        Vec::with_capacity(num_frames.map(|n| n as usize * per_frame).unwrap_or(0));
     let mut tmp: Vec<f32> = Vec::new();
     let mut packets = 0u32;
 
@@ -114,7 +134,13 @@ pub fn decode_file_cancellable(
                 }
                 tmp.resize(buf.samples_interleaved(), 0.0);
                 buf.copy_to_slice_interleaved(&mut tmp);
-                if channels == 1 {
+                if mono {
+                    if channels == 1 {
+                        out.extend_from_slice(&tmp);
+                    } else {
+                        out.extend(tmp.chunks_exact(channels).map(|f| 0.5 * (f[0] + f[1])));
+                    }
+                } else if channels == 1 {
                     for &s in &tmp {
                         out.push(s);
                         out.push(s);
@@ -142,5 +168,5 @@ pub fn decode_file_cancellable(
         return Err(DecodeError::NoAudio);
     }
     out.shrink_to_fit();
-    Ok(Track::new(sample_rate, out))
+    Ok((sample_rate, out))
 }

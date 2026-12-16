@@ -135,6 +135,22 @@ export interface LibraryTrack {
   camelot: string | null;
   folder: string;
   added: number;
+  /** Analysis (grid, key) has run on this file. */
+  analyzed: boolean;
+  /** 0-5 stars. */
+  rating: number;
+  color: string | null;
+  comment: string;
+  plays: number;
+  lastPlayed: number | null;
+}
+
+/** Batch analysis progress. */
+export interface AnalyzeProgress {
+  done: number;
+  total: number;
+  failed: number;
+  running: boolean;
 }
 
 export interface Library {

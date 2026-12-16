@@ -66,6 +66,16 @@ export const api = {
   rescan() {
     return invoke<void>("library_rescan");
   },
+  /** Analyse these tracks, or all not analysed yet. Returns how many. */
+  analyze(paths?: string[]) {
+    return invoke<number>("library_analyze", { paths: paths ?? null });
+  },
+  analyzeStop() {
+    return invoke<void>("library_analyze_stop");
+  },
+  reveal(path: string) {
+    return invoke<void>("reveal_file", { path });
+  },
 
   /** `stamp`: local date and time for the file name. Returns the file name. */
   fxPresets() {

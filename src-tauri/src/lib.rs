@@ -1,8 +1,10 @@
 //! DJ Mode desktop app: wires the audio engine to the web UI.
 
+mod analyze;
 mod cache;
 mod commands;
 mod cues;
+mod db;
 mod library;
 mod presets;
 mod recorder;
@@ -10,7 +12,7 @@ mod sampler;
 mod settings;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,7 +50,9 @@ pub struct AppState {
     pub decks: Mutex<Vec<DeckSlot>>,
     pub generation: AtomicU64,
     pub settings: Mutex<settings::Settings>,
-    pub library: Mutex<library::Library>,
+    pub db: db::Db,
+    /// Set to stop the batch analysis under way, if any.
+    pub analyzing: Mutex<Option<Arc<AtomicBool>>>,
     pub sampler: Mutex<sampler::SamplerState>,
     /// The recording under way, if any.
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
@@ -87,9 +91,9 @@ pub fn run() {
             std::fs::create_dir_all(&cache)?;
 
             let settings = settings::load(&data);
-            let library = library::load(&data);
+            let db = db::Db::open(&data);
             let sampler = sampler::SamplerState::load(&data);
-            let folders = library.folders.clone();
+            let folders = db.folders();
 
             let engine = Engine::new();
             if let Err(e) = engine.open(&settings.audio) {
@@ -106,7 +110,8 @@ pub fn run() {
                 decks: Mutex::new((0..UI_DECKS).map(|_| DeckSlot::default()).collect()),
                 generation: AtomicU64::new(0),
                 settings: Mutex::new(settings),
-                library: Mutex::new(library),
+                db,
+                analyzing: Mutex::new(None),
                 sampler: Mutex::new(sampler),
                 recorder: Mutex::new(None),
                 paths: Paths { data, cache },
@@ -143,6 +148,9 @@ pub fn run() {
             commands::library_add_folder,
             commands::library_remove_folder,
             commands::library_rescan,
+            commands::reveal_file,
+            analyze::library_analyze,
+            analyze::library_analyze_stop,
             sampler::sampler_get,
             sampler::sampler_route,
             sampler::sampler_link_bank,

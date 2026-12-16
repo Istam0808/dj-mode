@@ -354,14 +354,10 @@ pub fn load_track(app: AppHandle, state: State<AppState>, deck: usize, path: Str
             let _ = app.emit("deck-analyzed", event);
 
             // Keep the browser's BPM / key columns in step.
-            let mut lib = st.library.lock().unwrap();
-            if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
-                library::apply_analysis(t, &analysis);
-                if let Some(g) = edited {
-                    t.bpm = Some(g.bpm);
-                }
-                let _ = app.emit("library-track-updated", t.clone());
-                library::save(&st.paths.data, &lib);
+            let bpm = grid.map(|g| g.bpm);
+            let key = analysis.key;
+            if let Some(t) = st.db.set_analysis(&path, bpm, key.map(|k| k.name()), key.map(|k| k.camelot())) {
+                let _ = app.emit("library-track-updated", t);
             }
         })
         .map_err(|e| e.to_string())?;
@@ -400,14 +396,8 @@ fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: 
     });
 
     // Keep the browser's BPM column in step.
-    let bpm = grid.map(|g| g.bpm);
-    let mut lib = st.library.lock().unwrap();
-    if let Some(t) = lib.tracks.iter_mut().find(|t| t.path == path) {
-        if bpm.is_some() && t.bpm != bpm {
-            t.bpm = bpm;
-            let _ = app.emit("library-track-updated", t.clone());
-            library::save(&st.paths.data, &lib);
-        }
+    if let Some(t) = grid.and_then(|g| st.db.set_bpm(&path, g.bpm)) {
+        let _ = app.emit("library-track-updated", t);
     }
     Ok(())
 }
@@ -457,7 +447,7 @@ pub fn deck_waveform(state: State<AppState>, deck: usize, track_id: u64) -> CmdR
 
 #[tauri::command]
 pub fn library_get(state: State<AppState>) -> library::Library {
-    state.library.lock().unwrap().clone()
+    state.db.library()
 }
 
 #[derive(Clone, Serialize)]
@@ -484,11 +474,7 @@ pub(crate) fn scan_in_background(app: AppHandle, folders: Vec<String>) {
                 ScanProgress { folder: folder.clone(), found: files.len(), done: false },
             );
             let tracks = library::read_tracks(&files, &folder, &st.paths.cache, &st.paths.data);
-            {
-                let mut lib = st.library.lock().unwrap();
-                library::merge_folder(&mut lib, &folder, tracks);
-                library::save(&st.paths.data, &lib);
-            }
+            st.db.merge_folder(&folder, &tracks);
             let _ = app.emit("library-scan", ScanProgress { folder, found: files.len(), done: true });
             let _ = app.emit("library-changed", ());
         }
@@ -500,29 +486,37 @@ pub fn library_add_folder(app: AppHandle, state: State<AppState>, path: String) 
     if !std::path::Path::new(&path).is_dir() {
         return Err(format!("not a folder: {path}"));
     }
-    {
-        let mut lib = state.library.lock().unwrap();
-        if !lib.folders.contains(&path) {
-            lib.folders.push(path.clone());
-        }
-    }
+    state.db.add_folder(&path);
     scan_in_background(app, vec![path]);
     Ok(())
 }
 
 #[tauri::command]
 pub fn library_remove_folder(state: State<AppState>, path: String) -> library::Library {
-    let mut lib = state.library.lock().unwrap();
-    lib.folders.retain(|f| *f != path);
-    lib.tracks.retain(|t| t.folder != path);
-    library::save(&state.paths.data, &lib);
-    lib.clone()
+    state.db.remove_folder(&path);
+    state.db.library()
 }
 
 #[tauri::command]
 pub fn library_rescan(app: AppHandle, state: State<AppState>) {
-    let folders = state.library.lock().unwrap().folders.clone();
-    scan_in_background(app, folders);
+    scan_in_background(app, state.db.folders());
+}
+
+/// Show a file in Finder / Explorer.
+#[tauri::command]
+pub fn reveal_file(path: String) -> CmdResult<()> {
+    if !Path::new(&path).exists() {
+        return Err("Файл не найден".into());
+    }
+    #[cfg(target_os = "macos")]
+    let res = std::process::Command::new("open").arg("-R").arg(&path).spawn();
+    #[cfg(target_os = "windows")]
+    let res = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let res = std::process::Command::new("xdg-open")
+        .arg(Path::new(&path).parent().unwrap_or(Path::new("/")))
+        .spawn();
+    res.map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
