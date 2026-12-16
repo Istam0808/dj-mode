@@ -100,3 +100,18 @@ export function formatShift(semitones: number): string {
   const text = Math.abs(v - Math.round(v)) < 0.005 ? String(Math.round(v)) : v.toFixed(1);
   return (semitones > 0 ? "+" : "−") + text;
 }
+
+/** 1:02:03 or 2:03. */
+export function formatDuration(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor(s / 60) % 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+}
+
+export function formatBytes(b: number): string {
+  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} ГБ`;
+  if (b >= 1e6) return `${Math.round(b / 1e6)} МБ`;
+  return `${Math.round(b / 1e3)} КБ`;
+}

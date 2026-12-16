@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub audio: AudioConfig,
+    pub record: crate::recorder::RecordSettings,
 }
 
 const FILE: &str = "settings.json";

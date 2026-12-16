@@ -18,6 +18,7 @@ mod core;
 mod deck;
 pub mod decode;
 pub mod dsp;
+pub mod encode;
 mod engine;
 pub mod fx;
 mod keylock;
@@ -30,7 +31,7 @@ pub mod stretch;
 pub mod track;
 
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
-pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, StreamInfo};
+pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SavedLoop};

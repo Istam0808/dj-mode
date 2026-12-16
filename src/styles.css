@@ -1919,6 +1919,92 @@ button.folder {
 
 /* ------------------------------------------------------------ modals --- */
 
+/* REC in the top bar. */
+.rec-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rec-btn:hover {
+  border-color: var(--dim);
+  color: var(--text);
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--red) 55%, var(--dim));
+}
+
+.rec-btn.on {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 18%, var(--panel));
+  color: var(--text);
+  letter-spacing: 0.04em;
+}
+
+.rec-btn.on .rec-dot {
+  background: var(--red);
+  animation: rec-blink 1s steps(2, jump-none) infinite;
+}
+
+.rec-btn.lossy {
+  border-color: var(--yellow);
+}
+
+@keyframes rec-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.record-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.modal label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.folder-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.folder-pick span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

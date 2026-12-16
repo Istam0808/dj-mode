@@ -32,6 +32,8 @@ pub(crate) struct Core {
     limiter: Limiter,
     sampler: Sampler,
     sampler_buf: Vec<f32>,
+    /// Where the master goes while recording.
+    rec: Option<rtrb::Producer<f32>>,
     sr: f64,
     channels: usize,
     shared: Arc<Shared>,
@@ -85,6 +87,7 @@ impl Core {
             limiter: Limiter::new(sr),
             sampler: Sampler::new(sr),
             sampler_buf: vec![0.0; BLOCK * 2],
+            rec: None,
             sr,
             channels: 2,
             shared,
@@ -101,6 +104,9 @@ impl Core {
         }
         self.limiter.set_sample_rate(sr);
         self.sampler.set_sample_rate(sr);
+        // A recording cannot change rate half way: end it (its writer
+        // notices and closes the file).
+        self.rec = None;
     }
 
     pub fn set_routing(&mut self, r: Routing) {
@@ -144,6 +150,9 @@ impl Core {
                 }
                 Command::Deck(..) => {}
                 Command::Mixer(m) => self.handle_mixer(m),
+                // (A replaced or stopped producer is never the last owner of
+                // its buffer: the writer holds on until it sees it go.)
+                Command::Record(p) => self.rec = p,
                 Command::Sampler(c) => {
                     let tempo = self.sampler_tempo();
                     let garbage = &mut self.garbage;
@@ -285,6 +294,17 @@ impl Core {
         self.master_vol_now = mv1;
         self.limiter.process(master);
 
+        if let Some(p) = &mut self.rec {
+            match p.write_chunk_uninit(master.len()) {
+                Ok(chunk) => {
+                    chunk.fill_from_iter(master.iter().copied());
+                }
+                Err(_) => {
+                    self.shared.record_dropped.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+
         // Headphones: cue bus blended with master.
         if !any_pfl {
             phones.copy_from_slice(master);
@@ -344,8 +364,10 @@ impl Core {
     fn publish(&mut self) {
         for (i, deck) in self.decks.iter().enumerate() {
             deck.publish(&self.shared.decks[i], self.peaks[i]);
+            self.shared.decks[i].out_gain.store(self.deck_gain[i].to_bits(), std::sync::atomic::Ordering::Relaxed);
             self.peaks[i] = (0.0, 0.0);
         }
+        self.shared.recording.store(self.rec.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.sampler.publish(&self.shared);
         self.shared.limiter_gain.fetch_min(
             self.limiter.min_gain.to_bits(),
@@ -432,6 +454,34 @@ mod tests {
         assert!(c.shared.snapshot().sampler.playing[3]);
         let t = c.sampler_tempo().expect("deck A is playing");
         assert!((t.step * 48000.0 * 60.0 - 150.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn recording_copies_the_master_until_stopped() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let (rtx, mut rrx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        tx.push(Command::Record(Some(rtx))).ok();
+        let mut out = vec![0.0; 1024];
+        c.process(&mut out);
+        assert!(c.shared.snapshot().recording);
+        let copy: Vec<f32> = (0..1024).map(|_| rrx.pop().unwrap()).collect();
+        assert_eq!(copy, out, "the recording is what goes out");
+        assert!(out.iter().any(|x| x.abs() > 0.01), "something is playing");
+
+        tx.push(Command::Record(None)).ok();
+        c.process(&mut out);
+        assert!(rrx.is_abandoned() && rrx.is_empty());
+        assert!(!c.shared.snapshot().recording);
+
+        // A device change ends a recording too.
+        let (rtx, rrx) = rtrb::RingBuffer::<f32>::new(16);
+        tx.push(Command::Record(Some(rtx))).ok();
+        c.process(&mut out);
+        assert!(c.shared.snapshot().record_dropped > 0, "a full buffer counts lost frames");
+        c.set_format(44100.0, 2);
+        assert!(rrx.is_abandoned());
     }
 
     #[test]

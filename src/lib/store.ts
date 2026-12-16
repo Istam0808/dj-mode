@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { defaultSlots, syncFx, type FxSlotUi } from "./fx";
+import { formatBytes, formatDuration } from "./format";
 import type {
   CrossfaderCurve,
   DeckAnalyzedEvent,
@@ -12,6 +13,8 @@ import type {
   EngineSnapshot,
   Library,
   LibraryTrack,
+  RecordStatus,
+  RecordStopped,
   SamplerView,
   TrackMeta,
 } from "./types";
@@ -144,6 +147,8 @@ interface State {
   helpOpen: boolean;
   toast: string | null;
 
+  record: RecordStatus;
+
   sampler: SamplerView | null;
   samplerUi: SamplerUi;
   setSamplerUi(patch: Partial<SamplerUi>): void;
@@ -181,6 +186,8 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   helpOpen: false,
   toast: null,
+
+  record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
 
   sampler: null,
   samplerUi: { volume: 0.8, pfl: false, recBeats: 4 },
@@ -305,6 +312,15 @@ export async function startBridge() {
     const p = e.payload;
     if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
     patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, gridEdited: p.gridEdited });
+  });
+
+  await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));
+  await listen<RecordStopped>("record-stopped", (e) => {
+    const r = e.payload;
+    const notify = useStore.getState().notify;
+    if (r.error) notify(r.error);
+    else if (r.secs === 0) notify("Запись остановлена: звука так и не было, файл не сохранён");
+    else notify(`Запись сохранена: ${r.file} — ${formatDuration(r.secs)}, ${formatBytes(r.bytes)}${r.tracks ? `, треков: ${r.tracks}` : ""}`);
   });
 
   await listen<SamplerView>("sampler-changed", (e) => useStore.setState({ sampler: e.payload }));

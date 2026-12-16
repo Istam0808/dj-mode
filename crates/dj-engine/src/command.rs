@@ -13,6 +13,8 @@ pub enum Command {
     Deck(usize, DeckCmd),
     Mixer(MixerCmd),
     Sampler(SamplerCmd),
+    /// Copy the master into this ring buffer (`None`: stop).
+    Record(Option<rtrb::Producer<f32>>),
 }
 
 /// A track's stored cue points, in seconds.

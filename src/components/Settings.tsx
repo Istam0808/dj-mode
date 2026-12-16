@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
-import type { AudioConfig, DeviceInfo, Routing, StreamInfo } from "../lib/types";
+import type { AudioConfig, DeviceInfo, RecordFormat, RecordSettings, Routing, StreamInfo } from "../lib/types";
 
 const BUFFERS = [64, 128, 256, 512, 1024, 2048];
 
@@ -51,7 +52,7 @@ export function Settings() {
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal">
         <header>
-          <h2>Настройки звука</h2>
+          <h2>Настройки звука и записи</h2>
           <button className="icon-btn" onClick={close}>
             ×
           </button>
@@ -124,6 +125,8 @@ export function Settings() {
         )}
         {error && <p className="error">{error}</p>}
 
+        <RecordSection />
+
         <footer>
           <button className="small" onClick={close}>
             Закрыть
@@ -134,5 +137,71 @@ export function Settings() {
         </footer>
       </div>
     </div>
+  );
+}
+
+/** Recording options; saved as soon as they change. */
+function RecordSection() {
+  const [view, setView] = useState<{ settings: RecordSettings; defaultFolder: string } | null>(null);
+  const recording = useStore((s) => s.record.recording);
+  useEffect(() => {
+    api.recordSettings().then(setView, console.warn);
+  }, []);
+  if (!view) return null;
+  const s = view.settings;
+  const change = (patch: Partial<RecordSettings>) => {
+    const settings = { ...s, ...patch };
+    setView({ ...view, settings });
+    api.setRecordSettings(settings).catch((e) => useStore.getState().notify(String(e)));
+  };
+  const choose = async () => {
+    const dir = await open({ directory: true, multiple: false, title: "Папка для записей" });
+    if (typeof dir === "string") change({ folder: dir });
+  };
+  return (
+    <section className="record-settings">
+      <h3>Запись микса</h3>
+      <div className="row2">
+        <label>
+          Формат
+          <select value={s.format} onChange={(e) => change({ format: e.target.value as RecordFormat })}>
+            <option value="flac">FLAC — без потерь, вдвое меньше</option>
+            <option value="wav">WAV</option>
+          </select>
+        </label>
+        <label>
+          Разрядность
+          <select value={s.bits} onChange={(e) => change({ bits: Number(e.target.value) as 16 | 24 })}>
+            <option value={24}>24 бит</option>
+            <option value={16}>16 бит (как CD)</option>
+          </select>
+        </label>
+      </div>
+      <label>
+        Папка
+        <div className="folder-pick">
+          <span title={s.folder ?? view.defaultFolder}>
+            <bdi dir="ltr">{s.folder ?? view.defaultFolder}</bdi>
+          </span>
+          <button className="small" onClick={choose}>
+            Выбрать…
+          </button>
+          {s.folder && (
+            <button className="small" onClick={() => change({ folder: null })} title={view.defaultFolder}>
+              По умолчанию
+            </button>
+          )}
+        </div>
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.waitForSound} onChange={(e) => change({ waitForSound: e.target.checked })} />
+        Начинать файл с первого звука
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.tracklist} onChange={(e) => change({ tracklist: e.target.checked })} />
+        Треклист рядом с записью (.cue и .txt)
+      </label>
+      {recording && <small>Изменения подействуют со следующей записи.</small>}
+    </section>
   );
 }

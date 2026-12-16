@@ -4,6 +4,7 @@ mod cache;
 mod commands;
 mod cues;
 mod library;
+mod recorder;
 mod sampler;
 mod settings;
 
@@ -48,6 +49,8 @@ pub struct AppState {
     pub settings: Mutex<settings::Settings>,
     pub library: Mutex<library::Library>,
     pub sampler: Mutex<sampler::SamplerState>,
+    /// The recording under way, if any.
+    pub recorder: Mutex<Option<Arc<recorder::Session>>>,
     pub paths: Paths,
 }
 
@@ -104,6 +107,7 @@ pub fn run() {
                 settings: Mutex::new(settings),
                 library: Mutex::new(library),
                 sampler: Mutex::new(sampler),
+                recorder: Mutex::new(None),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -118,6 +122,7 @@ pub fn run() {
                 let snapshot = st.engine.snapshot();
                 let _ = handle.emit("engine-status", &snapshot);
                 save_changed_cues(&st, &snapshot.decks);
+                recorder::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
             Ok(())
@@ -147,7 +152,17 @@ pub fn run() {
             sampler::sampler_clear,
             sampler::sampler_pad_settings,
             sampler::sampler_action,
+            recorder::record_start,
+            recorder::record_stop,
+            recorder::record_settings,
+            recorder::set_record_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DJ Mode");
+        .build(tauri::generate_context!())
+        .expect("error while building DJ Mode")
+        .run(|app, event| {
+            // Close a recording properly on quit.
+            if let tauri::RunEvent::Exit = event {
+                recorder::shutdown(app);
+            }
+        });
 }

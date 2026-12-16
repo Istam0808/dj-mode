@@ -1,5 +1,40 @@
 import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { formatBytes, formatDuration } from "../lib/format";
 import { useStore } from "../lib/store";
+
+/** Local date and time for the recording's file name: 2026-12-16 21-30. */
+function stamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}`;
+}
+
+function RecButton() {
+  const r = useStore((s) => s.record);
+  const notify = useStore((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (r.recording) await api.recordStop();
+      else await api.recordStart(stamp());
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const help = r.recording
+    ? `Идёт запись мастера: ${r.folder}/${r.file}${r.tracks ? `\nТреков в треклисте: ${r.tracks}` : ""}${r.dropped ? `\nПотеряно кадров: ${r.dropped} — диск не успевает` : ""}\nКлик — остановить`
+    : "Записать микс (мастер) в файл. Формат и папка — в настройках ⚙";
+  return (
+    <button className={`rec-btn ${r.recording ? "on" : ""} ${r.dropped ? "lossy" : ""}`} onClick={toggle} title={help} aria-pressed={r.recording}>
+      <span className="rec-dot" />
+      {!r.recording ? "REC" : r.waiting ? "ЖДУ ЗВУК" : `${formatDuration(r.secs)} · ${formatBytes(r.bytes)}`}
+    </button>
+  );
+}
 
 function Clock() {
   const [now, setNow] = useState(() => new Date());
@@ -40,11 +75,12 @@ export function TopBar() {
             <span style={{ width: `${pct}%`, background: pct > 70 ? "#ff4d5e" : pct > 40 ? "#ffc23d" : "#3ee08f" }} />
           </span>
         </span>
+        <RecButton />
         <Clock />
         <button className="icon-btn" title="Горячие клавиши" onClick={() => useStore.setState({ helpOpen: true })}>
           ?
         </button>
-        <button className="icon-btn" title="Настройки звука" onClick={() => useStore.setState({ settingsOpen: true })}>
+        <button className="icon-btn" title="Настройки звука и записи" onClick={() => useStore.setState({ settingsOpen: true })}>
           ⚙
         </button>
       </div>

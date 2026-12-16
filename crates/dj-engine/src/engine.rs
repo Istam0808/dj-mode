@@ -89,6 +89,46 @@ const RECOVER_DELAY: Duration = Duration::from_millis(400);
 
 const COMMON_RATES: [u32; 4] = [44100, 48000, 88200, 96000];
 
+/// Samples of master the recorder may fall behind by: 8 s of stereo at 96 kHz.
+const RECORD_BUFFER: usize = 96000 * 2 * 8;
+
+/// The recorder's end of the master copy.
+pub struct RecordTap {
+    rx: rtrb::Consumer<f32>,
+}
+
+impl RecordTap {
+    /// A tap and the producer that feeds it (the engine's end).
+    pub fn pair(capacity: usize) -> (rtrb::Producer<f32>, RecordTap) {
+        let (tx, rx) = rtrb::RingBuffer::<f32>::new(capacity);
+        (tx, RecordTap { rx })
+    }
+
+    /// Append up to `max` samples (interleaved stereo) that have arrived.
+    pub fn drain(&mut self, out: &mut Vec<f32>, max: usize) -> usize {
+        let n = self.rx.slots().min(max) & !1;
+        if n == 0 {
+            return 0;
+        }
+        match self.rx.read_chunk(n) {
+            Ok(chunk) => {
+                let (a, b) = chunk.as_slices();
+                out.extend_from_slice(a);
+                out.extend_from_slice(b);
+                chunk.commit_all();
+                n
+            }
+            Err(_) => 0,
+        }
+    }
+
+    /// The engine has stopped feeding it (stopped, or the stream changed).
+    /// Anything still buffered can be drained.
+    pub fn closed(&self) -> bool {
+        self.rx.is_abandoned()
+    }
+}
+
 impl Engine {
     /// Create the engine. No device is opened until [`Engine::open`].
     pub fn new() -> Self {
@@ -167,6 +207,17 @@ impl Engine {
 
     pub fn sampler(&self, cmd: SamplerCmd) -> bool {
         self.send(Command::Sampler(cmd))
+    }
+
+    /// Start copying the master out for recording. `None` if the command
+    /// queue is full.
+    pub fn record_start(&self) -> Option<RecordTap> {
+        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
+        self.send(Command::Record(Some(tx))).then_some(tap)
+    }
+
+    pub fn record_stop(&self) -> bool {
+        self.send(Command::Record(None))
     }
 
     pub fn snapshot(&self) -> EngineSnapshot {

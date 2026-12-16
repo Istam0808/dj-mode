@@ -203,3 +203,35 @@ export type DeckAction =
 export type MixerAction =
   | { type: "crossfader" | "masterVolume" | "headphoneVolume" | "headphoneMix"; value: number }
   | { type: "crossfaderCurve"; value: CrossfaderCurve };
+
+export type RecordFormat = "wav" | "flac";
+
+export interface RecordSettings {
+  /** null: the Music/DJ Mode folder. */
+  folder: string | null;
+  format: RecordFormat;
+  bits: 16 | 24;
+  waitForSound: boolean;
+  tracklist: boolean;
+}
+
+export interface RecordStatus {
+  recording: boolean;
+  waiting: boolean;
+  secs: number;
+  bytes: number;
+  file: string;
+  folder: string;
+  /** Frames lost because the disk could not keep up. */
+  dropped: number;
+  tracks: number;
+}
+
+export interface RecordStopped {
+  file: string;
+  folder: string;
+  secs: number;
+  bytes: number;
+  tracks: number;
+  error: string | null;
+}

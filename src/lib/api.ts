@@ -7,6 +7,7 @@ import type {
   DeviceInfo,
   Library,
   MixerAction,
+  RecordSettings,
   SampleMode,
   SamplerAction,
   SamplerView,
@@ -61,6 +62,20 @@ export const api = {
   },
   rescan() {
     return invoke<void>("library_rescan");
+  },
+
+  /** `stamp`: local date and time for the file name. Returns the file name. */
+  recordStart(stamp: string) {
+    return invoke<string>("record_start", { stamp });
+  },
+  recordStop() {
+    return invoke<void>("record_stop");
+  },
+  recordSettings() {
+    return invoke<{ settings: RecordSettings; defaultFolder: string }>("record_settings");
+  },
+  setRecordSettings(settings: RecordSettings) {
+    return invoke<void>("set_record_settings", { settings });
   },
 
   sampler(action: SamplerAction) {

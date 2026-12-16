@@ -59,6 +59,8 @@ pub(crate) struct DeckStatus {
     pub slip: AtomicBool,
     pub slip_position: AtomicF64,
     pub metronome: AtomicBool,
+    /// Level of the channel in the master (fader × crossfader), f32 bits.
+    pub out_gain: AtomicU32,
     /// Bit `i`: FX slot `i` is on.
     pub fx_on: AtomicU32,
     pub roll: AtomicF64,
@@ -92,6 +94,7 @@ impl Default for DeckStatus {
             slip: AtomicBool::new(false),
             slip_position: AtomicF64::new(f64::NAN),
             metronome: AtomicBool::new(false),
+            out_gain: AtomicU32::new(0),
             fx_on: AtomicU32::new(0),
             roll: AtomicF64::new(f64::NAN),
             slice: AtomicF64::new(f64::NAN),
@@ -130,6 +133,10 @@ pub(crate) struct Shared {
     /// Play position of each pad, 0 … 1, as f32 bits.
     pub sampler_progress: [AtomicU32; SAMPLER_PADS],
     pub sampler_peak: [PeakMeter; 2],
+    /// The master is being copied to a recorder.
+    pub recording: AtomicBool,
+    /// Frames the recorder could not keep up with (lost from the recording).
+    pub record_dropped: AtomicU64,
 }
 
 impl Default for Shared {
@@ -149,6 +156,8 @@ impl Default for Shared {
             sampler_audible: AtomicU32::new(0),
             sampler_progress: Default::default(),
             sampler_peak: Default::default(),
+            recording: AtomicBool::new(false),
+            record_dropped: AtomicU64::new(0),
         }
     }
 }
@@ -203,6 +212,8 @@ pub struct DeckSnapshot {
     /// roll) ends, in seconds.
     pub slip_position: Option<f64>,
     pub metronome: bool,
+    /// Level of the channel in the master: fader × crossfader, 0 … 1.
+    pub out_gain: f32,
     /// Which FX slots are on (brake and backspin switch themselves off).
     pub fx_on: Vec<bool>,
     /// Size of the loop roll being held, in beats.
@@ -233,6 +244,8 @@ pub struct EngineSnapshot {
     pub running: bool,
     pub error: Option<String>,
     pub sampler: SamplerSnapshot,
+    pub recording: bool,
+    pub record_dropped: u64,
 }
 
 impl Shared {
@@ -259,6 +272,7 @@ impl Shared {
                     slip: d.slip.load(Relaxed),
                     slip_position: opt(d.slip_position.get()),
                     metronome: d.metronome.load(Relaxed),
+                    out_gain: f32::from_bits(d.out_gain.load(Relaxed)),
                     fx_on: {
                         let bits = d.fx_on.load(Relaxed);
                         (0..FX_SLOTS).map(|i| bits & (1 << i) != 0).collect()
@@ -299,6 +313,8 @@ impl Shared {
             xruns: self.xruns.load(Relaxed),
             running: self.running.load(Relaxed),
             error: self.error.lock().ok().and_then(|e| e.clone()),
+            recording: self.recording.load(Relaxed),
+            record_dropped: self.record_dropped.load(Relaxed),
             sampler: {
                 let bits = |a: &AtomicU32| {
                     let b = a.load(Relaxed);

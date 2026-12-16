@@ -1,0 +1,672 @@
+//! Recording the mix: the engine copies the master into a ring buffer, a
+//! writer thread turns it into a WAV or FLAC file, and the status thread
+//! notes which tracks were heard when, for a .cue sheet and a text
+//! tracklist beside the recording.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dj_engine::encode::{self, Format};
+use dj_engine::meta::TrackMeta;
+use dj_engine::{EngineSnapshot, RecordTap};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{settings, AppState, UI_DECKS};
+
+type CmdResult<T> = Result<T, String>;
+
+/// Louder than this ends the wait for sound (about −66 dB).
+const SOUND: f32 = 0.0005;
+/// A track counts as played once heard this long.
+const MIN_HEARD_SECS: f64 = 8.0;
+/// A channel this far down (fader × crossfader) is not heard.
+const HEARD_GAIN: f32 = 0.05;
+/// WAV sizes are 32-bit: start a new part before 4 GiB.
+const WAV_PART_BYTES: u64 = 4_000_000_000;
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecordSettings {
+    /// Folder for recordings; `None`: Music/DJ Mode.
+    pub folder: Option<String>,
+    pub format: Format,
+    /// 16 or 24.
+    pub bits: u32,
+    /// Start the file at the first sound, not at the press of REC.
+    pub wait_for_sound: bool,
+    /// Write a .cue sheet and a .txt tracklist beside the recording.
+    pub tracklist: bool,
+}
+
+impl Default for RecordSettings {
+    fn default() -> Self {
+        RecordSettings { folder: None, format: Format::Flac, bits: 24, wait_for_sound: true, tracklist: true }
+    }
+}
+
+// ---------------------------------------------------------- tracklist --
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    /// Seconds into the recording when the track came in.
+    pub secs: f64,
+    pub artist: String,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Watch {
+    track_id: u64,
+    /// Recording time it has been heard since.
+    since: Option<f64>,
+    logged: bool,
+}
+
+/// What the tracklist needs to know about a deck at one moment.
+pub struct DeckNow<'a> {
+    pub track_id: u64,
+    pub heard: bool,
+    pub meta: Option<&'a TrackMeta>,
+}
+
+#[derive(Debug, Default)]
+pub struct Tracklist {
+    pub entries: Vec<Entry>,
+    watch: [Watch; UI_DECKS],
+}
+
+impl Tracklist {
+    /// Note the decks at recording time `now`; true when a track was added.
+    pub fn update(&mut self, now: f64, decks: &[DeckNow]) -> bool {
+        let mut added = false;
+        for (w, d) in self.watch.iter_mut().zip(decks) {
+            if w.track_id != d.track_id {
+                *w = Watch { track_id: d.track_id, ..Watch::default() };
+            }
+            if d.track_id == 0 || w.logged {
+                continue;
+            }
+            if !d.heard {
+                w.since = None;
+                continue;
+            }
+            let since = *w.since.get_or_insert(now);
+            if now - since >= MIN_HEARD_SECS {
+                w.logged = true;
+                let (artist, title) = match d.meta {
+                    Some(m) => (m.artist.clone(), if m.title.is_empty() { file_stem(&m.path) } else { m.title.clone() }),
+                    None => (String::new(), String::new()),
+                };
+                let at = self.entries.partition_point(|e| e.secs <= since);
+                self.entries.insert(at, Entry { secs: since, artist, title });
+                added = true;
+            }
+        }
+        added
+    }
+}
+
+fn file_stem(path: &str) -> String {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn cue_text(s: &str) -> String {
+    s.replace('"', "'").replace(['\r', '\n'], " ")
+}
+
+/// mm:ss:ff, 75 frames a second.
+fn cue_time(secs: f64) -> String {
+    let f = (secs.max(0.0) * 75.0).round() as u64;
+    format!("{:02}:{:02}:{:02}", f / 75 / 60, f / 75 % 60, f % 75)
+}
+
+/// A .cue sheet over the recording's parts (`(file name, start seconds)`).
+pub fn cue_sheet(title: &str, parts: &[(String, f64)], entries: &[Entry]) -> String {
+    let mut out = format!("PERFORMER \"DJ Mode\"\nTITLE \"{}\"\n", cue_text(title));
+    let mut n = 0;
+    for (k, (file, start)) in parts.iter().enumerate() {
+        let end = parts.get(k + 1).map_or(f64::INFINITY, |p| p.1);
+        out += &format!("FILE \"{}\" WAVE\n", cue_text(file));
+        let mut inside: Vec<&Entry> = entries.iter().filter(|e| e.secs >= *start && e.secs < end).collect();
+        // Every part starts with a track: the first track, or the one still
+        // playing from the part before.
+        let carried = entries.iter().rev().find(|e| e.secs < *start);
+        let first_at_start = inside.first().is_some_and(|e| e.secs - start < 1.0 / 75.0);
+        let lead = if first_at_start || (k == 0 && inside.is_empty()) { None } else if k == 0 { inside.first().copied() } else { carried };
+        let mut tracks: Vec<(f64, &Entry)> = Vec::new();
+        if let Some(e) = lead {
+            tracks.push((*start, e));
+            if k == 0 {
+                inside.remove(0);
+            }
+        }
+        tracks.extend(inside.into_iter().map(|e| (e.secs, e)));
+        for (at, e) in tracks {
+            n += 1;
+            out += &format!("  TRACK {n:02} AUDIO\n");
+            if !e.title.is_empty() {
+                out += &format!("    TITLE \"{}\"\n", cue_text(&e.title));
+            }
+            if !e.artist.is_empty() {
+                out += &format!("    PERFORMER \"{}\"\n", cue_text(&e.artist));
+            }
+            out += &format!("    INDEX 01 {}\n", cue_time(at - start));
+        }
+    }
+    out
+}
+
+/// One line per track: `0:00:00  Artist — Title`.
+pub fn tracklist_text(entries: &[Entry]) -> String {
+    entries
+        .iter()
+        .map(|e| {
+            let s = e.secs.max(0.0) as u64;
+            let name = match (e.artist.is_empty(), e.title.is_empty()) {
+                (false, false) => format!("{} — {}", e.artist, e.title),
+                (true, _) => e.title.clone(),
+                (false, true) => e.artist.clone(),
+            };
+            format!("{}:{:02}:{:02}  {name}\n", s / 3600, s / 60 % 60, s % 60)
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------ session --
+
+/// One recording, shared by the writer thread and the status thread.
+pub struct Session {
+    folder: PathBuf,
+    stem: String,
+    ext: &'static str,
+    tracklist_files: bool,
+    sample_rate: u32,
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    waiting: AtomicBool,
+    dropped_at_start: u64,
+    tracklist: Mutex<Tracklist>,
+    /// File names of the parts and where each starts (seconds).
+    parts: Mutex<Vec<(String, f64)>>,
+    error: Mutex<Option<String>>,
+    last_status: Mutex<Instant>,
+}
+
+impl Session {
+    fn new(folder: PathBuf, stem: String, s: &RecordSettings, sample_rate: u32, dropped_at_start: u64) -> Self {
+        let ext = s.format.extension();
+        Session {
+            parts: Mutex::new(vec![(format!("{stem}.{ext}"), 0.0)]),
+            folder,
+            stem,
+            ext,
+            tracklist_files: s.tracklist,
+            sample_rate,
+            frames: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            waiting: AtomicBool::new(s.wait_for_sound),
+            dropped_at_start,
+            tracklist: Mutex::new(Tracklist::default()),
+            error: Mutex::new(None),
+            last_status: Mutex::new(Instant::now() - STATUS_EVERY),
+        }
+    }
+
+    fn secs(&self) -> f64 {
+        self.frames.load(Relaxed) as f64 / self.sample_rate as f64
+    }
+
+    fn part_name(&self, k: usize) -> String {
+        if k == 0 {
+            format!("{}.{}", self.stem, self.ext)
+        } else {
+            format!("{} - part {}.{}", self.stem, k + 1, self.ext)
+        }
+    }
+
+    fn write_tracklist(&self) {
+        if !self.tracklist_files {
+            return;
+        }
+        let entries = self.tracklist.lock().unwrap().entries.clone();
+        let parts = self.parts.lock().unwrap().clone();
+        let cue = cue_sheet(&self.stem, &parts, &entries);
+        let txt = tracklist_text(&entries);
+        for (ext, text) in [("cue", cue), ("txt", txt)] {
+            if let Err(e) = std::fs::write(self.folder.join(format!("{}.{ext}", self.stem)), text) {
+                log::warn!("could not write the tracklist: {e}");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordStatus {
+    recording: bool,
+    waiting: bool,
+    secs: f64,
+    bytes: u64,
+    file: String,
+    folder: String,
+    /// Frames lost because the disk could not keep up.
+    dropped: u64,
+    tracks: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordStopped {
+    file: String,
+    folder: String,
+    secs: f64,
+    bytes: u64,
+    tracks: usize,
+    error: Option<String>,
+}
+
+fn default_folder(app: &AppHandle) -> CmdResult<PathBuf> {
+    let music = app.path().audio_dir().or_else(|_| app.path().home_dir()).map_err(|e| e.to_string())?;
+    Ok(music.join("DJ Mode"))
+}
+
+fn folder(app: &AppHandle, s: &RecordSettings) -> CmdResult<PathBuf> {
+    match &s.folder {
+        Some(f) if !f.is_empty() => Ok(PathBuf::from(f)),
+        _ => default_folder(app),
+    }
+}
+
+/// A file name stem that does not clash with anything in `dir`.
+fn free_stem(dir: &Path, base: &str, ext: &str) -> String {
+    let taken = |stem: &str| ["cue", "txt", ext].iter().any(|e| dir.join(format!("{stem}.{e}")).exists());
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} ({i})")).find(|s| !taken(s)).unwrap_or_else(|| base.to_string())
+}
+
+/// Keep the name to safe characters on both systems.
+fn clean_stamp(stamp: &str) -> String {
+    stamp.chars().filter(|c| c.is_ascii_digit() || *c == '-' || *c == ' ').take(32).collect::<String>().trim().to_string()
+}
+
+struct Output {
+    writer: Box<dyn encode::MixWriter>,
+    format: Format,
+    bits: u32,
+    /// Start a new file before one passes this size (WAV only).
+    part_bytes: u64,
+}
+
+/// Move the master from the tap into files until the engine lets go of it,
+/// then close the last file. `stop` asks the engine to stop (after an error).
+fn pump(session: &Session, mut tap: RecordTap, out: Output, stop: &dyn Fn() -> bool) {
+    let Output { mut writer, format, bits, part_bytes } = out;
+    let mut buf = Vec::with_capacity(1 << 16);
+    let mut failed = false;
+    let mut stopped = false;
+    let mut done_bytes = 0u64;
+    let mut part = 0usize;
+    let frame_bytes = 2 * bits as u64 / 8;
+    loop {
+        buf.clear();
+        if tap.drain(&mut buf, 1 << 16) == 0 {
+            if tap.closed() {
+                if tap.drain(&mut buf, usize::MAX) == 0 {
+                    break;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+        }
+        if failed {
+            // Keep emptying the buffer until the engine lets go.
+            stopped = stopped || stop();
+            continue;
+        }
+        let mut data = &buf[..];
+        if session.waiting.load(Relaxed) {
+            match data.iter().position(|x| x.abs() > SOUND) {
+                Some(i) => {
+                    data = &data[i & !1..];
+                    session.waiting.store(false, Relaxed);
+                }
+                None => continue,
+            }
+        }
+        let mut result = Ok(());
+        if format == Format::Wav && writer.bytes() + (data.len() as u64 / 2) * frame_bytes > part_bytes {
+            part += 1;
+            done_bytes += writer.bytes();
+            let name = session.part_name(part);
+            let old = std::mem::replace(&mut writer, Box::new(NullWriter));
+            result = old.finish().and_then(|_| encode::create(&session.folder.join(&name), format, bits, session.sample_rate)).map(|w| {
+                writer = w;
+                session.parts.lock().unwrap().push((name, session.secs()));
+            });
+        }
+        let result = result.and_then(|_| writer.write(data));
+        match result {
+            Ok(()) => {
+                session.frames.fetch_add(data.len() as u64 / 2, Relaxed);
+                session.bytes.store(done_bytes + writer.bytes(), Relaxed);
+            }
+            Err(e) => {
+                *session.error.lock().unwrap() = Some(format!("Запись остановлена: {e}"));
+                failed = true;
+                stopped = stop();
+            }
+        }
+    }
+    if let Err(e) = writer.finish() {
+        session.error.lock().unwrap().get_or_insert(format!("Файл записи не закрылся как следует: {e}"));
+    }
+}
+
+/// After the last file is closed: the tracklist, and nothing left behind
+/// by a recording that never heard a sound.
+fn wrap_up(session: &Session) -> RecordStopped {
+    session.write_tracklist();
+    let stopped = RecordStopped {
+        file: session.part_name(0),
+        folder: session.folder.to_string_lossy().into_owned(),
+        secs: session.secs(),
+        bytes: session.bytes.load(Relaxed),
+        tracks: session.tracklist.lock().unwrap().entries.len(),
+        error: session.error.lock().unwrap().clone(),
+    };
+    // A recording that never heard a sound leaves nothing behind.
+    if session.frames.load(Relaxed) == 0 && stopped.error.is_none() {
+        for (name, _) in session.parts.lock().unwrap().iter() {
+            let _ = std::fs::remove_file(session.folder.join(name));
+        }
+        for ext in ["cue", "txt"] {
+            let _ = std::fs::remove_file(session.folder.join(format!("{}.{ext}", session.stem)));
+        }
+    }
+    stopped
+}
+
+fn writer_loop(app: AppHandle, session: Arc<Session>, tap: RecordTap, out: Output) {
+    let st = app.state::<AppState>();
+    pump(&session, tap, out, &|| st.engine.record_stop());
+    let stopped = wrap_up(&session);
+    {
+        let mut cur = st.recorder.lock().unwrap();
+        if cur.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) {
+            *cur = None;
+        }
+    }
+    let _ = app.emit("record-stopped", stopped);
+    let _ = app.emit("record-status", idle_status());
+}
+
+/// Stands in after a failed part switch, so the loop can wind down.
+struct NullWriter;
+
+impl encode::MixWriter for NullWriter {
+    fn write(&mut self, _: &[f32]) -> std::io::Result<()> {
+        Err(std::io::Error::other("no file"))
+    }
+    fn bytes(&self) -> u64 {
+        0
+    }
+    fn finish(self: Box<Self>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn idle_status() -> RecordStatus {
+    RecordStatus { recording: false, waiting: false, secs: 0.0, bytes: 0, file: String::new(), folder: String::new(), dropped: 0, tracks: 0 }
+}
+
+/// From the status thread, ~60 times a second: follow the decks for the
+/// tracklist and tell the UI how the recording is going.
+pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
+    let st = app.state::<AppState>();
+    let Some(session) = st.recorder.lock().unwrap().clone() else { return };
+    let added = {
+        let decks = st.decks.lock().unwrap();
+        let now: Vec<DeckNow> = decks
+            .iter()
+            .zip(&snap.decks)
+            .map(|(slot, d)| DeckNow {
+                track_id: if d.loaded { d.track_id } else { 0 },
+                heard: d.playing && d.out_gain > HEARD_GAIN,
+                meta: slot.meta.as_ref().filter(|_| slot.track_id == d.track_id),
+            })
+            .collect();
+        session.tracklist.lock().unwrap().update(session.secs(), &now)
+    };
+    if added {
+        session.write_tracklist();
+    }
+    let mut last = session.last_status.lock().unwrap();
+    if last.elapsed() >= STATUS_EVERY {
+        *last = Instant::now();
+        let _ = app.emit(
+            "record-status",
+            RecordStatus {
+                recording: true,
+                waiting: session.waiting.load(Relaxed),
+                secs: session.secs(),
+                bytes: session.bytes.load(Relaxed),
+                file: session.part_name(0),
+                folder: session.folder.to_string_lossy().into_owned(),
+                dropped: snap.record_dropped.saturating_sub(session.dropped_at_start),
+                tracks: session.tracklist.lock().unwrap().entries.len(),
+            },
+        );
+    }
+}
+
+/// On quit: stop a recording and give the writer a moment to close the file.
+pub fn shutdown(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    if st.recorder.lock().unwrap().is_none() {
+        return;
+    }
+    st.engine.record_stop();
+    let t = Instant::now();
+    while st.recorder.lock().unwrap().is_some() && t.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// ----------------------------------------------------------- commands --
+
+/// Start recording the master. `stamp` is the local date and time from the
+/// UI (`2026-12-16 21-30`), for the file name.
+#[tauri::command]
+pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> CmdResult<String> {
+    let mut cur = state.recorder.lock().unwrap();
+    if cur.is_some() {
+        return Err("Запись уже идёт".into());
+    }
+    let snap = state.engine.snapshot();
+    if !snap.running || snap.sample_rate == 0 {
+        return Err("Звук не работает — запись не с чего делать".into());
+    }
+    let s = state.settings.lock().unwrap().record.clone();
+    let dir = folder(&app, &s)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Папка для записи недоступна: {e}"))?;
+    let ext = s.format.extension();
+    let stem = free_stem(&dir, &format!("DJ Mode {}", clean_stamp(&stamp)), ext);
+    let bits = if s.bits >= 24 { 24 } else { 16 };
+    let first = format!("{stem}.{ext}");
+    let writer = encode::create(&dir.join(&first), s.format, bits, snap.sample_rate).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+    let tap = state.engine.record_start().ok_or("Аудиопоток занят, попробуйте ещё раз")?;
+    let session = Arc::new(Session::new(dir, stem, &s, snap.sample_rate, snap.record_dropped));
+    *cur = Some(session.clone());
+    drop(cur);
+    let out = Output { writer, format: s.format, bits, part_bytes: WAV_PART_BYTES };
+    let app2 = app.clone();
+    let spawned = thread::Builder::new()
+        .name("recorder".into())
+        .spawn(move || writer_loop(app2, session, tap, out));
+    if let Err(e) = spawned {
+        state.engine.record_stop();
+        *state.recorder.lock().unwrap() = None;
+        return Err(e.to_string());
+    }
+    Ok(first)
+}
+
+/// Stop recording; `record-stopped` follows once the file is closed.
+#[tauri::command]
+pub fn record_stop(state: State<AppState>) {
+    state.engine.record_stop();
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordSettingsView {
+    settings: RecordSettings,
+    default_folder: String,
+}
+
+#[tauri::command]
+pub fn record_settings(app: AppHandle, state: State<AppState>) -> RecordSettingsView {
+    RecordSettingsView {
+        settings: state.settings.lock().unwrap().record.clone(),
+        default_folder: default_folder(&app).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+pub fn set_record_settings(state: State<AppState>, settings: RecordSettings) {
+    let mut s = state.settings.lock().unwrap();
+    s.record = RecordSettings { bits: if settings.bits >= 24 { 24 } else { 16 }, ..settings };
+    settings::save(&state.paths.data, &s);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(artist: &str, title: &str) -> TrackMeta {
+        TrackMeta { path: format!("/m/{title}.mp3"), title: title.into(), artist: artist.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn tracks_count_once_heard_long_enough() {
+        let (a, b) = (meta("Ann", "One"), meta("Bob", "Two"));
+        let mut t = Tracklist::default();
+        let step = |t: &mut Tracklist, now: f64, ha: bool, hb: bool| {
+            t.update(now, &[DeckNow { track_id: 1, heard: ha, meta: Some(&a) }, DeckNow { track_id: 2, heard: hb, meta: Some(&b) }])
+        };
+        assert!(!step(&mut t, 0.0, true, false));
+        assert!(step(&mut t, 8.0, true, false), "A logged after 8 s, at 0");
+        // B peeks in for 3 s (not logged), then comes in for good at 60 s.
+        step(&mut t, 30.0, true, true);
+        step(&mut t, 33.0, true, false);
+        step(&mut t, 60.0, true, true);
+        assert!(!step(&mut t, 67.0, false, true));
+        assert!(step(&mut t, 68.0, false, true));
+        assert_eq!(t.entries.iter().map(|e| (e.secs, e.title.as_str())).collect::<Vec<_>>(), [(0.0, "One"), (60.0, "Two")]);
+        // A new track on deck A counts again.
+        t.update(70.0, &[DeckNow { track_id: 3, heard: true, meta: None }, DeckNow { track_id: 2, heard: true, meta: Some(&b) }]);
+        t.update(80.0, &[DeckNow { track_id: 3, heard: true, meta: None }, DeckNow { track_id: 2, heard: true, meta: Some(&b) }]);
+        assert_eq!(t.entries.len(), 3);
+    }
+
+    #[test]
+    fn cue_sheet_and_text() {
+        let e = |secs: f64, artist: &str, title: &str| Entry { secs, artist: artist.into(), title: title.into() };
+        let entries = [e(12.5, "Ann", "One \"live\""), e(185.04, "", "Two")];
+        let cue = cue_sheet("DJ Mode 2026-12-16 21-30", &[("mix.flac".into(), 0.0)], &entries);
+        assert_eq!(
+            cue,
+            "PERFORMER \"DJ Mode\"\nTITLE \"DJ Mode 2026-12-16 21-30\"\nFILE \"mix.flac\" WAVE\n\
+             \x20 TRACK 01 AUDIO\n    TITLE \"One 'live'\"\n    PERFORMER \"Ann\"\n    INDEX 01 00:00:00\n\
+             \x20 TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 03:05:03\n"
+        );
+        assert_eq!(tracklist_text(&entries), "0:00:12  Ann — One \"live\"\n0:03:05  Two\n");
+
+        // Two WAV parts: the second starts with the track still playing.
+        let parts = [("a.wav".to_string(), 0.0), ("a (2).wav".to_string(), 100.0)];
+        let cue = cue_sheet("x", &parts, &[e(0.0, "", "One"), e(150.0, "", "Two")]);
+        let idx: Vec<&str> = cue.lines().filter(|l| l.contains("INDEX") || l.starts_with("FILE")).collect();
+        assert_eq!(idx, ["FILE \"a.wav\" WAVE", "    INDEX 01 00:00:00", "FILE \"a (2).wav\" WAVE", "    INDEX 01 00:00:00", "    INDEX 01 00:50:00"]);
+    }
+
+    /// Silence, then a tone, through the tap into WAV parts, with a tracklist.
+    #[test]
+    fn records_from_the_first_sound_into_parts() {
+        let dir = std::env::temp_dir().join(format!("djmode-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = RecordSettings { folder: None, format: Format::Wav, bits: 16, wait_for_sound: true, tracklist: true };
+        let session = Session::new(dir.clone(), "mix".into(), &settings, 48000, 0);
+        let (mut tx, tap) = RecordTap::pair(48000 * 2 * 4);
+        let (silence, tone) = (12_000, 48_000 * 2 + 111);
+        for _ in 0..silence * 2 {
+            tx.push(0.0).unwrap();
+        }
+        for i in 0..tone {
+            let x = 0.5 * (i as f32 * 0.05).sin() + 0.01;
+            tx.push(x).unwrap();
+            tx.push(-x).unwrap();
+        }
+        drop(tx); // the engine stops
+        session.tracklist.lock().unwrap().entries.push(Entry { secs: 0.0, artist: "Ann".into(), title: "One".into() });
+        session.tracklist.lock().unwrap().entries.push(Entry { secs: 1.5, artist: String::new(), title: "Two".into() });
+
+        let writer = encode::create(&dir.join("mix.wav"), Format::Wav, 16, 48000).unwrap();
+        // Parts of about a second each.
+        pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, part_bytes: 48000 * 4 + 44 }, &|| true);
+        let done = wrap_up(&session);
+
+        assert_eq!(done.error, None);
+        assert_eq!(session.frames.load(Relaxed), tone as u64, "the silence before is left out");
+        let parts = session.parts.lock().unwrap().clone();
+        assert_eq!(parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["mix.wav", "mix - part 2.wav", "mix - part 3.wav"]);
+        let mut total = 0;
+        for (name, start) in &parts {
+            let t = dj_engine::decode::decode_file(&dir.join(name)).unwrap();
+            assert!((total as f64 / 48000.0 - start).abs() < 1e-9, "{name} starts where the last ended");
+            if total == 0 {
+                assert!((t.samples[0] - 0.01).abs() < 0.001, "begins at the first sound: {}", t.samples[0]);
+            }
+            total += t.frames;
+        }
+        assert_eq!(total, tone);
+        assert_eq!(done.bytes, parts.iter().map(|p| std::fs::metadata(dir.join(&p.0)).unwrap().len()).sum::<u64>());
+        let cue = std::fs::read_to_string(dir.join("mix.cue")).unwrap();
+        assert!(cue.contains("FILE \"mix - part 2.wav\" WAVE\n  TRACK 02 AUDIO\n    TITLE \"One\""), "{cue}");
+        assert_eq!(std::fs::read_to_string(dir.join("mix.txt")).unwrap(), "0:00:00  Ann — One\n0:00:01  Two\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_recording_that_never_heard_sound_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("djmode-rec-silent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = RecordSettings { format: Format::Flac, ..RecordSettings::default() };
+        let session = Session::new(dir.clone(), "mix".into(), &settings, 44100, 0);
+        let (mut tx, tap) = RecordTap::pair(1 << 16);
+        for _ in 0..30_000 {
+            tx.push(0.0).unwrap();
+        }
+        drop(tx);
+        let writer = encode::create(&dir.join("mix.flac"), Format::Flac, 24, 44100).unwrap();
+        pump(&session, tap, Output { writer, format: Format::Flac, bits: 24, part_bytes: WAV_PART_BYTES }, &|| true);
+        let done = wrap_up(&session);
+        assert_eq!((done.secs, done.error), (0.0, None));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(clean_stamp("2026-12-16 21-30/../x"), "2026-12-16 21-30");
+        assert_eq!(cue_time(61.5), "01:01:38");
+    }
+}
