@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dj_engine::decode::is_audio_file;
+use dj_engine::zipped;
 use dj_engine::meta::read_meta;
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +81,8 @@ pub fn find_audio_files(folder: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             match entry.file_type() {
                 Ok(t) if t.is_dir() => stack.push(path),
-                Ok(t) if t.is_file() && is_audio_file(&path) => out.push(path),
+                // (A karaoke ZIP counts when it holds a song.)
+                Ok(t) if t.is_file() && (is_audio_file(&path) || zipped::is_zip(&path) && zipped::has_song(&path)) => out.push(path),
                 _ => {}
             }
         }

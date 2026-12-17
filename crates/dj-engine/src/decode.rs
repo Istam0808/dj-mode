@@ -32,7 +32,8 @@ pub enum DecodeError {
     Cancelled,
 }
 
-/// True if `path` has an extension we can decode.
+/// True if `path` has an extension we can decode. (A karaoke ZIP is
+/// playable too: see [`crate::zipped`].)
 pub fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -185,13 +186,18 @@ struct Decoder {
 
 impl Decoder {
     fn open(path: &Path) -> Result<Decoder, DecodeError> {
-        let file = File::open(path)?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
-        }
+        let mss = if crate::zipped::is_zip(path) {
+            // A karaoke archive: the song in it, from memory.
+            let (bytes, ext) = crate::zipped::read_song(path)?;
+            hint.with_extension(&ext);
+            MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default())
+        } else {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                hint.with_extension(ext);
+            }
+            MediaSourceStream::new(Box::new(File::open(path)?), Default::default())
+        };
 
         let format = symphonia::default::get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())

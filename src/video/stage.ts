@@ -176,8 +176,8 @@ export class Stage {
       s.video = v;
     }
     if (media.cdg) {
-      fetch(convertFileSrc(media.cdg))
-        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      api
+        .deckCdg(deck, media.trackId)
         .then((b) => {
           if (s.gone) return;
           s.cdg = new CdgPlayer(new Uint8Array(b));

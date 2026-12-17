@@ -16,7 +16,8 @@ import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
 import { WaveformStrip } from "./components/WaveformStrip";
 
-const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|m4v|mov|aac|aif|aiff|aifc|caf|alac)$/i;
+/** Files a deck plays: audio, video clips, karaoke ZIPs. */
+const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|m4v|mov|aac|aif|aiff|aifc|caf|alac|zip)$/i;
 
 /** Files dropped from Finder / Explorer: onto a deck loads, elsewhere adds folders. */
 function useOsDrop() {

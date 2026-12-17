@@ -313,6 +313,7 @@ pub fn run() {
             video::video_transition,
             video::video_log,
             video::deck_cover,
+            video::deck_cdg,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,

@@ -18,6 +18,8 @@ thiserror = "2"
 log = "0.4"
 sys-encode = { path = "../sys-encode" }
 vorbis_rs = { version = "0.5", default-features = false }
+# Karaoke songs packed in ZIPs, read only (MIT).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [build-dependencies]
 cc = "1"

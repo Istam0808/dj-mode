@@ -352,6 +352,10 @@ export const api = {
   deckCover(deck: number, trackId: number) {
     return invoke<ArrayBuffer>("deck_cover", { deck, trackId });
   },
+  /** The CD+G graphics of the deck's track (next to it or in its ZIP). */
+  deckCdg(deck: number, trackId: number) {
+    return invoke<ArrayBuffer>("deck_cdg", { deck, trackId });
+  },
   stemsGet() {
     return invoke<StemsInfo>("stems_get");
   },

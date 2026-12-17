@@ -37,6 +37,7 @@ pub mod stretch;
 pub mod stream;
 pub mod timecode;
 pub mod track;
+pub mod zipped;
 
 pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};

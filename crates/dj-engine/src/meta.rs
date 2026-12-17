@@ -25,6 +25,15 @@ pub struct TrackMeta {
     pub bitrate: Option<u32>,
 }
 
+/// The file's tags and properties; for a karaoke ZIP, its song's.
+fn tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
+    if crate::zipped::is_zip(path) {
+        let (bytes, _) = crate::zipped::read_song(path).ok()?;
+        return Probe::new(std::io::Cursor::new(bytes)).guess_file_type().ok()?.read().ok();
+    }
+    Probe::open(path).and_then(|p| p.read()).ok()
+}
+
 /// Read tags and audio properties. Never fails: a file without readable
 /// tags gets its file name as title.
 pub fn read_meta(path: &Path) -> TrackMeta {
@@ -33,7 +42,7 @@ pub fn read_meta(path: &Path) -> TrackMeta {
         ..Default::default()
     };
 
-    if let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) {
+    if let Some(tagged) = tagged(path) {
         let props = tagged.properties();
         meta.duration = props.duration().as_secs_f64();
         meta.bitrate = props.audio_bitrate();
@@ -71,7 +80,7 @@ pub fn read_meta(path: &Path) -> TrackMeta {
 /// the name has no dash). A leading track number ("03 ", "03. ") is dropped.
 /// The lyrics written in the tags, if any.
 pub fn read_lyrics(path: &Path) -> Option<String> {
-    let tagged = Probe::open(path).and_then(|p| p.read()).ok()?;
+    let tagged = tagged(path)?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     tag.get_string(ItemKey::Lyrics).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
@@ -79,7 +88,7 @@ pub fn read_lyrics(path: &Path) -> Option<String> {
 /// The front cover (or the first picture) in the tags: bytes and MIME type.
 pub fn read_cover(path: &Path) -> Option<(Vec<u8>, String)> {
     use lofty::picture::PictureType;
-    let tagged = Probe::open(path).and_then(|p| p.read()).ok()?;
+    let tagged = tagged(path)?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let pics = tag.pictures();
     let pic = pics.iter().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pics.first())?;
@@ -153,6 +162,9 @@ impl TagEdit {
 /// Write tags into the file (ID3v2, Vorbis comments, MP4 atoms… whatever
 /// the format keeps). Audio data is not touched.
 pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
+    if crate::zipped::is_zip(path) {
+        return Err("в архиве ZIP теги не меняются".into());
+    }
     let year = edit.parsed_year()?;
     let bpm = edit.parsed_bpm()?;
     let mut tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;

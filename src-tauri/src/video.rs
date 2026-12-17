@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use dj_engine::EngineSnapshot;
+use dj_engine::{zipped, EngineSnapshot};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -91,9 +91,11 @@ pub struct DeckMedia {
     pub artist: String,
     /// The file may hold a picture (the window finds out for sure).
     pub video: bool,
-    /// CD+G graphics next to the file.
+    /// CD+G graphics: the file next to the track, or the one in its ZIP
+    /// ("archive.zip#Song.cdg"). The window reads it with `deck_cdg`.
     pub cdg: Option<String>,
-    /// Lyrics: an .lrc next to the file, or the file's own lyrics tag.
+    /// Lyrics: an .lrc next to the file (or in its ZIP), or the song's own
+    /// lyrics tag.
     pub lyrics: Option<String>,
     pub cover: bool,
 }
@@ -155,14 +157,17 @@ pub fn sidecar(path: &Path, ext: &str) -> Option<PathBuf> {
 
 /// What the file at `path` offers besides its sound.
 pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMedia {
-    let lyrics = sidecar(path, "lrc").and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.trim().is_empty()).or_else(|| dj_engine::meta::read_lyrics(path));
+    let zip = zipped::is_zip(path);
+    let lrc = if zip { zipped::read_extra(path, "lrc").map(|b| String::from_utf8_lossy(&b).into_owned()) } else { sidecar(path, "lrc").and_then(|p| std::fs::read_to_string(p).ok()) };
+    let lyrics = lrc.filter(|s| !s.trim().is_empty()).or_else(|| dj_engine::meta::read_lyrics(path));
+    let cdg = if zip { zipped::extra_name(path, "cdg").map(|n| format!("{}#{n}", path.display())) } else { sidecar(path, "cdg").map(|p| p.to_string_lossy().into_owned()) };
     DeckMedia {
         track_id,
         path: path.to_string_lossy().into_owned(),
         title: title.to_string(),
         artist: artist.to_string(),
         video: has_ext(path, VIDEO_EXTENSIONS),
-        cdg: sidecar(path, "cdg").map(|p| p.to_string_lossy().into_owned()),
+        cdg,
         lyrics,
         cover: dj_engine::meta::read_cover(path).is_some(),
     }
@@ -172,12 +177,8 @@ pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMe
 /// windows read its picture.
 pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, title: &str, artist: &str) {
     let m = media_of(path, track_id, title, artist);
-    let scope = app.asset_protocol_scope();
     if m.video {
-        let _ = scope.allow_file(path);
-    }
-    if let Some(c) = &m.cdg {
-        let _ = scope.allow_file(c);
+        let _ = app.asset_protocol_scope().allow_file(path);
     }
     let st = app.state::<AppState>();
     if let Some(slot) = st.video.media.lock().unwrap().get_mut(deck) {
@@ -385,6 +386,27 @@ pub fn video_log(app: AppHandle, message: String) {
     let _ = app.emit("video-note", message);
 }
 
+/// The CD+G graphics of the track on `deck`: the file next to it, or the
+/// one in its ZIP.
+#[tauri::command]
+pub fn deck_cdg(state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<tauri::ipc::Response> {
+    check_deck(deck)?;
+    let path = {
+        let media = state.video.media.lock().unwrap();
+        let m = media.get(deck).ok_or("нет деки")?;
+        if m.track_id != track_id || m.cdg.is_none() {
+            return Err("нет графики CD+G".into());
+        }
+        PathBuf::from(&m.path)
+    };
+    let bytes = if zipped::is_zip(&path) {
+        zipped::read_extra(&path, "cdg")
+    } else {
+        sidecar(&path, "cdg").and_then(|p| std::fs::read(p).ok())
+    };
+    bytes.map(tauri::ipc::Response::new).ok_or_else(|| "графика CD+G не прочиталась".into())
+}
+
 /// The cover of the track on `deck`.
 #[tauri::command]
 pub fn deck_cover(state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<tauri::ipc::Response> {
@@ -429,6 +451,27 @@ mod tests {
         assert_eq!(m.lyrics.as_deref(), Some("[00:01.00]Hello\n"));
         assert!(!m.video && !m.cover);
         assert!(media_of(&dir.join("Clip.MOV"), 1, "", "").video);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn karaoke_files_in_a_zip() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("djmode-video-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Me - Song.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, data) in [("Song.mp3", &b"not really"[..]), ("Song.cdg", &[0u8; 24][..]), ("Song.lrc", &b"[00:01.00]Hello\n"[..])] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(data).unwrap();
+        }
+        z.finish().unwrap();
+        // A CD+G file next to the archive is not the archive's.
+        std::fs::write(dir.join("Me - Song.cdg"), [1u8; 24]).unwrap();
+        let m = media_of(&path, 7, "Song", "Me");
+        assert_eq!(m.cdg, Some(format!("{}#Song.cdg", path.display())));
+        assert_eq!(m.lyrics.as_deref(), Some("[00:01.00]Hello\n"));
+        assert!(!m.video && !m.cover);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
