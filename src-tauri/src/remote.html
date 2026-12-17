@@ -16,6 +16,7 @@
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}
 button{font:inherit;color:inherit;background:var(--raised);border:1px solid var(--line);border-radius:12px;padding:0;touch-action:manipulation;cursor:pointer}
 button:active{filter:brightness(1.35)}
+button:disabled{opacity:.4;filter:none}
 button.on{background:color-mix(in srgb,var(--deck) 26%,var(--raised));border-color:var(--deck);color:#fff}
 #app{display:flex;flex-direction:column;height:100%;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 header{display:flex;align-items:center;gap:8px;padding:10px 12px 6px}
@@ -87,6 +88,16 @@ h4{margin:6px 0 -2px;font-size:11px;font-weight:600;letter-spacing:.08em;text-tr
 .trk span{display:block;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trk button{width:38px;height:38px;font-weight:800;border-width:2px;border-color:var(--c,var(--line));color:var(--c,var(--text))}
 .empty-note{color:var(--muted);text-align:center;padding:24px 8px}
+.kara{background:var(--panel);border-radius:14px;border-left:4px solid #ff7ab8;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.kara[hidden]{display:none}
+.kara .now{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kara .now i{font-style:normal;color:#ff7ab8}
+.kara ol{margin:0;padding:0;list-style:none;color:var(--muted);font-size:14px}
+.kara ol[hidden]{display:none}
+.kara li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kara li b{color:var(--text);font-weight:600}
+.kara .row button{height:44px;font-size:14px}
+.trk button.sing{--c:#ff7ab8}
 nav{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);background:var(--panel);padding-bottom:env(safe-area-inset-bottom)}
 nav button{border:0;border-radius:0;background:none;height:56px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
 nav button i{font-style:normal;font-size:19px;line-height:1}
@@ -178,6 +189,14 @@ nav button.on i{color:var(--deck)}
     </section>
 
     <section id="tab-tracks" hidden>
+      <div class="kara" id="kara" hidden>
+        <div class="now" id="kara-now"></div>
+        <ol id="kara-next"></ol>
+        <div class="row">
+          <button data-tap="karaoke_next" id="kara-go">▶︎ Следующий певец</button>
+          <button data-tap="karaoke_skip" id="kara-stop">■ Закончить</button>
+        </div>
+      </div>
       <div class="search"><input id="q" type="search" placeholder="Поиск: название, артист, жанр" autocomplete="off" enterkeyhint="search"><button id="queue">Очередь Automix</button></div>
       <div class="list" id="list"></div>
     </section>
@@ -203,6 +222,7 @@ nav button.on i{color:var(--deck)}
 const COLORS = ["#35c8ff", "#ff9f2e", "#4ee6b0", "#ff6fa8"];
 const NAMES = "ABCD";
 const STORE = "djmode.remote.key";
+const SINGER = "djmode.remote.singer";
 const $ = (id) => document.getElementById(id);
 let key = null, ws = null, st = null, recvAt = 0, deck = 0, tab = "deck", erase = false;
 let everConnected = false, stopped = false, retryMs = 1000, built = { n: 0, pads: "" };
@@ -530,6 +550,7 @@ function render() {
       }
     }
   });
+  renderKaraoke();
   [...$("upads").children].forEach((b, i) => b.classList.toggle("lit", !!d.pads[i]));
   [...$("spads").children].forEach((b, i) => b.classList.toggle("lit", !!(st.sampler[i] && st.sampler[i].on)));
   const now = performance.now();
@@ -541,7 +562,41 @@ function render() {
   });
 }
 
+// The karaoke queue: who sings, who is next.
+function renderKaraoke() {
+  const k = st.karaoke;
+  $("kara").hidden = !k;
+  if (!k) return;
+  const song = (e) => e.title + (e.artist ? " — " + e.artist : "");
+  const who = (e) => e.singer || "без имени";
+  $("kara-now").replaceChildren();
+  if (k.now) {
+    const i = document.createElement("i");
+    i.textContent = k.now.starting ? "Начинается: " : "Поёт: ";
+    $("kara-now").append(i, who(k.now) + " — " + song(k.now));
+  } else {
+    $("kara-now").textContent = k.waiting ? "Сейчас никто не поёт" : "Очередь пуста";
+  }
+  const key = JSON.stringify(k.next);
+  if ($("kara-next")._key !== key) {
+    $("kara-next")._key = key;
+    $("kara-next").replaceChildren(...k.next.map((e, i) => {
+      const li = document.createElement("li");
+      const b = document.createElement("b");
+      b.textContent = i + 1 + ". " + who(e);
+      li.append(b, " — " + song(e) + (e.key ? ` (${e.key > 0 ? "+" : ""}${e.key})` : ""));
+      return li;
+    }));
+  }
+  $("kara-next").hidden = !k.next.length;
+  $("kara-go").disabled = !k.waiting || !!(k.now && k.now.starting);
+  $("kara-stop").disabled = !k.now;
+  const more = k.waiting - k.next.length;
+  $("kara-go").textContent = "▶︎ Следующий певец" + (more > 0 ? ` (ещё ${more})` : "");
+}
+
 // The time runs on between states.
+
 function frame() {
   requestAnimationFrame(frame);
   const d = cur();
@@ -605,6 +660,20 @@ function showTracks(tracks, empty) {
       add.title = "В очередь Automix";
       add.onclick = () => send({ t: "automix", p: t.p });
       row.append(add);
+    }
+    // Karaoke songs (and any song while karaoke is on) go to the singers' queue.
+    if (/\.zip$/i.test(t.p) || (st && st.karaoke)) {
+      const sing = document.createElement("button");
+      sing.textContent = "♪";
+      sing.className = "sing";
+      sing.title = "В очередь караоке";
+      sing.onclick = () => {
+        const name = prompt("Кто поёт «" + t.t + "»?", localStorage.getItem(SINGER) || "");
+        if (name == null) return;
+        localStorage.setItem(SINGER, name.trim());
+        send({ t: "karaoke", p: t.p, singer: name });
+      };
+      row.append(sing);
     }
     list.append(row);
   }

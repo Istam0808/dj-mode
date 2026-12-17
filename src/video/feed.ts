@@ -3,7 +3,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import type { DeckMedia, EngineSnapshot, VideoSettings } from "../lib/types";
+import type { DeckMedia, EngineSnapshot, KaraokeState, VideoSettings } from "../lib/types";
 
 export const DECKS = 4;
 
@@ -16,17 +16,20 @@ export interface VideoFeed {
   transitions: string[];
   effects: string[];
   visuals: string[];
+  /** The singers' queue, for the list between songs. */
+  karaoke: KaraokeState | null;
 }
 
 export const useVideo = create<VideoFeed>(() => ({
   ready: false,
-  settings: { mix: "audio", transition: "fade", fx: [], source: "visuals", visual: "rings", lyrics: true, titles: true },
+  settings: { mix: "audio", transition: "fade", fx: [], source: "visuals", visual: "rings", lyrics: true, titles: true, singers: true },
   open: false,
   manual: 0,
   media: Array.from({ length: DECKS }, () => null),
   transitions: [],
   effects: [],
   visuals: [],
+  karaoke: null,
 }));
 
 /** The latest engine status, for the picture (not React state). */
@@ -59,6 +62,8 @@ export function startVideoFeed(): Promise<void> {
     await listen<VideoSettings>("video-settings", (e) => useVideo.setState({ settings: e.payload }));
     await listen<boolean>("video-window", (e) => useVideo.setState({ open: e.payload }));
     await listen<number>("video-mix", (e) => useVideo.setState({ manual: e.payload }));
+    await listen<KaraokeState>("karaoke", (e) => useVideo.setState({ karaoke: e.payload }));
+    api.karaokeGet().then((karaoke) => useVideo.setState({ karaoke }), console.warn);
     const v = await api.videoGet();
     useVideo.setState({
       ready: true,

@@ -78,6 +78,8 @@ export interface VideoSettings {
   lyrics: boolean;
   /** Artist and title when a track takes over. */
   titles: boolean;
+  /** The next karaoke singers, between songs. */
+  singers: boolean;
 }
 
 /** What a deck's file offers besides its sound. */
@@ -222,6 +224,9 @@ export interface KaraokeEntry {
   path: string;
   /** Semitones up or down for the singer. */
   key: number;
+  /** The song's title and artist (from the library, else the file name). */
+  title: string;
+  artist: string;
 }
 
 export interface KaraokeSung {

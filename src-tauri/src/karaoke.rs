@@ -236,6 +236,9 @@ pub struct Runtime {
     pub karaoke: Karaoke,
     /// What the window was last told.
     shown: Option<Now>,
+    /// The queue as the database last gave it (for the scripts and the
+    /// phone, many times a second).
+    pub queue: Vec<KaraokeEntry>,
 }
 
 #[derive(Clone, Serialize)]
@@ -249,12 +252,20 @@ pub struct KaraokeState {
 }
 
 fn state_of(st: &AppState) -> KaraokeState {
+    let queue = st.db.karaoke_queue();
     let (settings, now) = {
-        let rt = st.karaoke.lock().unwrap();
+        let mut rt = st.karaoke.lock().unwrap();
+        rt.queue.clone_from(&queue);
         (rt.karaoke.settings, rt.karaoke.now())
     };
     let since = crate::library::now().saturating_sub(SUNG_HOURS * 3600);
-    KaraokeState { settings, queue: st.db.karaoke_queue(), now, sung: st.db.karaoke_sung(since) }
+    KaraokeState { settings, queue, now, sung: st.db.karaoke_sung(since) }
+}
+
+/// Who is singing and who is next (from the cached queue).
+pub fn glance(st: &AppState) -> (Option<Now>, Vec<KaraokeEntry>) {
+    let rt = st.karaoke.lock().unwrap();
+    (rt.karaoke.now(), rt.queue.clone())
 }
 
 /// Who sings the song on `deck`, if karaoke put it there.
@@ -366,9 +377,14 @@ pub fn karaoke_get(state: State<AppState>) -> KaraokeState {
 /// Put songs in the queue for `singer` (at the end, or `next` on top).
 #[tauri::command]
 pub fn karaoke_add(app: AppHandle, state: State<AppState>, paths: Vec<String>, singer: String, next: bool) -> Vec<i64> {
-    crate::lists::add_known(&app, &state, &paths);
-    let ids = state.db.karaoke_add(&singer, &paths, next);
-    changed(&app, &state);
+    add(&app, &state, &paths, &singer, next)
+}
+
+/// Put songs in the queue (see `karaoke_add`); also for the phone.
+pub fn add(app: &AppHandle, state: &AppState, paths: &[String], singer: &str, next: bool) -> Vec<i64> {
+    crate::lists::add_known(app, state, paths);
+    let ids = state.db.karaoke_add(singer, paths, next);
+    changed(app, state);
     ids
 }
 
@@ -422,8 +438,8 @@ pub fn sing(app: &AppHandle, state: &AppState, id: Option<i64>) -> CmdResult<()>
 
 /// For the scripts: someone singing, someone waiting.
 pub fn script_view(st: &AppState) -> crate::control::run::KaraokeView {
-    let singing = st.karaoke.lock().unwrap().karaoke.now().is_some();
-    crate::control::run::KaraokeView { singing, waiting: st.db.karaoke_queue().len() }
+    let rt = st.karaoke.lock().unwrap();
+    crate::control::run::KaraokeView { singing: rt.karaoke.now().is_some(), waiting: rt.queue.len() }
 }
 
 /// End the song now (or stop it starting).
@@ -448,7 +464,7 @@ mod tests {
     use super::*;
 
     fn entry(id: i64, key: i32) -> KaraokeEntry {
-        KaraokeEntry { id, singer: format!("Singer {id}"), path: format!("/k/{id}.zip"), key }
+        KaraokeEntry { id, singer: format!("Singer {id}"), path: format!("/k/{id}.zip"), key, ..KaraokeEntry::default() }
     }
 
     fn loaded(path: &str, playing: bool) -> DeckView {

@@ -459,6 +459,12 @@ fn handle(app: &AppHandle, phone: &Phone, v: Value) -> Vec<String> {
             crate::lists::items_changed(app, &st, id);
             note(if added > 0 { "Добавлено в очередь Automix" } else { "Уже в очереди Automix" })
         }
+        "karaoke" => {
+            let Some(t) = st.db.track(path) else { return note("Этого трека нет в библиотеке") };
+            let singer = crate::db::singer_name(v.get("singer").and_then(Value::as_str).unwrap_or(""));
+            crate::karaoke::add(app, &st, &[path.to_string()], &singer, false);
+            note(format!("Караоке: {} — {}", if singer.is_empty() { "без имени" } else { &singer }, title_of(&t)))
+        }
         _ => Vec::new(),
     }
 }
@@ -510,11 +516,30 @@ fn round(x: f64, places: i32) -> f64 {
     (x * m).round() / m
 }
 
+/// How many waiting singers the phone lists.
+const KARAOKE_NEXT: usize = 5;
+
+/// The karaoke queue for the phone: who sings, who is next; null when
+/// nobody sings and nobody waits.
+fn karaoke_json(st: &AppState) -> Value {
+    let (now, queue) = crate::karaoke::glance(st);
+    if now.is_none() && queue.is_empty() {
+        return Value::Null;
+    }
+    let entry = |e: &crate::db::KaraokeEntry| json!({ "singer": e.singer, "title": e.title, "artist": e.artist, "key": e.key });
+    json!({
+        "now": now.map(|n| { let mut v = entry(&n.entry); v["starting"] = json!(n.starting); v }),
+        "next": queue.iter().take(KARAOKE_NEXT).map(entry).collect::<Vec<_>>(),
+        "waiting": queue.len(),
+    })
+}
+
 /// Faders the page shows, per deck.
 const DECK_LEVELS: [&str; 7] = ["volume", "gain", "eq_high", "eq_mid", "eq_low", "filter", "tempo"];
 
 fn state(st: &AppState, snap: &EngineSnapshot) -> String {
     let n = st.remote.decks.load(Ordering::Relaxed).clamp(2, UI_DECKS);
+    let karaoke = karaoke_json(st);
     let slots = st.decks.lock().unwrap();
     let (sampler_bank, sampler_names) = crate::sampler::pad_names(&st.sampler.lock().unwrap());
     let recording = st.recorder.lock().unwrap().is_some();
@@ -579,6 +604,7 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
         "bank": sampler_bank,
         "sampler": sampler,
         "stemsOff": stems_off,
+        "karaoke": karaoke,
     })
     .to_string()
 }

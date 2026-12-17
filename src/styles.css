@@ -4898,6 +4898,67 @@ button.danger {
   color: #fff;
 }
 
+.vo-singers {
+  position: absolute;
+  right: 4%;
+  top: 16%;
+  max-width: 42%;
+  padding: 0.5em 0.8em 0.6em;
+  border-right: 0.18em solid #ff7ab8;
+  background: rgba(0, 0, 0, 0.6);
+  opacity: 0;
+  transform: translateX(0.6em);
+  transition:
+    opacity 0.6s,
+    transform 0.6s;
+}
+
+.vo-singers.on {
+  opacity: 1;
+  transform: none;
+}
+
+.vo-singers-head {
+  font-size: 0.6em;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ff7ab8;
+  margin-bottom: 0.3em;
+}
+
+.vo-singer-row {
+  margin-top: 0.35em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vo-singer-name {
+  font-size: 0.8em;
+  font-weight: 800;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vo-singer-row.first .vo-singer-name {
+  font-size: 1em;
+}
+
+.vo-singer-song {
+  font-size: 0.6em;
+  color: rgba(255, 255, 255, 0.7);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vo-singers-more {
+  margin-top: 0.4em;
+  font-size: 0.55em;
+  color: rgba(255, 255, 255, 0.6);
+}
+
 /* The output window. */
 html.video-window,
 html.video-window body,

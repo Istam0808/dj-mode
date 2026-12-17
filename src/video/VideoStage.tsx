@@ -10,6 +10,7 @@ export function VideoStage({ preview = false, onNote }: { preview?: boolean; onN
   const settings = useVideo((s) => s.settings);
   const media = useVideo((s) => s.media);
   const manual = useVideo((s) => s.manual);
+  const karaoke = useVideo((s) => s.karaoke);
   useEffect(() => {
     const st = new Stage(canvas.current!, overlay.current!, { preview });
     stage.current = st;
@@ -17,6 +18,7 @@ export function VideoStage({ preview = false, onNote }: { preview?: boolean; onN
     st.setSettings(v.settings);
     st.setMedia(v.media);
     st.setManual(v.manual);
+    st.setKaraoke(v.karaoke);
     return () => {
       st.destroy();
       stage.current = null;
@@ -28,6 +30,7 @@ export function VideoStage({ preview = false, onNote }: { preview?: boolean; onN
   useEffect(() => stage.current?.setSettings(settings), [settings]);
   useEffect(() => stage.current?.setMedia(media), [media]);
   useEffect(() => stage.current?.setManual(manual), [manual]);
+  useEffect(() => stage.current?.setKaraoke(karaoke), [karaoke]);
   return (
     <div className={`video-stage ${preview ? "preview" : ""}`}>
       <canvas ref={canvas} />

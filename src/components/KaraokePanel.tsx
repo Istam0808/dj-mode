@@ -65,7 +65,7 @@ export function KaraokePanel() {
             <p className="hint">Впишите имя певца и найдите песню выше — или выберите «В караоке» в меню трека, или перетащите трек на «Караоке» слева</p>
           </div>
         ) : (
-          queue.map((e, i) => <Row key={e.id} entry={e} index={i} queue={queue} byPath={byPath} sung={sungBy.get(e.singer) ?? 0} starting={!!now?.starting} />)
+          queue.map((e, i) => <Row key={e.id} entry={e} index={i} queue={queue} sung={sungBy.get(e.singer) ?? 0} starting={!!now?.starting} />)
         )}
       </div>
       {sung.length > 0 && (
@@ -156,14 +156,12 @@ function Row({
   entry,
   index,
   queue,
-  byPath,
   sung,
   starting,
 }: {
   entry: KaraokeEntry;
   index: number;
   queue: KaraokeEntry[];
-  byPath: Map<string, LibraryTrack>;
   sung: number;
   starting: boolean;
 }) {
@@ -174,7 +172,7 @@ function Row({
     setWas(entry.singer);
     setName(entry.singer);
   }
-  const song = songOf(entry.path, byPath);
+  const song = { title: entry.title, artist: entry.artist };
   const edit = (singer: string, key: number) => api.karaokeEdit(entry.id, singer, key).catch(fail);
   const commit = () => {
     if (name.trim() !== entry.singer) edit(name, entry.key);

@@ -139,9 +139,10 @@ pub fn run() {
             let settings = settings::load(&data);
             let mut automix = automix::Runtime::default();
             automix.automix.settings = settings.automix.cleaned();
+            let db = db::Db::open(&data);
             let mut karaoke = karaoke::Runtime::default();
             karaoke.karaoke.settings = settings.karaoke;
-            let db = db::Db::open(&data);
+            karaoke.queue = db.karaoke_queue();
             let sampler = sampler::SamplerState::load(&data);
             let sync = control::SyncSettings::load(&data);
             let folders = db.folders();

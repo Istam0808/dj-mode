@@ -42,6 +42,8 @@ pub struct VideoSettings {
     pub lyrics: bool,
     /// Artist and title for a few seconds when a track takes over.
     pub titles: bool,
+    /// The next singers of the karaoke queue, between songs.
+    pub singers: bool,
 }
 
 impl Default for VideoSettings {
@@ -54,6 +56,7 @@ impl Default for VideoSettings {
             visual: "rings".into(),
             lyrics: true,
             titles: true,
+            singers: true,
         }
     }
 }

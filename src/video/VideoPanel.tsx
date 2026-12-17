@@ -161,6 +161,10 @@ function VideoPanel() {
         <input type="checkbox" checked={s.titles} onChange={(e) => setVideo({ titles: e.target.checked })} />
         Исполнитель и название, когда трек выходит на экран
       </label>
+      <label className="video-check">
+        <input type="checkbox" checked={s.singers} onChange={(e) => setVideo({ singers: e.target.checked })} />
+        Караоке: следующие певцы на экране между песнями
+      </label>
       {note && <p className="video-note">{note}</p>}
     </div>
   );

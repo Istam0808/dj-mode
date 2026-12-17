@@ -2,7 +2,7 @@
 // lyrics and titles over it. Used by the output window and its preview.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
-import type { DeckMedia, DeckSnapshot, VideoSettings } from "../lib/types";
+import type { DeckMedia, DeckSnapshot, KaraokeState, VideoSettings } from "../lib/types";
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
 import { DECKS, deckFeed, deckPosition } from "./feed";
 import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
@@ -15,6 +15,8 @@ const COLORS: [number, number, number][] = [
   [0x4e, 0xe6, 0xb0],
   [0xff, 0x6f, 0xa8],
 ].map((c) => c.map((v) => v / 255) as [number, number, number]);
+/** How many waiting singers the screen lists. */
+const SINGERS = 5;
 /** How long a title stays up. */
 const TITLE_MS = 6000;
 
@@ -60,6 +62,9 @@ export class Stage {
   private nowEl: HTMLDivElement;
   private nextEl: HTMLDivElement;
   private titleEl: HTMLDivElement;
+  private singersEl: HTMLDivElement;
+  private karaoke: KaraokeState | null = null;
+  private singersKey = "";
   private shownLine = "";
   private titleKey = "";
   private titleUntil = 0;
@@ -76,6 +81,7 @@ export class Stage {
     this.nowEl = div(this.lyricsEl, "vo-now");
     this.nextEl = div(this.lyricsEl, "vo-next");
     this.titleEl = div(overlay, "vo-title");
+    this.singersEl = div(overlay, "vo-singers");
     canvas.addEventListener("webglcontextlost", this.lost);
     canvas.addEventListener("webglcontextrestored", this.restored);
     this.resize = new ResizeObserver(() => this.fitCanvas());
@@ -107,6 +113,10 @@ export class Stage {
 
   setManual(x: number) {
     this.manual = x;
+  }
+
+  setKaraoke(k: KaraokeState | null) {
+    this.karaoke = k;
   }
 
   setMedia(media: (DeckMedia | null)[]) {
@@ -471,6 +481,30 @@ export class Stage {
       }
     }
     this.titleEl.classList.toggle("on", set?.titles !== false && now < this.titleUntil);
+    this.drawSingers();
+  }
+
+  /** Between songs, who sings next (the karaoke queue). */
+  private drawSingers() {
+    const k = this.karaoke;
+    const show = this.settings?.singers !== false && !!k && !k.now && k.queue.length > 0;
+    if (show) {
+      const list = k.queue.slice(0, SINGERS);
+      const key = JSON.stringify([k.queue.length, list.map((e) => [e.singer, e.title, e.artist])]);
+      if (key !== this.singersKey) {
+        this.singersKey = key;
+        this.singersEl.replaceChildren();
+        div(this.singersEl, "vo-singers-head").textContent = "Следующие певцы";
+        list.forEach((e, i) => {
+          const row = div(this.singersEl, `vo-singer-row ${i === 0 ? "first" : ""}`);
+          div(row, "vo-singer-name").textContent = `${i + 1}. ${e.singer || "Без имени"}`;
+          div(row, "vo-singer-song").textContent = e.artist ? `${e.title} — ${e.artist}` : e.title;
+        });
+        const more = k.queue.length - list.length;
+        if (more > 0) div(this.singersEl, "vo-singers-more").textContent = `и ещё ${more}`;
+      }
+    }
+    this.singersEl.classList.toggle("on", show);
   }
 }
 

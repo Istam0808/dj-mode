@@ -91,7 +91,7 @@ pub const SINGER_CHARS: usize = 40;
 pub const KARAOKE_KEY: i32 = 6;
 
 /// A song waiting in the karaoke queue, and who sings it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KaraokeEntry {
     pub id: i64,
@@ -99,6 +99,10 @@ pub struct KaraokeEntry {
     pub path: String,
     /// Semitones up or down for the singer.
     pub key: i32,
+    /// The song's title and artist: from the library, else from the file
+    /// name.
+    pub title: String,
+    pub artist: String,
 }
 
 /// A song sung.
@@ -731,9 +735,18 @@ impl Db {
 }
 
 fn karaoke_queue(c: &Connection) -> rusqlite::Result<Vec<KaraokeEntry>> {
-    c.prepare("SELECT id, singer, path, key FROM karaoke ORDER BY pos, id")?
-        .query_map([], |r| Ok(KaraokeEntry { id: r.get(0)?, singer: r.get(1)?, path: r.get(2)?, key: r.get(3)? }))?
-        .collect()
+    c.prepare(
+        "SELECT k.id, k.singer, k.path, k.key, COALESCE(t.title, ''), COALESCE(t.artist, '')
+         FROM karaoke k LEFT JOIN tracks t ON t.path = k.path ORDER BY k.pos, k.id",
+    )?
+    .query_map([], |r| {
+        let mut e = KaraokeEntry { id: r.get(0)?, singer: r.get(1)?, path: r.get(2)?, key: r.get(3)?, title: r.get(4)?, artist: r.get(5)? };
+        if e.title.is_empty() {
+            (e.artist, e.title) = dj_engine::meta::names_from_file(Path::new(&e.path));
+        }
+        Ok(e)
+    })?
+    .collect()
 }
 
 fn list_paths(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
@@ -805,6 +818,11 @@ pub(crate) mod tests {
 
         let took = db.karaoke_take(a).unwrap();
         assert_eq!((took.singer.as_str(), took.path.as_str()), ("Anna Lee", "/k/one.zip"));
+        // Not in the library: the name comes from the file.
+        assert_eq!((took.artist.as_str(), took.title.as_str()), ("", "one"));
+        db.merge_folder("/k", &[track("/k/two.zip", "/k")]);
+        let two = db.karaoke_queue().into_iter().find(|e| e.id == b[0]).unwrap();
+        assert_eq!((two.artist.as_str(), two.title.as_str()), ("Artist", "Title /k/two.zip"), "from the library");
         assert!(db.karaoke_take(a).is_none());
         assert_eq!(order(&db), [b[1], b[0], first]);
         // Added at the end after moves: still last.
