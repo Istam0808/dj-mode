@@ -243,7 +243,7 @@ mod tests {
 
     fn check(format: Format) {
         let path = file(format);
-        let before = crate::decode::decode_file(&path).unwrap().samples;
+        let before = crate::decode::decode_file(&path).unwrap().to_vec();
         let edit = TagEdit {
             title: Some("Ночной рейс".into()),
             artist: Some("Kora".into()),
@@ -266,7 +266,7 @@ mod tests {
         write_tags(&path, &TagEdit { album: Some(String::new()), bpm: Some("124".into()), ..TagEdit::default() }).unwrap();
         let m = read_meta(&path);
         assert_eq!((m.title.as_str(), m.album.as_str(), m.bpm), ("Ночной рейс", "", Some(124.0)), "{format:?}");
-        let after = crate::decode::decode_file(&path).unwrap().samples;
+        let after = crate::decode::decode_file(&path).unwrap().to_vec();
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
         assert_eq!(before, after, "{format:?}: the audio is untouched");
     }

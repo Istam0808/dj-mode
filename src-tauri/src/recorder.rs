@@ -803,9 +803,9 @@ mod tests {
             let t = dj_engine::decode::decode_file(&dir.join(name)).unwrap();
             assert!((total as f64 / 48000.0 - start).abs() < 1e-9, "{name} starts where the last ended");
             if total == 0 {
-                assert!((t.samples[0] - 0.01).abs() < 0.001, "begins at the first sound: {}", t.samples[0]);
+                assert!((t.as_slice().unwrap()[0] - 0.01).abs() < 0.001, "begins at the first sound: {}", t.as_slice().unwrap()[0]);
             }
-            total += t.frames;
+            total += t.frames();
         }
         assert_eq!(total, tone);
         assert_eq!(done.bytes, parts.iter().map(|p| std::fs::metadata(dir.join(&p.0)).unwrap().len()).sum::<u64>());
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(done.error, None);
         let parts = session.parts.lock().unwrap().clone();
         assert_eq!(parts, [("mix - 01.wav".to_string(), 0.0), ("mix - 02 - Bob - Two live.wav".to_string(), 15.0)]);
-        let frames: Vec<usize> = parts.iter().map(|p| dj_engine::decode::decode_file(&dir.join(&p.0)).unwrap().frames).collect();
+        let frames: Vec<usize> = parts.iter().map(|p| dj_engine::decode::decode_file(&dir.join(&p.0)).unwrap().frames()).collect();
         assert_eq!(frames, [15_000, 15_000]);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -884,7 +884,7 @@ mod tests {
         let t = dj_engine::decode::decode_file(&dir.join("mix.wav")).unwrap();
         // All of it arrived at once, so only the last ~60 ms is kept (live,
         // a backlog is skipped to keep the voice close).
-        let voiced = t.samples.iter().filter(|v| (*v - 0.25).abs() < 0.01).count() / 2;
+        let voiced = t.as_slice().unwrap().iter().filter(|v| (*v - 0.25).abs() < 0.01).count() / 2;
         assert!((2000..4000).contains(&voiced), "the voice is in the file: {voiced} frames");
         std::fs::remove_dir_all(&dir).ok();
     }

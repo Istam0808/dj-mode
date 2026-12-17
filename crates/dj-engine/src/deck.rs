@@ -267,7 +267,7 @@ impl Deck {
     }
 
     fn frames_len(&self) -> f64 {
-        self.track.as_ref().map(|t| t.frames as f64).unwrap_or(0.0)
+        self.track.as_ref().map(|t| t.frames() as f64).unwrap_or(0.0)
     }
 
     pub fn pos_secs(&self) -> f64 {
@@ -1180,6 +1180,9 @@ impl Deck {
             }
             self.stem_gains = self.stem_to;
         }
+        if track.is_streamed() {
+            self.keep_near(&track);
+        }
         let src = Source::new(&track, parts.as_deref(), self.stem_gains);
         let base = track.sample_rate as f64 / self.out_sr;
         // The record decides the speed, or the tempo fader and pitch bend.
@@ -1188,7 +1191,7 @@ impl Deck {
         let frames = out.len() / 2;
         let spin = self.spin_speed(frames);
         let speed = normal * spin;
-        let end = track.frames as f64;
+        let end = track.frames() as f64;
         let lp = self.active_loop();
         let tsr = track.sample_rate as f64;
         let beat_len = self.beat_len();
@@ -1253,6 +1256,25 @@ impl Deck {
             self.render_varispeed(&src, out, base * speed, end);
         }
         beat
+    }
+
+    /// A track played from disk: keep what this deck plays, what the track
+    /// would be at under a slip action, and its cue points in memory.
+    fn keep_near(&self, track: &Track) {
+        track.touch_head(self.pos);
+        for g in [&self.slip_ghost, &self.roll_ghost].into_iter().flatten() {
+            track.touch_head(g.pos);
+        }
+        track.touch_mark(self.cue);
+        for &c in self.hot_cues.iter().flatten() {
+            track.touch_mark(c);
+        }
+        for &(a, _) in self.saved_loops.iter().flatten() {
+            track.touch_mark(a);
+        }
+        if let Some(a) = self.loop_in {
+            track.touch_mark(a);
+        }
     }
 
     /// Channel strip: gain, EQ, filter knob, effects.

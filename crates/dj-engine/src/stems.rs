@@ -25,7 +25,7 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use crate::track::Track;
+use crate::track::{Track, View};
 
 pub const STEMS: usize = 5;
 /// In order: vocal, melody, bass, kick, hi-hat.
@@ -40,8 +40,8 @@ const TIME_REACH: isize = 10;
 /// Bins either side for the median across frequency.
 const FREQ_REACH: usize = 15;
 /// Longer tracks (DJ mixes) are not split: a part takes as much memory as
-/// half the track.
-pub const MAX_SECS: f64 = 20.0 * 60.0;
+/// half the track, and these play from disk anyway.
+pub const MAX_SECS: f64 = crate::track::STREAM_AFTER_SECS;
 
 pub struct Stems {
     /// The track these come from.
@@ -79,7 +79,7 @@ pub const ALL_ON: Gains = [1.0; STEMS];
 
 /// A track as a deck reads it: the track itself, or its parts mixed.
 pub(crate) struct Source<'a> {
-    pub track: &'a Track,
+    view: View<'a>,
     /// The parts, what each adds over the rest, and the level of the rest.
     mix: Option<(&'a Stems, [f32; KEPT], f32)>,
 }
@@ -88,17 +88,17 @@ impl<'a> Source<'a> {
     /// The parts are used only if they belong to `track` and some are not
     /// fully on.
     pub fn new(track: &'a Track, stems: Option<&'a Stems>, gains: Gains) -> Source<'a> {
-        let mix = stems.filter(|s| s.track_id == track.id && s.frames == track.frames && gains != ALL_ON).map(|s| {
+        let mix = stems.filter(|s| s.track_id == track.id && s.frames == track.frames() && gains != ALL_ON).map(|s| {
             let rest = gains[HIHAT];
             (s, std::array::from_fn(|k| gains[k] - rest), rest)
         });
-        Source { track, mix }
+        Source { view: track.view(), mix }
     }
 
     /// Stereo frame `i`, or silence outside the track.
     #[inline]
     pub fn frame(&self, i: isize) -> (f32, f32) {
-        let (l, r) = self.track.frame(i);
+        let (l, r) = self.view.frame(i);
         let Some((s, w, rest)) = self.mix else { return (l, r) };
         if i < 0 || i as usize >= s.frames {
             return (0.0, 0.0);
@@ -172,7 +172,7 @@ impl Params {
 /// Split `track`, on up to `threads` threads. `None` if cancelled.
 pub fn separate(track: &Track, threads: usize, job: &Job) -> Option<Stems> {
     let p = Params::new(track.sample_rate);
-    let frames = track.frames;
+    let frames = track.frames();
     let mut data: [Vec<i16>; KEPT] = std::array::from_fn(|_| vec![0i16; frames * 2]);
     if frames > 0 {
         let seg = frames.div_ceil(threads.clamp(1, 64)).max(p.hop);
@@ -231,6 +231,7 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
     let mut tmp = vec![0.0f32; width.max(2 * FREQ_REACH + 1)];
     let mut masks = vec![[0.0f32; KEPT]; bins];
     let norm = 0.5 / n as f32;
+    let view = track.view();
     let range = centres(p, x0, x1);
     let (first, last) = (*range.start(), *range.end());
     for g in first - TIME_REACH..=last + TIME_REACH {
@@ -240,7 +241,7 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
         // Spectrum of frame g: both channels in one transform.
         let start = g * hop as isize - (n / 2) as isize;
         for (i, z) in buf.iter_mut().enumerate() {
-            let (l, r) = track.frame(start + i as isize);
+            let (l, r) = view.frame(start + i as isize);
             *z = Complex32::new(l * p.window[i], r * p.window[i]);
         }
         fwd.process_with_scratch(&mut buf, &mut scratch);
@@ -394,7 +395,7 @@ mod tests {
         let stems = separate(&track, 3, &job).unwrap();
         assert_eq!(job.progress(), 1.0);
         let all: Vec<Vec<f32>> = (0..STEMS).map(|k| stems.render(&track, k)).collect();
-        let worst = (0..track.samples.len()).map(|j| (all.iter().map(|s| s[j]).sum::<f32>() - track.samples[j]).abs()).fold(0.0, f32::max);
+        let worst = (0..track.as_slice().unwrap().len()).map(|j| (all.iter().map(|s| s[j]).sum::<f32>() - track.as_slice().unwrap()[j]).abs()).fold(0.0, f32::max);
         assert!(worst < 2e-4, "{worst}");
         // All on: the track itself, untouched.
         let src = Source::new(&track, Some(&stems), ALL_ON);
@@ -439,7 +440,7 @@ mod tests {
     fn parts_of_another_track_are_not_used() {
         let (_, track) = parts(1.0);
         let stems = separate(&track, 2, &Job::default()).unwrap();
-        let other = Track::new(SR, track.samples.clone());
+        let other = Track::new(SR, track.to_vec());
         let mut g = ALL_ON;
         g[0] = 0.0;
         assert!(Source::new(&other, Some(&stems), g).mix.is_none());

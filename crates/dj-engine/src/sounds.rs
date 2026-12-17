@@ -330,14 +330,14 @@ mod tests {
         assert_eq!(sounds.len(), crate::SAMPLER_PADS);
         for s in &sounds {
             let t = &s.track;
-            assert!(t.samples.iter().all(|x| x.is_finite()), "{}", s.name);
-            let peak = t.samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(t.as_slice().unwrap().iter().all(|x| x.is_finite()), "{}", s.name);
+            let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
             assert!((peak - PEAK).abs() < 0.02, "{} peaks at {peak}", s.name);
             assert!((0.3..5.0).contains(&t.duration()), "{}", s.name);
             // Silent at both ends (no clicks), with energy in between.
-            assert_eq!(t.samples[0], 0.0, "{}", s.name);
-            assert_eq!(t.samples[t.samples.len() - 1], 0.0, "{}", s.name);
-            let rms = (t.samples.iter().map(|x| x * x).sum::<f32>() / t.samples.len() as f32).sqrt();
+            assert_eq!(t.as_slice().unwrap()[0], 0.0, "{}", s.name);
+            assert_eq!(t.as_slice().unwrap()[t.as_slice().unwrap().len() - 1], 0.0, "{}", s.name);
+            let rms = (t.as_slice().unwrap().iter().map(|x| x * x).sum::<f32>() / t.as_slice().unwrap().len() as f32).sqrt();
             assert!(rms > 0.03, "{} rms {rms}", s.name);
         }
     }

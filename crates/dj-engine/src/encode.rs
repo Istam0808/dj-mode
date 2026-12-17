@@ -742,12 +742,12 @@ mod tests {
         assert!(size >= counted && size - counted <= (FLAC_BLOCK * 2 * 4 + 64) as u64, "{size} vs {counted}");
         let t = decode_file(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!((t.sample_rate, t.frames), (48000, frames));
+        assert_eq!((t.sample_rate, t.frames()), (48000, frames));
 
         // Bit exact: the same quantiser gives the same integers back.
         let mut q = Quantizer::new(bits);
         let full = (1i64 << (bits - 1)) as f64;
-        for (i, (&x, &y)) in input.iter().zip(&t.samples).enumerate() {
+        for (i, (&x, &y)) in input.iter().zip(t.as_slice().unwrap()).enumerate() {
             let want = q.sample(x) as i64;
             let got = (y as f64 * full).round() as i64;
             assert_eq!(got, want, "sample {i} ({:?}, {bits} bit)", format);
@@ -794,14 +794,14 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(t.sample_rate, 48000);
         // Encoders pad the start and the end a little.
-        assert!((t.frames as i64 - frames as i64).abs() < 4096, "{:?}: {} frames", format, t.frames);
+        assert!((t.frames() as i64 - frames as i64).abs() < 4096, "{:?}: {} frames", format, t.frames());
         // (An .m4a reserves room for its index up front.)
         let header = if format == Format::Aac { 64 * 1024 } else { 0 };
         let kbps = size.saturating_sub(header) as f64 * 8.0 / 2.0 / 1000.0;
         assert!(kbps > 40.0 && kbps < 400.0, "{:?}: {kbps} kbit/s", format);
         assert!(estimate > 0, "a size to show");
         // The tone is there, left and right opposite.
-        let mid = &t.samples[48000..48000 + 2000];
+        let mid = &t.as_slice().unwrap()[48000..48000 + 2000];
         let peak = mid.iter().step_by(2).fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak - 0.5).abs() < 0.08, "{:?}: peak {peak}", format);
         assert!(mid.chunks_exact(2).all(|f| (f[0] + f[1]).abs() < 0.08), "{:?}: channels", format);

@@ -367,7 +367,7 @@ mod tests {
         let t = crate::decode::decode_file(&dir.join("a.ogg")).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(t.sample_rate, 44100);
-        assert!((t.frames as f64 / 44100.0 - 3.0).abs() < 0.1, "{} s", t.frames as f64 / 44100.0);
+        assert!((t.frames() as f64 / 44100.0 - 3.0).abs() < 0.1, "{} s", t.frames() as f64 / 44100.0);
     }
 
     fn tone(hz: f64, rate: u32, secs: f64) -> Vec<f32> {
@@ -427,7 +427,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let t = t.unwrap();
         assert_eq!(t.sample_rate, 48000);
-        assert!(t.frames as f64 / 48000.0 > 1.5, "{} s", t.frames as f64 / 48000.0);
+        assert!(t.frames() as f64 / 48000.0 > 1.5, "{} s", t.frames() as f64 / 48000.0);
         assert!(CastEncoder::new(CastFormat::Ogg, 50000, 128, None).is_err());
     }
 
@@ -472,9 +472,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let t = t.unwrap();
         assert_eq!(t.sample_rate, 48000);
-        let secs = t.frames as f64 / 48000.0;
+        let secs = t.frames() as f64 / 48000.0;
         assert!((1.3..2.0).contains(&secs), "{secs} s");
-        let peak = t.samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.2, "{peak}");
     }
 }

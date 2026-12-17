@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
-use dj_engine::analysis::analyze;
-use dj_engine::decode::{decode_file_cancellable, DecodeError};
+use dj_engine::analysis::{analyze, Analysis, Waveform};
+use dj_engine::decode::{self, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
     AudioConfig, Beatgrid, ColorFx, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, XfAssign,
@@ -314,8 +314,9 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             let meta = read_meta(&p);
             let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
 
-            let track = match decode_file_cancellable(&p, &|| !current()) {
-                Ok(t) => Arc::new(t),
+            // Playable as soon as its first moments are decoded.
+            let loading = match decode::open(&p, &|| !current()) {
+                Ok(l) => l,
                 // Another track was loaded meanwhile; nothing to report.
                 Err(DecodeError::Cancelled) => return,
                 Err(e) => {
@@ -327,6 +328,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             if !current() {
                 return;
             }
+            let track = loading.track().clone();
             let track_id = track.id;
             let duration = track.duration();
             st.engine.deck(deck, DeckCmd::Load(track.clone()));
@@ -349,63 +351,86 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
             crate::sampler::track_loaded(&app, &loaded_path);
 
-            let (analysis, waveform) = match cache::load(&st.paths.cache, &p) {
-                Some(hit) => hit,
-                None => {
-                    let res = analyze(&track);
-                    cache::store(&st.paths.cache, &p, &res.0, &res.1);
-                    res
+            // A track analysed before gets its grid and waveform right away,
+            // while the rest of it decodes.
+            let cached = cache::load(&st.paths.cache, &p);
+            if let Some((analysis, waveform)) = &cached {
+                if !analyzed(&app, deck, generation, track_id, &p, &path, analysis.clone(), waveform.clone()) {
+                    return;
                 }
-            };
-            drop(track);
-            if !current() {
-                return;
             }
-
-            // A grid set by hand wins over the detected one.
-            let edited = cues::load_grid(&st.paths.data, &p);
-            let grid = edited.or(analysis.grid);
-
-            // Default cue: the first audible beat.
-            let auto_cue = Some(match grid {
-                Some(g) => {
-                    let t = g.nearest_beat(analysis.first_sound);
-                    if t < 0.0 { t + g.beat_len() } else { t }
+            match loading.finish(&|| !current()) {
+                Ok(()) => {}
+                Err(DecodeError::Cancelled) => return,
+                Err(e) => log::warn!("deck {deck}: decoding stopped: {e}"),
+            }
+            if track.is_streamed() {
+                log::info!("deck {deck}: {:.0} min track plays from disk", track.duration() / 60.0);
+            }
+            if cached.is_none() {
+                let (analysis, waveform) = analyze(&track);
+                cache::store(&st.paths.cache, &p, &analysis, &waveform);
+                drop(track);
+                if !analyzed(&app, deck, generation, track_id, &p, &path, analysis, waveform) {
+                    return;
                 }
-                None => analysis.first_sound,
-            });
-            st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue });
-
-            let (key, camelot) = crate::library::track_key(&st.paths.data, &p, &analysis);
-            let event = DeckAnalyzed {
-                deck,
-                track_id,
-                bpm: grid.map(|g| g.bpm),
-                first_beat: grid.map(|g| g.first_beat),
-                grid_edited: edited.is_some(),
-                key: key.clone(),
-                camelot: camelot.clone(),
-                waveform_rate: waveform.rate,
-                loudness_db: analysis.loudness_db,
-            };
-            {
-                let mut decks = st.decks.lock().unwrap();
-                let slot = &mut decks[deck];
-                slot.analysis = Some(analysis.clone());
-                slot.waveform = Some(Arc::new(waveform));
-            }
-            let _ = app.emit("deck-analyzed", event);
-
-            // Keep the browser's BPM / key columns in step.
-            let bpm = grid.map(|g| g.bpm);
-            if let Some(t) = st.db.set_analysis(&path, bpm, key, camelot) {
-                let _ = app.emit("library-track-updated", t);
             }
 
             crate::stems::track_loaded(&app, deck, generation);
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Give the deck its grid, key and waveform (and the browser its BPM and
+/// key). False if another track was loaded meanwhile.
+#[allow(clippy::too_many_arguments)]
+fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Path, path: &str, analysis: Analysis, waveform: Waveform) -> bool {
+    let st = app.state::<AppState>();
+    if st.decks.lock().unwrap()[deck].generation != generation {
+        return false;
+    }
+
+    // A grid set by hand wins over the detected one.
+    let edited = cues::load_grid(&st.paths.data, p);
+    let grid = edited.or(analysis.grid);
+
+    // Default cue: the first audible beat.
+    let auto_cue = Some(match grid {
+        Some(g) => {
+            let t = g.nearest_beat(analysis.first_sound);
+            if t < 0.0 { t + g.beat_len() } else { t }
+        }
+        None => analysis.first_sound,
+    });
+    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue });
+
+    let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
+    let event = DeckAnalyzed {
+        deck,
+        track_id,
+        bpm: grid.map(|g| g.bpm),
+        first_beat: grid.map(|g| g.first_beat),
+        grid_edited: edited.is_some(),
+        key: key.clone(),
+        camelot: camelot.clone(),
+        waveform_rate: waveform.rate,
+        loudness_db: analysis.loudness_db,
+    };
+    {
+        let mut decks = st.decks.lock().unwrap();
+        let slot = &mut decks[deck];
+        slot.analysis = Some(analysis);
+        slot.waveform = Some(Arc::new(waveform));
+    }
+    let _ = app.emit("deck-analyzed", event);
+
+    // Keep the browser's BPM / key columns in step.
+    let bpm = grid.map(|g| g.bpm);
+    if let Some(t) = st.db.set_analysis(path, bpm, key, camelot) {
+        let _ = app.emit("library-track-updated", t);
+    }
+    true
 }
 
 #[derive(Clone, Serialize)]

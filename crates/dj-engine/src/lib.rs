@@ -29,6 +29,7 @@ mod metronome;
 pub mod sampler;
 pub mod sounds;
 pub mod stems;
+pub mod spill;
 mod status;
 pub mod stretch;
 pub mod stream;

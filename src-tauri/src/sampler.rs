@@ -528,9 +528,9 @@ pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: 
         .name("sampler-record".into())
         .spawn(move || {
             let sr = track.sample_rate as f64;
-            let b = ((end * sr).round() as usize).min(track.frames);
+            let b = ((end * sr).round() as usize).min(track.frames());
             let a = ((start * sr).round() as usize).min(b);
-            let samples = track.samples[a * 2..b * 2].to_vec();
+            let samples = track.copy(a, b);
             drop(track);
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             let path = dir.join(format!("rec-{stamp}.wav"));
@@ -730,12 +730,13 @@ pub async fn sampler_peaks(state: State<'_, AppState>, bank: usize, pad: usize, 
 }
 
 fn peaks(t: &Track, points: usize) -> Vec<f32> {
-    let per = (t.frames as f64 / points as f64).max(1.0);
+    let frames = t.frames();
+    let per = (frames as f64 / points as f64).max(1.0);
     (0..points)
         .map(|i| {
-            let a = ((i as f64 * per) as usize).min(t.frames);
-            let b = (((i + 1) as f64 * per) as usize).clamp(a, t.frames);
-            t.samples[a * 2..b * 2].iter().fold(0.0f32, |m, v| m.max(v.abs())).min(1.0)
+            let a = ((i as f64 * per) as usize).min(frames);
+            let b = (((i + 1) as f64 * per) as usize).clamp(a, frames);
+            t.copy(a, b).iter().fold(0.0f32, |m, v| m.max(v.abs())).min(1.0)
         })
         .collect()
 }
@@ -863,9 +864,9 @@ mod tests {
         write_wav(&path, 48000, &samples).unwrap();
         let t = decode_file(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!((t.sample_rate, t.frames), (48000, 4800));
-        assert!((t.samples[201] + 0.25).abs() < 1e-3);
-        assert!((t.samples[200] - samples[200]).abs() < 1e-3);
+        assert_eq!((t.sample_rate, t.frames()), (48000, 4800));
+        assert!((t.as_slice().unwrap()[201] + 0.25).abs() < 1e-3);
+        assert!((t.as_slice().unwrap()[200] - samples[200]).abs() < 1e-3);
     }
 
     #[test]

@@ -142,6 +142,9 @@ pub fn run() {
                 }
             }
 
+            // Long tracks play from temporary files here.
+            dj_engine::spill::set_dir(app.path().app_cache_dir()?.join("stream"));
+
             app.manage(AppState {
                 engine,
                 decks: Mutex::new((0..UI_DECKS).map(|_| DeckSlot::default()).collect()),

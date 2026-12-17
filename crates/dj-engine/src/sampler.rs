@@ -172,7 +172,7 @@ impl Voice {
         let up = 1.0 / (FADE_IN_SECS * out_sr);
         let down = 1.0 / (FADE_OUT_SECS * out_sr);
         let dv = (vol - self.vol) / n.max(1) as f32;
-        let samples = &self.sample.samples;
+        let view = self.sample.view();
         for f in out.chunks_exact_mut(2) {
             if self.gain < self.target {
                 self.gain = (self.gain + up).min(self.target);
@@ -184,10 +184,10 @@ impl Voice {
                 let i = self.pos as usize;
                 let frac = (self.pos - i as f64) as f32;
                 let j = if ((i + 1) as f64) < hi { i + 1 } else if self.looping { lo as usize } else { i };
-                let (a, b) = (i * 2, j * 2);
+                let ((al, ar), (bl, br)) = (view.frame(i as isize), view.frame(j as isize));
                 let g = self.gain * self.vol;
-                f[0] += (samples[a] + (samples[b] - samples[a]) * frac) * g;
-                f[1] += (samples[a + 1] + (samples[b + 1] - samples[a + 1]) * frac) * g;
+                f[0] += (al + (bl - al) * frac) * g;
+                f[1] += (ar + (br - ar) * frac) * g;
             }
             self.pos += step;
             if self.pos >= hi {
@@ -260,7 +260,7 @@ impl Sampler {
                 let s = sanitize(settings);
                 if let Some(v) = &mut p.voice {
                     v.looping = s.mode == SampleMode::Loop;
-                    let (lo, hi) = s.span(v.sample.frames);
+                    let (lo, hi) = s.span(v.sample.frames());
                     v.lo = lo;
                     v.hi = hi;
                     if !(lo..hi).contains(&v.pos) {
@@ -324,7 +324,7 @@ impl Sampler {
         let Some(sample) = &p.sample else { return };
         let s = p.settings;
         let looping = s.mode == SampleMode::Loop;
-        let (lo, hi) = s.span(sample.frames);
+        let (lo, hi) = s.span(sample.frames());
         let (mut beat_frames, mut pos) = (0.0, lo);
         if let (true, Some(bpm)) = (looping, s.bpm) {
             let secs = (hi - lo) / sample.sample_rate.max(1) as f64;
