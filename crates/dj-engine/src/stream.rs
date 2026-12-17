@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use sys_encode::{Codec, StreamEncoder};
 use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
+use crate::resample::{common_rate, Resampler};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CastFormat {
@@ -55,66 +57,14 @@ impl CastFormat {
     }
 }
 
-/// The rate a stream goes out at for audio running at `rate`: as it is up
-/// to 48 kHz, halved or quartered above to 32, 44.1 or 48 kHz (from 88.2,
-/// 96, 176.4, 192…), since the encoders and most players stop at 48.
-/// `None`: no simple way there.
-pub fn stream_rate(rate: u32) -> Option<u32> {
-    if rate == 0 {
-        return None;
-    }
-    if rate <= 48000 {
-        return Some(rate);
-    }
-    [2, 4].into_iter().find(|d| rate.is_multiple_of(*d) && matches!(rate / d, 32000 | 44100 | 48000)).map(|d| rate / d)
-}
-
-/// Brings the rate down by a whole factor: a windowed-sinc low-pass, and
-/// every `factor`-th sample of it.
-struct Decimator {
-    factor: usize,
-    taps: Vec<f32>,
-    /// Per channel: what the filter still needs, then the new input.
-    buf: [Vec<f32>; 2],
-}
-
-impl Decimator {
-    fn new(factor: usize) -> Decimator {
-        let n = 48 * factor + 1;
-        let m = (n - 1) as f64 / 2.0;
-        // Just under the new Nyquist.
-        let fc = 0.46 / factor as f64;
-        let mut taps: Vec<f32> = (0..n)
-            .map(|i| {
-                let x = i as f64 - m;
-                let sinc = if x == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x) };
-                let w = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
-                (sinc * (0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos())) as f32
-            })
-            .collect();
-        let sum: f32 = taps.iter().sum();
-        taps.iter_mut().for_each(|t| *t /= sum);
-        Decimator { factor, buf: [vec![0.0; n - 1], vec![0.0; n - 1]], taps }
-    }
-
-    /// Interleaved stereo in, at the lower rate out.
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        for f in input.chunks_exact(2) {
-            self.buf[0].push(f[0]);
-            self.buf[1].push(f[1]);
-        }
-        let n = self.taps.len();
-        let mut pos = 0;
-        while pos + n <= self.buf[0].len() {
-            for c in 0..2 {
-                let x = &self.buf[c][pos..pos + n];
-                out.push(x.iter().zip(&self.taps).map(|(a, b)| a * b).sum());
-            }
-            pos += self.factor;
-        }
-        for b in &mut self.buf {
-            b.drain(..pos);
-        }
+/// The rate a stream goes out at for audio at `rate`: 44.1 or 48 kHz from
+/// higher rates (listeners and servers expect them), and what AAC and MP3
+/// take; Ogg keeps rates up to 48 kHz as they are.
+pub fn stream_rate(format: CastFormat, rate: u32) -> u32 {
+    match format.codec() {
+        Some(codec) => codec.rate_for(rate),
+        None if rate <= 48000 => rate,
+        None => common_rate(rate),
     }
 }
 
@@ -162,7 +112,8 @@ pub struct CastEncoder {
     sample_rate: u32,
     kbps: u32,
     inner: Inner,
-    down: Option<Decimator>,
+    /// To the stream's rate, if the audio's is another.
+    down: Option<Resampler>,
     lower: Vec<f32>,
     /// What a listener joining now gets first (Ogg: this stream's headers).
     header: Vec<u8>,
@@ -187,13 +138,15 @@ impl CastEncoder {
     /// For audio at `audio_rate` (the stream goes out at `stream_rate` of
     /// it). `title`: artist and title for the first Ogg stream's comments.
     pub fn new(format: CastFormat, audio_rate: u32, kbps: u32, title: Option<(&str, &str)>) -> io::Result<CastEncoder> {
-        let sample_rate = stream_rate(audio_rate)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, format!("поток не получить из {audio_rate} Гц — выберите 44,1 или 48 кГц в настройках звука")))?;
+        if audio_rate == 0 {
+            return Err(io::Error::other("no sample rate"));
+        }
+        let sample_rate = stream_rate(format, audio_rate);
         let inner = match format.codec() {
             None => Inner::Ogg(Box::new(Ogg { enc: None, pages: Pages::default(), planar: [Vec::new(), Vec::new()], rng: 0x9e37_79b9 })),
             Some(codec) => Inner::System(StreamEncoder::new(codec, sample_rate, kbps)?),
         };
-        let down = (sample_rate != audio_rate).then(|| Decimator::new((audio_rate / sample_rate) as usize));
+        let down = (sample_rate != audio_rate).then(|| Resampler::new(audio_rate, sample_rate));
         let mut e = CastEncoder { format, sample_rate, kbps, inner, down, lower: Vec::new(), header: Vec::new() };
         if let Inner::Ogg(_) = e.inner {
             let mut first = Vec::new();
@@ -370,51 +323,19 @@ mod tests {
         assert!((t.frames() as f64 / 44100.0 - 3.0).abs() < 0.1, "{} s", t.frames() as f64 / 44100.0);
     }
 
-    fn tone(hz: f64, rate: u32, secs: f64) -> Vec<f32> {
-        (0..(secs * rate as f64) as usize)
-            .flat_map(|i| {
-                let x = (2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin() as f32 * 0.5;
-                [x, x]
-            })
-            .collect()
-    }
-
-    fn rms(x: &[f32]) -> f32 {
-        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
-    }
-
     #[test]
     fn high_rates_come_down_to_44_or_48() {
-        assert_eq!(stream_rate(48000), Some(48000));
-        assert_eq!(stream_rate(32000), Some(32000));
-        assert_eq!(stream_rate(96000), Some(48000));
-        assert_eq!(stream_rate(88200), Some(44100));
-        assert_eq!(stream_rate(192000), Some(48000));
-        assert_eq!(stream_rate(176400), Some(44100));
-        assert_eq!(stream_rate(64000), Some(32000));
-        assert_eq!(stream_rate(50000), None);
-        // Music passes, and what can't be at 48 kHz is gone (no aliases).
-        for (rate, factor) in [(96000, 2), (192000, 4)] {
-            let mut d = Decimator::new(factor);
-            let mut low = Vec::new();
-            for c in tone(1000.0, rate, 1.0).chunks(2 * 1111) {
-                d.process(c, &mut low);
-            }
-            let frames = (low.len() / 2) as i64;
-            assert!(frames > 47500 && frames <= 48000, "{frames} frames");
-            let r = rms(&low[2000..]);
-            assert!((r - 0.3536).abs() < 0.01, "1 kHz at {rate}: rms {r}");
-            // Still 1 kHz: 2000 sign changes a second (past the filter's start).
-            let left: Vec<f32> = low.iter().step_by(2).skip(1000).copied().collect();
-            let crossings = left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f64;
-            let want = 2000.0 * left.len() as f64 / 48000.0;
-            assert!((crossings - want).abs() < 4.0, "{crossings} sign changes, not {want}");
-            let mut d = Decimator::new(factor);
-            let mut high = Vec::new();
-            d.process(&tone(30000.0, rate, 0.5), &mut high);
-            let r = rms(&high[2000..]);
-            assert!(r < 0.0035, "30 kHz at {rate}: rms {r}, should be −40 dB or less");
-        }
+        use CastFormat::*;
+        assert_eq!(stream_rate(Ogg, 48000), 48000);
+        assert_eq!(stream_rate(Ogg, 32000), 32000);
+        assert_eq!(stream_rate(Ogg, 96000), 48000);
+        assert_eq!(stream_rate(Ogg, 88200), 44100);
+        assert_eq!(stream_rate(Ogg, 176400), 44100);
+        assert_eq!(stream_rate(Ogg, 64000), 48000);
+        assert_eq!(stream_rate(Mp3, 32000), 32000);
+        assert_eq!(stream_rate(Aac, 32000), 48000);
+        assert_eq!(stream_rate(Aac, 22050), 44100);
+        assert_eq!(stream_rate(Aac, 192000), 48000);
         // The encoder takes 96 kHz audio and streams at 48.
         let mut e = CastEncoder::new(CastFormat::Ogg, 96000, 128, None).unwrap();
         assert_eq!(e.sample_rate(), 48000);
@@ -428,7 +349,10 @@ mod tests {
         let t = t.unwrap();
         assert_eq!(t.sample_rate, 48000);
         assert!(t.frames() as f64 / 48000.0 > 1.5, "{} s", t.frames() as f64 / 48000.0);
-        assert!(CastEncoder::new(CastFormat::Ogg, 50000, 128, None).is_err());
+        // Any rate makes a stream.
+        let e = CastEncoder::new(CastFormat::Ogg, 50000, 128, None).unwrap();
+        assert_eq!(e.sample_rate(), 48000);
+        assert!(CastEncoder::new(CastFormat::Ogg, 0, 128, None).is_err());
     }
 
     #[test]
@@ -452,11 +376,20 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn aac_stream_plays() {
+        aac_stream(48000, 48000);
+        // AAC takes 44.1 or 48 kHz: other rates are converted.
+        aac_stream(88200, 44100);
+        aac_stream(32000, 48000);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn aac_stream(audio: u32, stream: u32) {
         assert!(CastFormat::Aac.available());
-        let mut e = CastEncoder::new(CastFormat::Aac, 48000, 128, None).unwrap();
+        let mut e = CastEncoder::new(CastFormat::Aac, audio, 128, None).unwrap();
+        assert_eq!(e.sample_rate(), stream);
         assert!(e.header().is_empty());
         let mut out = Vec::new();
-        for c in music(2.0, 48000).chunks(2 * 777) {
+        for c in music(2.0, audio).chunks(2 * 777) {
             e.encode(c, &mut out).unwrap();
         }
         assert!(!e.retitle("a", "b", &mut out).unwrap(), "the server carries AAC titles");
@@ -465,14 +398,14 @@ mod tests {
         for _ in 0..20 {
             at += ((out[at + 3] as usize & 3) << 11) | ((out[at + 4] as usize) << 3) | (out[at + 5] as usize >> 5);
         }
-        let dir = std::env::temp_dir().join(format!("djmode-cast-aac-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("djmode-cast-aac-{audio}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.aac"), &out[at..]).unwrap();
         let t = crate::decode::decode_file(&dir.join("a.aac"));
         std::fs::remove_dir_all(&dir).ok();
         let t = t.unwrap();
-        assert_eq!(t.sample_rate, 48000);
-        let secs = t.frames() as f64 / 48000.0;
+        assert_eq!(t.sample_rate, stream);
+        let secs = t.frames() as f64 / stream as f64;
         assert!((1.3..2.0).contains(&secs), "{secs} s");
         let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.2, "{peak}");

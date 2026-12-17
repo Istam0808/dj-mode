@@ -651,12 +651,6 @@ pub fn record_start(app: AppHandle, state: State<AppState>, stamp: String) -> Cm
     if !s.format.available() {
         return Err(format!("Формат {} на этой системе не пишется — выберите другой в настройках записи", s.format.extension()));
     }
-    if matches!(s.format, Format::Aac | Format::Mp3) && !matches!(snap.sample_rate, 44100 | 48000) {
-        return Err(format!(
-            "AAC и MP3 пишутся при 44,1 или 48 кГц, а звук идёт на {} Гц: поменяйте частоту в настройках звука или формат записи",
-            snap.sample_rate
-        ));
-    }
     let dir = folder(&app, &s)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Папка для записи недоступна: {e}"))?;
     let ext = s.format.extension();

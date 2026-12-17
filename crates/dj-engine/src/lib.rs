@@ -26,6 +26,7 @@ mod input;
 mod keylock;
 pub mod meta;
 mod metronome;
+pub mod resample;
 pub mod sampler;
 pub mod sounds;
 pub mod stems;

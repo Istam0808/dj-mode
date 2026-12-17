@@ -713,7 +713,7 @@ fn run(app: AppHandle, session: Arc<Session>, mut mic: Option<LiveInput>) {
             // (The last error stays on show while trying again.)
             let last = session.state.lock().unwrap().1.clone();
             session.set_state(if session.bytes.load(Relaxed) == 0 { "connecting" } else { "retrying" }, last);
-            match connect(&s, s.format, stream_rate(rate).unwrap_or(rate)) {
+            match connect(&s, s.format, stream_rate(s.format, rate)) {
                 Ok(c) => {
                     outlet = Some(Outlet::Server(c));
                     // Each connection starts a stream of its own (headers first),
@@ -882,16 +882,10 @@ pub fn broadcast_start(app: AppHandle, state: State<AppState>) -> CmdResult<()> 
         return Err(p);
     }
     let snap = state.engine.snapshot();
-    if !snap.running {
+    if !snap.running || snap.sample_rate == 0 {
         return Err("Нет звука: сначала откройте аудиоустройство".into());
     }
-    // Above 48 kHz the stream goes out at half or a quarter of the rate.
-    let Some(rate) = stream_rate(snap.sample_rate) else {
-        return Err(format!("Из {} Гц поток не получить — выберите 44,1 или 48 кГц в настройках звука", snap.sample_rate));
-    };
-    if s.format != CastFormat::Ogg && !matches!(rate, 44100 | 48000) && !(s.format == CastFormat::Mp3 && rate == 32000) {
-        return Err(format!("{} работает на 44,1 или 48 кГц, а звук идёт на {} Гц — выберите Ogg Vorbis или другую частоту", format_name(s.format), snap.sample_rate));
-    }
+    // (Other rates are converted to 44.1 or 48 kHz for the stream.)
     let (hub, links) = if s.target == Target::Direct {
         let hub = Hub::start((IpAddr::from([0, 0, 0, 0]), s.port), &s, s.format).map_err(|e| {
             if e.kind() == io::ErrorKind::AddrInUse {

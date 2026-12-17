@@ -30,6 +30,19 @@ impl Codec {
     pub fn supports_rate(self, sample_rate: u32) -> bool {
         matches!(sample_rate, 44100 | 48000) || (self == Codec::Mp3 && sample_rate == 32000)
     }
+
+    /// The rate to encode audio at `sample_rate` at: its own if the
+    /// encoder takes it, else 44.1 kHz for its family (22.05, 88.2,
+    /// 176.4…) and 48 kHz for the rest. The caller converts.
+    pub fn rate_for(self, sample_rate: u32) -> u32 {
+        if self.supports_rate(sample_rate) {
+            sample_rate
+        } else if sample_rate.is_multiple_of(11025) {
+            44100
+        } else {
+            48000
+        }
+    }
 }
 
 /// Interleaved stereo `f32` in, a compressed file out.

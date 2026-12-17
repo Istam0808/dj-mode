@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
 use sys_encode::Codec;
+
+use crate::resample::Resampler;
 use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
 use serde::{Deserialize, Serialize};
@@ -112,10 +114,17 @@ pub fn create_with(path: &Path, format: Format, bits: u32, quality: Quality, sam
         Format::Mp3 => Some(Codec::Mp3),
         _ => None,
     };
+    if sample_rate == 0 {
+        return Err(io::Error::other("no sample rate"));
+    }
     if let Some(codec) = codec {
         let kbps = quality.kbps(format);
-        let enc = sys_encode::Encoder::create(path, codec, sample_rate, kbps)?;
-        return Ok(Box::new(SysWriter { enc, frames: 0, bytes_per_frame: kbps as f64 * 125.0 / sample_rate as f64 }));
+        // These encoders take only some rates: others are converted first.
+        let rate = codec.rate_for(sample_rate);
+        let enc = sys_encode::Encoder::create(path, codec, rate, kbps)?;
+        let resampler = (rate != sample_rate).then(|| Resampler::new(sample_rate, rate));
+        let bytes_per_frame = kbps as f64 * 125.0 / sample_rate as f64;
+        return Ok(Box::new(SysWriter { enc, resampler, buf: Vec::new(), frames: 0, bytes_per_frame }));
     }
     let file = BufWriter::with_capacity(1 << 20, File::create(path)?);
     Ok(match format {
@@ -128,6 +137,9 @@ pub fn create_with(path: &Path, format: Format, bits: u32, quality: Quality, sam
 /// The system's AAC or MP3 encoder.
 struct SysWriter {
     enc: sys_encode::Encoder,
+    /// To a rate the encoder takes, if the audio's is not one.
+    resampler: Option<Resampler>,
+    buf: Vec<f32>,
     frames: u64,
     /// For the size estimate: the encoder keeps its own counts.
     bytes_per_frame: f64,
@@ -135,7 +147,14 @@ struct SysWriter {
 
 impl MixWriter for SysWriter {
     fn write(&mut self, frames: &[f32]) -> io::Result<()> {
-        self.enc.write(frames)?;
+        match &mut self.resampler {
+            Some(r) => {
+                self.buf.clear();
+                r.process(frames, &mut self.buf);
+                self.enc.write(&self.buf)?;
+            }
+            None => self.enc.write(frames)?,
+        }
         self.frames += frames.len() as u64 / 2;
         Ok(())
     }
@@ -143,7 +162,13 @@ impl MixWriter for SysWriter {
         (self.frames as f64 * self.bytes_per_frame) as u64
     }
     fn finish(self: Box<Self>) -> io::Result<()> {
-        self.enc.finish()
+        let mut w = *self;
+        if let Some(r) = &mut w.resampler {
+            w.buf.clear();
+            r.flush(&mut w.buf);
+            w.enc.write(&w.buf)?;
+        }
+        w.enc.finish()
     }
 }
 
@@ -774,16 +799,15 @@ mod tests {
         assert_eq!(mono, t.mono());
     }
 
-    fn lossy_round_trip(format: Format, quality: Quality) {
-        let dir = std::env::temp_dir().join(format!("djmode-enc-{}-{}", format.extension(), std::process::id()));
+    fn lossy_round_trip(format: Format, quality: Quality, rate: u32) {
+        let dir = std::env::temp_dir().join(format!("djmode-enc-{}-{rate}-{}", format.extension(), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("t.{}", format.extension()));
-        let frames = 48000 * 2;
-        let input: Vec<f32> = (0..frames).flat_map(|i| {
-            let x = (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5;
+        let input: Vec<f32> = (0..rate as usize * 2).flat_map(|i| {
+            let x = (i as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin() as f32 * 0.5;
             [x, -x]
         }).collect();
-        let mut w = create_with(&path, format, 16, quality, 48000).unwrap();
+        let mut w = create_with(&path, format, 16, quality, rate).unwrap();
         for chunk in input.chunks(2 * 1234) {
             w.write(chunk).unwrap();
         }
@@ -792,30 +816,81 @@ mod tests {
         let size = std::fs::metadata(&path).unwrap().len();
         let t = decode_file(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(t.sample_rate, 48000);
-        // Encoders pad the start and the end a little.
+        // AAC and MP3 at a rate their encoders take.
+        let out = match format {
+            Format::Aac => Codec::Aac.rate_for(rate),
+            Format::Mp3 => Codec::Mp3.rate_for(rate),
+            _ => rate,
+        };
+        assert_eq!(t.sample_rate, out, "{format:?} from {rate} Hz");
+        // Two seconds still (encoders pad the start and the end a little).
+        let frames = out as usize * 2;
         assert!((t.frames() as i64 - frames as i64).abs() < 4096, "{:?}: {} frames", format, t.frames());
         // (An .m4a reserves room for its index up front.)
         let header = if format == Format::Aac { 64 * 1024 } else { 0 };
         let kbps = size.saturating_sub(header) as f64 * 8.0 / 2.0 / 1000.0;
-        assert!(kbps > 40.0 && kbps < 400.0, "{:?}: {kbps} kbit/s", format);
+        // (A pure tone takes far fewer bits than music, and an .m4a this
+        // small may not fill its reserved room: the bit rate itself is
+        // checked on noise.)
+        assert!(kbps < 400.0, "{format:?} from {rate} Hz, {quality:?}: {kbps} kbit/s");
         assert!(estimate > 0, "a size to show");
-        // The tone is there, left and right opposite.
-        let mid = &t.as_slice().unwrap()[48000..48000 + 2000];
+        // The tone is there, left and right opposite, still at 440 Hz.
+        let mid = &t.as_slice().unwrap()[out as usize..out as usize + 2 * out as usize / 2];
         let peak = mid.iter().step_by(2).fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak - 0.5).abs() < 0.08, "{:?}: peak {peak}", format);
         assert!(mid.chunks_exact(2).all(|f| (f[0] + f[1]).abs() < 0.08), "{:?}: channels", format);
+        let left: Vec<f32> = mid.iter().step_by(2).copied().collect();
+        let crossings = left.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        assert!((crossings as i64 - 440).abs() <= 2, "{format:?} from {rate} Hz: {crossings} sign changes in half a second");
     }
 
     #[test]
     fn ogg_round_trips() {
-        lossy_round_trip(Format::Ogg, Quality::Mid);
+        lossy_round_trip(Format::Ogg, Quality::Mid, 48000);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn aac_round_trips() {
-        lossy_round_trip(Format::Aac, Quality::High);
+        lossy_round_trip(Format::Aac, Quality::High, 48000);
+    }
+
+    /// The bit rate is the one asked for (on noise: a pure tone takes the
+    /// encoder far less), from a rate it takes or from one it doesn't.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn aac_bit_rate_follows_the_quality() {
+        let dir = std::env::temp_dir().join(format!("djmode-aac-rate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for rate in [44100u32, 96000] {
+            for q in [Quality::Low, Quality::Mid, Quality::High] {
+                let path = dir.join(format!("n{rate}.m4a"));
+                let mut seed = 1u32;
+                let noise: Vec<f32> = (0..rate as usize * 4)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.3
+                    })
+                    .collect();
+                let mut w = create_with(&path, Format::Aac, 16, q, rate).unwrap();
+                w.write(&noise).unwrap();
+                w.finish().unwrap();
+                // (An .m4a reserves room for its index up front.)
+                let kbps = (std::fs::metadata(&path).unwrap().len() - 64 * 1024) as f64 * 8.0 / 2.0 / 1000.0;
+                let want = q.kbps(Format::Aac) as f64;
+                assert!((kbps / want - 1.0).abs() < 0.2, "{rate} Hz, {q:?}: {kbps:.0} kbit/s, not {want}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Audio at rates the encoder does not take is converted first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn aac_is_written_from_any_rate() {
+        for rate in [96000, 88200, 192000, 22050, 32000] {
+            lossy_round_trip(Format::Aac, Quality::Mid, rate);
+        }
     }
 
     #[test]
