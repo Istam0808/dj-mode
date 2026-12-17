@@ -98,6 +98,8 @@ pub struct DeckMedia {
     /// lyrics tag.
     pub lyrics: Option<String>,
     pub cover: bool,
+    /// Who sings it, when karaoke put it on the deck.
+    pub singer: Option<String>,
 }
 
 struct Fade {
@@ -170,13 +172,15 @@ pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMe
         cdg,
         lyrics,
         cover: dj_engine::meta::read_cover(path).is_some(),
+        singer: None,
     }
 }
 
 /// A track is on the deck (load thread): find what it offers and let the
 /// windows read its picture.
 pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, title: &str, artist: &str) {
-    let m = media_of(path, track_id, title, artist);
+    let mut m = media_of(path, track_id, title, artist);
+    m.singer = crate::karaoke::singer_on(&app.state::<AppState>(), deck, &m.path);
     if m.video {
         let _ = app.asset_protocol_scope().allow_file(path);
     }

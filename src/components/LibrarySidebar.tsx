@@ -50,6 +50,7 @@ export function LibrarySidebar() {
   const source = useStore((s) => s.source);
   const lists = useStore((s) => s.lists);
   const automixOn = useStore((s) => !!s.automix?.on);
+  const karaoke = useStore((s) => s.karaoke);
   const days = useStore((s) => s.historyDays);
   const scanning = useStore((s) => s.scanning);
   const dragging = useStore((s) => s.drag != null);
@@ -190,6 +191,39 @@ export function LibrarySidebar() {
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const listButton = (l: ListView) =>
+    editing === l.id ? (
+      <RenameBox
+        key={l.id}
+        name={l.name}
+        onDone={(name) => {
+          setEditing(null);
+          if (name && name !== l.name) api.listRename(l.id, name).catch(fail);
+        }}
+      />
+    ) : (
+      <button
+        key={l.id}
+        data-list={l.id}
+        className={`folder list-item ${l.kind} ${same(source, { kind: "list", id: l.id }) ? "on" : ""}`}
+        onClick={() => openSource({ kind: "list", id: l.id })}
+        onDoubleClick={() => l.kind === "playlist" && setEditing(l.id)}
+        onContextMenu={(e) => listMenu(e, l)}
+        title={
+          l.kind === "sidelist"
+            ? "Треки на потом. Сюда попадают и загруженные, но не сыгранные"
+            : l.kind === "automix"
+              ? "Очередь Automix: играет сверху вниз, сыгранные уходят из очереди"
+              : l.name
+        }
+      >
+        <span className="folder-icon">{l.kind === "sidelist" ? "◧" : l.kind === "automix" ? "⇄" : "≡"}</span>
+        <span className="list-name">{l.name}</span>
+        {l.kind === "automix" && automixOn && <span className="live-dot" title="Automix играет" />}
+        <span className="count">{l.count || ""}</span>
+      </button>
+    );
+
   return (
     <aside className={`folders ${dragging ? "dropping" : ""}`}>
       <button className={`folder ${source.kind === "all" ? "on" : ""}`} onClick={() => openSource({ kind: "all" })}>
@@ -237,39 +271,19 @@ export function LibrarySidebar() {
           +
         </button>
       </div>
-      {lists.filter((l) => l.kind !== "filter").map((l) =>
-        editing === l.id ? (
-          <RenameBox
-            key={l.id}
-            name={l.name}
-            onDone={(name) => {
-              setEditing(null);
-              if (name && name !== l.name) api.listRename(l.id, name).catch(fail);
-            }}
-          />
-        ) : (
-          <button
-            key={l.id}
-            data-list={l.id}
-            className={`folder list-item ${l.kind} ${same(source, { kind: "list", id: l.id }) ? "on" : ""}`}
-            onClick={() => openSource({ kind: "list", id: l.id })}
-            onDoubleClick={() => l.kind === "playlist" && setEditing(l.id)}
-            onContextMenu={(e) => listMenu(e, l)}
-            title={
-              l.kind === "sidelist"
-                ? "Треки на потом. Сюда попадают и загруженные, но не сыгранные"
-                : l.kind === "automix"
-                  ? "Очередь Automix: играет сверху вниз, сыгранные уходят из очереди"
-                  : l.name
-            }
-          >
-            <span className="folder-icon">{l.kind === "sidelist" ? "◧" : l.kind === "automix" ? "⇄" : "≡"}</span>
-            <span className="list-name">{l.name}</span>
-            {l.kind === "automix" && automixOn && <span className="live-dot" title="Automix играет" />}
-            <span className="count">{l.count || ""}</span>
-          </button>
-        ),
-      )}
+      {lists.filter((l) => l.kind === "automix" || l.kind === "sidelist").map(listButton)}
+      <button
+        data-karaoke
+        className={`folder list-item karaoke ${source.kind === "karaoke" ? "on" : ""}`}
+        onClick={() => openSource({ kind: "karaoke" })}
+        title="Очередь певцов: имя, песня, тональность"
+      >
+        <span className="folder-icon">♪</span>
+        <span className="list-name">Караоке</span>
+        {karaoke?.now && !karaoke.now.starting && <span className="live-dot" title="Сейчас поёт певец" />}
+        <span className="count">{karaoke?.queue.length || ""}</span>
+      </button>
+      {lists.filter((l) => l.kind === "playlist").map(listButton)}
 
       <div className="side-head">
         <button className="side-toggle" onClick={() => setSmartOpen(!smartOpen)}>

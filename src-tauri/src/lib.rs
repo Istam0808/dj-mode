@@ -9,6 +9,7 @@ mod cues;
 mod control;
 mod db;
 mod import;
+mod karaoke;
 mod library;
 mod lists;
 mod net;
@@ -77,6 +78,7 @@ pub struct AppState {
     /// Play history: what each deck has been heard playing.
     pub watch: Mutex<Vec<lists::DeckWatch>>,
     pub automix: Mutex<automix::Runtime>,
+    pub karaoke: Mutex<karaoke::Runtime>,
     /// Keys, pads and controllers.
     pub control: Mutex<control::Runtime>,
     /// MIDI devices (their ports; the mapping is in `control`).
@@ -137,6 +139,8 @@ pub fn run() {
             let settings = settings::load(&data);
             let mut automix = automix::Runtime::default();
             automix.automix.settings = settings.automix.cleaned();
+            let mut karaoke = karaoke::Runtime::default();
+            karaoke.karaoke.settings = settings.karaoke;
             let db = db::Db::open(&data);
             let sampler = sampler::SamplerState::load(&data);
             let sync = control::SyncSettings::load(&data);
@@ -164,6 +168,7 @@ pub fn run() {
                 analyzing: Mutex::new(None),
                 watch: Mutex::new(Vec::new()),
                 automix: Mutex::new(automix),
+                karaoke: Mutex::new(karaoke),
                 control: Mutex::new(control::Runtime::load(&data)),
                 midi: control::midi::Midi::default(),
                 clock: control::clock::Clock::new(sync.clock),
@@ -199,6 +204,7 @@ pub fn run() {
                 remote::tick(&handle, &snapshot);
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
+                karaoke::tick(&handle, &snapshot);
                 video::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
@@ -237,6 +243,15 @@ pub fn run() {
             automix::automix_add,
             automix::transition_get,
             automix::transition_set,
+            karaoke::karaoke_get,
+            karaoke::karaoke_add,
+            karaoke::karaoke_edit,
+            karaoke::karaoke_move,
+            karaoke::karaoke_remove,
+            karaoke::karaoke_clear,
+            karaoke::karaoke_sing,
+            karaoke::karaoke_skip,
+            karaoke::karaoke_settings,
             control::control_key,
             control::control_keys_up,
             control::control_pad,

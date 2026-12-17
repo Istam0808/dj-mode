@@ -175,7 +175,7 @@ fn track_end(d: &DeckView) -> f64 {
 }
 
 /// Crossfader side of a deck: A left, B right.
-fn side(deck: usize) -> f32 {
+pub(crate) fn side(deck: usize) -> f32 {
     if deck.is_multiple_of(2) {
         -1.0
     } else {
@@ -536,17 +536,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
                 st.control.lock().unwrap().world.mirror.note_deck(deck, &crate::commands::DeckAction::SetEq { band: 0, value: v });
                 let _ = app.emit("automix-mixer", MixerMoved { crossfader: None, bass: Some((deck, v)) });
             }
-            Action::Crossfader(x) => {
-                st.engine.mixer(MixerCmd::Crossfader(x));
-                st.control.lock().unwrap().world.mirror.note_mixer(&crate::commands::MixerAction::Crossfader(x));
-                // The window's fader follows, a little coarser.
-                let mut rt = st.automix.lock().unwrap();
-                if (x - rt.shown_xf).abs() >= 0.01 || x.abs() == 1.0 && x != rt.shown_xf {
-                    rt.shown_xf = x;
-                    drop(rt);
-                    let _ = app.emit("automix-mixer", MixerMoved { crossfader: Some(x), bass: None });
-                }
-            }
+            Action::Crossfader(x) => crossfader(app, &st, x),
             Action::Dequeue(path) => dequeue(app, &st, queue, &path),
             Action::Skip(path) => {
                 dequeue(app, &st, queue, &path);
@@ -559,6 +549,35 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     if changed {
         let _ = app.emit("automix", state);
     }
+}
+
+/// Move the crossfader for Automix (or karaoke): the engine, the
+/// controllers' mirror and the window's fader.
+pub(crate) fn crossfader(app: &AppHandle, st: &AppState, x: f32) {
+    st.engine.mixer(MixerCmd::Crossfader(x));
+    st.control.lock().unwrap().world.mirror.note_mixer(&crate::commands::MixerAction::Crossfader(x));
+    // The window's fader follows, a little coarser.
+    let mut rt = st.automix.lock().unwrap();
+    if (x - rt.shown_xf).abs() >= 0.01 || x.abs() == 1.0 && x != rt.shown_xf {
+        rt.shown_xf = x;
+        drop(rt);
+        let _ = app.emit("automix-mixer", MixerMoved { crossfader: Some(x), bass: None });
+    }
+}
+
+/// Start Automix, if it is not on and its queue has something to play.
+pub(crate) fn start(st: &AppState) -> bool {
+    let Some(id) = st.db.automix_list() else { return false };
+    let mut rt = st.automix.lock().unwrap();
+    if rt.automix.on {
+        return true;
+    }
+    rt.head = st.db.list_paths(id).into_iter().next();
+    if rt.head.is_none() {
+        return false;
+    }
+    rt.automix.start();
+    true
 }
 
 /// Take a file out of the Automix queue.

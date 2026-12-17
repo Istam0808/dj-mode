@@ -23,6 +23,7 @@ import type {
   EngineSnapshot,
   AnalyzeProgress,
   HistoryDay,
+  KaraokeState,
   Library,
   LibraryTrack,
   ListView,
@@ -189,7 +190,9 @@ export type Source =
   /** A built-in smart folder (filters.ts SMART id, "genre:…", "decade:…"). */
   | { kind: "smart"; id: string }
   /** A smart folder the DJ made (a list of kind "filter"). */
-  | { kind: "filter"; id: number };
+  | { kind: "filter"; id: number }
+  /** The karaoke singers' queue. */
+  | { kind: "karaoke" };
 
 /** Quick filters above the track list. */
 export interface QuickFilters {
@@ -253,6 +256,7 @@ interface State {
     | { kind: "transition"; from: string; to: string }
     | null;
   automix: AutomixState | null;
+  karaoke: KaraokeState | null;
   sort: { key: SortKey; desc: boolean };
   /** The row the keyboard moves from (the last one clicked). */
   selected: string | null;
@@ -416,6 +420,7 @@ export const useStore = create<State>()((set, get) => ({
   quick: { bpm: false, key: false, fresh: false },
   editing: null,
   automix: null,
+  karaoke: null,
   sort: { key: "artist", desc: false },
   selected: null,
   selection: [],
@@ -753,6 +758,8 @@ export async function startBridge() {
     }
   });
   await listen<string>("automix-skipped", (e) => useStore.getState().notify(`Automix пропустил: ${e.payload}`));
+  await listen<KaraokeState>("karaoke", (e) => useStore.setState({ karaoke: e.payload }));
+  await listen<string>("karaoke-problem", (e) => useStore.getState().notify(`Караоке: ${e.payload}`));
   await listen("history-changed", async () => {
     useStore.setState({ historyDays: await api.historyDays() });
     const s = useStore.getState();
@@ -763,6 +770,7 @@ export async function startBridge() {
   api.lists().then((lists) => useStore.setState({ lists }), console.warn);
   api.historyDays().then((historyDays) => useStore.setState({ historyDays }), console.warn);
   api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
+  api.karaokeGet().then((karaoke) => useStore.setState({ karaoke }), console.warn);
   api.midiDevices().then((midiDevices) => useStore.setState({ midiDevices }), console.warn);
   api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
   api

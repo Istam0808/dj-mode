@@ -176,6 +176,7 @@ const VARS: &str = "Переменные";
 const SYNC: &str = "Синхронизация";
 const STEMS: &str = "Стемы";
 const VIDEO: &str = "Видео";
+const KARAOKE: &str = "Караоке";
 
 /// Video effects, as the window has them.
 pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
@@ -249,6 +250,8 @@ pub static VERBS: &[Verb] = &[
     g("video", Sig::Switch, VIDEO, "Окно видео: открыть / закрыть (video on / off)"),
     g("video_fx", Sig::WordSwitch(VIDEO_FX), VIDEO, "Видеоэффект: video_fx strobe; video_fx negative off. Эффекты: negative, mono, blur, strobe, shake, boom, mirror"),
     g("video_transition", Sig::Bare, VIDEO, "Видеопереход на другую сторону за 2 с (видеокроссфейдер, режим «вручную»)"),
+    g("karaoke_next", Sig::Bare, KARAOKE, "Следующий певец из очереди караоке (горит, когда в очереди кто-то есть)"),
+    g("karaoke_skip", Sig::Bare, KARAOKE, "Закончить песню певца сейчас (горит, пока поют)"),
     Verb { name: "video_crossfader", sig: Sig::Level, range: (0.0, 100.0), per: 100.0, global: true, group: VIDEO, help: "Видеокроссфейдер 0 (левая сторона)…100 (правая), в режиме «вручную»" },
     g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
     g("shift", Sig::Bare, VARS, "Shift, пока держишь (условие: if shift then …)"),
@@ -287,6 +290,8 @@ pub static QUERIES: &[QueryDef] = &[
     q("sandbox", false, "идёт Sandbox"),
     q("broadcast", false, "идёт трансляция"),
     q("video", false, "открыто окно видео"),
+    q("karaoke", false, "поёт певец из очереди караоке"),
+    q("karaoke_waiting", false, "в очереди караоке есть певцы"),
     q("shift", false, "зажат Shift"),
     q("held", true, "кнопку держали дольше (held 500ms, по умолчанию 0,5 с) — решается при отпускании"),
     q("hotcue", true, "хот-кью N стоит"),

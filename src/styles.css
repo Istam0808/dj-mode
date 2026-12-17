@@ -4880,6 +4880,12 @@ button.danger {
   transform: none;
 }
 
+.vo-singer {
+  font-size: 0.8em;
+  font-weight: 800;
+  color: #ff7ab8;
+}
+
 .vo-artist {
   font-size: 0.7em;
   font-weight: 600;
@@ -4926,4 +4932,247 @@ html.video-window #root {
 .grid-bpm.floating {
   font-size: 11px;
   color: var(--muted);
+}
+
+/* ---------------------------------------------------------- karaoke -- */
+
+.list-item.karaoke .folder-icon {
+  color: #ff7ab8;
+}
+
+.karaoke-bar {
+  background: rgba(255, 122, 184, 0.05);
+  flex-wrap: wrap;
+}
+
+.karaoke-bar label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.karaoke-bar .automix-status.on {
+  color: #ff7ab8;
+}
+
+.karaoke-add {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.k-new-singer {
+  flex: 0 0 180px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 10px;
+  font: inherit;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.k-new-singer:focus {
+  border-color: var(--dim);
+}
+
+.k-find {
+  flex: 1;
+  display: flex;
+  position: relative;
+  min-width: 0;
+}
+
+.k-found {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  padding: 4px;
+}
+
+.k-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.k-hit.cursor {
+  background: var(--raised);
+}
+
+.k-hit-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.k-none {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.k-tag {
+  margin-left: auto;
+  font-size: 10px;
+  color: #ff7ab8;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.karaoke .dim {
+  color: var(--muted);
+}
+
+.karaoke-list {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.k-row {
+  display: grid;
+  grid-template-columns: 28px minmax(110px, 1.2fr) minmax(120px, 3fr) 64px 96px 120px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 13px;
+}
+
+.k-row.odd {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.k-row:first-child .k-pos {
+  color: #ff7ab8;
+  font-weight: 600;
+}
+
+.k-pos {
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 12px;
+  text-align: right;
+}
+
+.k-singer {
+  height: 26px;
+  min-width: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  padding: 0 6px;
+  font: inherit;
+  font-weight: 600;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.k-singer:hover,
+.k-singer:focus {
+  border-color: var(--line);
+  background: var(--bg);
+}
+
+.k-singer::placeholder {
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.k-song {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.k-sung {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.k-key {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.k-key .small,
+.k-actions .small {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+.k-key-value {
+  min-width: 22px;
+  text-align: center;
+  font-family: var(--font-num);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.k-key-value.moved {
+  color: var(--yellow);
+}
+
+.k-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.karaoke-sung {
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  padding: 0 10px 4px;
+}
+
+.karaoke-sung .side-head {
+  margin-top: 4px;
+}
+
+.sung-row {
+  display: grid;
+  grid-template-columns: 44px minmax(90px, 1fr) minmax(120px, 3fr);
+  gap: 8px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.sung-time {
+  color: var(--muted);
+  font-family: var(--font-num);
+}
+
+.sung-song {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

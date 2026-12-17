@@ -10,6 +10,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
 import { TagEditor } from "./TagEditor";
 import { TransitionEditor } from "./TransitionEditor";
+import { KaraokePanel } from "./KaraokePanel";
 import { LibrarySidebar } from "./LibrarySidebar";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -297,6 +298,10 @@ export function Browser() {
           addToList(Number(target.dataset.list), paths);
           return;
         }
+        if (el?.closest("[data-karaoke]")) {
+          karaokeAdd(paths);
+          return;
+        }
         if (canMove && listId != null && el?.closest(".tracks-list")) {
           const before = rowUnder(ev.clientX, ev.clientY)?.dataset.row ?? null;
           if (before == null || !paths.includes(before)) api.listMove(listId, paths, before).catch((e) => st.notify(String(e)));
@@ -322,141 +327,145 @@ export function Browser() {
     <section className="browser">
       <LibrarySidebar />
 
-      <div className={`tracks ${ordered ? "numbered" : ""}`}>
-        <div className="tracks-bar">
-          {title && <span className="tracks-title">{title}</span>}
-          <input
-            ref={searchBox}
-            className="search"
-            placeholder="Поиск: артист, название, жанр, тональность…"
-            value={search}
-            onChange={(e) => useStore.setState({ search: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                useStore.setState({ search: "" });
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
-          />
-          <QuickChips hasRef={!!(refBpm || refKey)} />
-          <span className="tracks-count">{tracksLabel(rows.length)}</span>
+      {source.kind === "karaoke" ? (
+        <KaraokePanel />
+      ) : (
+        <div className={`tracks ${ordered ? "numbered" : ""}`}>
+          <div className="tracks-bar">
+            {title && <span className="tracks-title">{title}</span>}
+            <input
+              ref={searchBox}
+              className="search"
+              placeholder="Поиск: артист, название, жанр, тональность…"
+              value={search}
+              onChange={(e) => useStore.setState({ search: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  useStore.setState({ search: "" });
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+            />
+            <QuickChips hasRef={!!(refBpm || refKey)} />
+            <span className="tracks-count">{tracksLabel(rows.length)}</span>
+          </div>
+          {isAutomix && <AutomixBar queued={rows.length} />}
+          <div className="tracks-head">
+            {ordered && (
+              <button
+                className={`th c-pos ${sort.key === "pos" ? "sorted" : ""}`}
+                title={source.kind === "history" ? "Когда прозвучал" : source.kind === "list" ? "Порядок в плейлисте" : "Порядок фильтра"}
+                onClick={() => useStore.setState({ sort: { key: "pos", desc: sort.key === "pos" ? !sort.desc : false } })}
+              >
+                {source.kind === "history" ? "Когда" : "#"}
+              </button>
+            )}
+            {COLUMNS.map((c) => (
+              <button
+                key={c.key}
+                className={`th ${c.className} ${sort.key === c.key ? "sorted" : ""}`}
+                onClick={() => useStore.setState({ sort: { key: c.key, desc: sort.key === c.key ? !sort.desc : false } })}
+              >
+                {c.label}
+                {sort.key === c.key ? (sort.desc ? " ▾" : " ▴") : ""}
+              </button>
+            ))}
+            <span className="th c-load" />
+          </div>
+          <div ref={list} className="tracks-list" onScroll={(e) => setScroll(e.currentTarget.scrollTop)}>
+            {rows.length === 0 ? (
+              <div className="empty">
+                {library.tracks.length === 0 && source.kind === "all" ? (
+                  <>
+                    <p>Библиотека пуста.</p>
+                    <button className="small" onClick={addFolder}>
+                      + Добавить папку с музыкой
+                    </button>
+                    <p className="hint">или перетащите аудиофайл прямо на деку</p>
+                  </>
+                ) : search.trim() ? (
+                  <p>Ничего не найдено</p>
+                ) : isAutomix ? (
+                  <p className="hint">Перетащите сюда треки или выберите «В Automix» в меню трека — они сыграют сверху вниз</p>
+                ) : source.kind === "list" ? (
+                  <p className="hint">Перетащите сюда треки или выберите «Добавить в плейлист» в меню трека</p>
+                ) : source.kind === "smart" && source.id === "compatible" && !(refBpm && refKey) ? (
+                  <p className="hint">Загрузите трек с BPM и тональностью — здесь появятся подходящие к нему</p>
+                ) : Object.values(quick).some(Boolean) ? (
+                  <p>Ничего не осталось после быстрых фильтров</p>
+                ) : (
+                  <p>Пусто</p>
+                )}
+              </div>
+            ) : (
+              <div style={{ height: rows.length * ROW, position: "relative" }}>
+                {rows.slice(first, last).map((r, k) => {
+                  const { t } = r;
+                  const i = first + k;
+                  const bpmMatch = reference?.bpm && t.bpm && Math.abs(t.bpm / reference.bpm - 1) < 0.04;
+                  const keyMatch = reference?.camelot && keysCompatible(t.camelot, reference.camelot);
+                  const played = t.lastPlayed != null && t.lastPlayed >= sessionStart;
+                  const cls = [
+                    "tr",
+                    picked.has(t.path) && "selected",
+                    selected === t.path && "cursor",
+                    i % 2 && "odd",
+                    !t.analyzed && "raw",
+                    played && source.kind !== "history" && "played",
+                    r.missing && "missing",
+                    dropBefore === t.path && "drop-before",
+                    t.color && "colored",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  return (
+                    <div
+                      key={`${t.path}#${r.pos}`}
+                      data-row={t.path}
+                      className={cls}
+                      style={{ top: i * ROW, height: ROW, ...(t.color ? ({ "--row-color": t.color } as React.CSSProperties) : {}) }}
+                      onPointerDown={(e) => {
+                        if (e.button === 0) pick(e, t);
+                        startDrag(e, t);
+                      }}
+                      onContextMenu={(e) => openMenu(e, t)}
+                      onDoubleClick={() => !r.missing && loadToFreeDeck(t.path)}
+                      title={
+                        r.missing
+                          ? `Нет в библиотеке: ${t.path}`
+                          : [t.path, t.rating ? "★".repeat(t.rating) : "", t.comment, played ? "Уже звучал сегодня" : ""].filter(Boolean).join("\n")
+                      }
+                    >
+                      {ordered && <span className="td c-pos">{r.played != null ? clock(r.played) : r.pos + 1}</span>}
+                      <span className="td c-title">{t.title}</span>
+                      <span className="td c-artist">{t.artist}</span>
+                      <span className={`td c-bpm ${bpmMatch ? "match" : ""}`}>{t.bpm ? formatBpm(t.bpm) : ""}</span>
+                      <span className={`td c-key ${keyMatch ? "match" : ""}`}>{t.camelot ?? t.key ?? ""}</span>
+                      <span className="td c-time">{t.duration ? formatTime(t.duration) : ""}</span>
+                      <span className="td c-genre">{t.genre}</span>
+                      <span className="td c-load">
+                        {!r.missing &&
+                          shownDecks(fourDecks).map((d) => (
+                            <button
+                              key={d}
+                              className="load-btn"
+                              style={{ "--deck": DECK_COLORS[d] } as React.CSSProperties}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={() => useStore.getState().loadTrack(d, t.path)}
+                              title={`Загрузить на деку ${DECK_NAMES[d]}`}
+                            >
+                              {DECK_NAMES[d]}
+                            </button>
+                          ))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
-        {isAutomix && <AutomixBar queued={rows.length} />}
-        <div className="tracks-head">
-          {ordered && (
-            <button
-              className={`th c-pos ${sort.key === "pos" ? "sorted" : ""}`}
-              title={source.kind === "history" ? "Когда прозвучал" : source.kind === "list" ? "Порядок в плейлисте" : "Порядок фильтра"}
-              onClick={() => useStore.setState({ sort: { key: "pos", desc: sort.key === "pos" ? !sort.desc : false } })}
-            >
-              {source.kind === "history" ? "Когда" : "#"}
-            </button>
-          )}
-          {COLUMNS.map((c) => (
-            <button
-              key={c.key}
-              className={`th ${c.className} ${sort.key === c.key ? "sorted" : ""}`}
-              onClick={() => useStore.setState({ sort: { key: c.key, desc: sort.key === c.key ? !sort.desc : false } })}
-            >
-              {c.label}
-              {sort.key === c.key ? (sort.desc ? " ▾" : " ▴") : ""}
-            </button>
-          ))}
-          <span className="th c-load" />
-        </div>
-        <div ref={list} className="tracks-list" onScroll={(e) => setScroll(e.currentTarget.scrollTop)}>
-          {rows.length === 0 ? (
-            <div className="empty">
-              {library.tracks.length === 0 && source.kind === "all" ? (
-                <>
-                  <p>Библиотека пуста.</p>
-                  <button className="small" onClick={addFolder}>
-                    + Добавить папку с музыкой
-                  </button>
-                  <p className="hint">или перетащите аудиофайл прямо на деку</p>
-                </>
-              ) : search.trim() ? (
-                <p>Ничего не найдено</p>
-              ) : isAutomix ? (
-                <p className="hint">Перетащите сюда треки или выберите «В Automix» в меню трека — они сыграют сверху вниз</p>
-              ) : source.kind === "list" ? (
-                <p className="hint">Перетащите сюда треки или выберите «Добавить в плейлист» в меню трека</p>
-              ) : source.kind === "smart" && source.id === "compatible" && !(refBpm && refKey) ? (
-                <p className="hint">Загрузите трек с BPM и тональностью — здесь появятся подходящие к нему</p>
-              ) : Object.values(quick).some(Boolean) ? (
-                <p>Ничего не осталось после быстрых фильтров</p>
-              ) : (
-                <p>Пусто</p>
-              )}
-            </div>
-          ) : (
-            <div style={{ height: rows.length * ROW, position: "relative" }}>
-              {rows.slice(first, last).map((r, k) => {
-                const { t } = r;
-                const i = first + k;
-                const bpmMatch = reference?.bpm && t.bpm && Math.abs(t.bpm / reference.bpm - 1) < 0.04;
-                const keyMatch = reference?.camelot && keysCompatible(t.camelot, reference.camelot);
-                const played = t.lastPlayed != null && t.lastPlayed >= sessionStart;
-                const cls = [
-                  "tr",
-                  picked.has(t.path) && "selected",
-                  selected === t.path && "cursor",
-                  i % 2 && "odd",
-                  !t.analyzed && "raw",
-                  played && source.kind !== "history" && "played",
-                  r.missing && "missing",
-                  dropBefore === t.path && "drop-before",
-                  t.color && "colored",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-                return (
-                  <div
-                    key={`${t.path}#${r.pos}`}
-                    data-row={t.path}
-                    className={cls}
-                    style={{ top: i * ROW, height: ROW, ...(t.color ? ({ "--row-color": t.color } as React.CSSProperties) : {}) }}
-                    onPointerDown={(e) => {
-                      if (e.button === 0) pick(e, t);
-                      startDrag(e, t);
-                    }}
-                    onContextMenu={(e) => openMenu(e, t)}
-                    onDoubleClick={() => !r.missing && loadToFreeDeck(t.path)}
-                    title={
-                      r.missing
-                        ? `Нет в библиотеке: ${t.path}`
-                        : [t.path, t.rating ? "★".repeat(t.rating) : "", t.comment, played ? "Уже звучал сегодня" : ""].filter(Boolean).join("\n")
-                    }
-                  >
-                    {ordered && <span className="td c-pos">{r.played != null ? clock(r.played) : r.pos + 1}</span>}
-                    <span className="td c-title">{t.title}</span>
-                    <span className="td c-artist">{t.artist}</span>
-                    <span className={`td c-bpm ${bpmMatch ? "match" : ""}`}>{t.bpm ? formatBpm(t.bpm) : ""}</span>
-                    <span className={`td c-key ${keyMatch ? "match" : ""}`}>{t.camelot ?? t.key ?? ""}</span>
-                    <span className="td c-time">{t.duration ? formatTime(t.duration) : ""}</span>
-                    <span className="td c-genre">{t.genre}</span>
-                    <span className="td c-load">
-                      {!r.missing &&
-                        shownDecks(fourDecks).map((d) => (
-                          <button
-                            key={d}
-                            className="load-btn"
-                            style={{ "--deck": DECK_COLORS[d] } as React.CSSProperties}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={() => useStore.getState().loadTrack(d, t.path)}
-                            title={`Загрузить на деку ${DECK_NAMES[d]}`}
-                          >
-                            {DECK_NAMES[d]}
-                          </button>
-                        ))}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+      )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
       {editing?.kind === "tags" && <TagEditor paths={editing.paths} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "poi" && <PoiEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
@@ -509,6 +518,15 @@ function automixAdd(paths: string[], next: boolean) {
   const st = useStore.getState();
   api.automixAdd(paths, next).then(
     (n) => st.notify(next ? `Automix: следующим — ${paths.length > 1 ? tracksLabel(paths.length) : "трек"}` : n ? `Automix: +${n}` : "Уже в Automix"),
+    (e) => st.notify(String(e)),
+  );
+}
+
+/** Put songs in the karaoke queue (the singer's name is typed there). */
+function karaokeAdd(paths: string[]) {
+  const st = useStore.getState();
+  api.karaokeAdd(paths, "", false).then(
+    () => st.notify(`Караоке: ${paths.length > 1 ? tracksLabel(paths.length) : "песня"} в очереди — впишите имя певца`),
     (e) => st.notify(String(e)),
   );
 }
@@ -635,6 +653,7 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
           },
           { label: "Играть следующим", hint: count, onClick: () => automixAdd(paths, true) },
         ]),
+    { label: "В караоке", hint: count, onClick: () => karaokeAdd(paths) },
     {
       label: "В Sidelist",
       hint: count,

@@ -159,6 +159,7 @@ pub struct World {
     /// A live stream is on.
     pub broadcast: bool,
     pub video: VideoView,
+    pub karaoke: KaraokeView,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
     /// Seconds (any steady clock), for the jog.
@@ -172,6 +173,24 @@ pub struct VideoView {
     pub fx: Vec<String>,
     /// The video crossfader, 0…1.
     pub manual: f64,
+}
+
+/// The karaoke queue, as the scripts see it.
+#[derive(Clone, Debug, Default)]
+pub struct KaraokeView {
+    /// A singer is singing (or starting).
+    pub singing: bool,
+    /// Singers waiting in the queue.
+    pub waiting: usize,
+}
+
+/// What a script asks of the karaoke queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KaraokeAction {
+    /// The next singer.
+    Next,
+    /// End the song.
+    Skip,
 }
 
 /// What a script asks of the video output.
@@ -239,6 +258,7 @@ pub enum Effect {
     /// MIDI clock: start (on the next bar) or stop.
     Clock(bool),
     Video(VideoAction),
+    Karaoke(KaraokeAction),
 }
 
 /// What to do when the button that ran a script is let go.
@@ -733,6 +753,8 @@ impl Run<'_> {
                 self.emit(Effect::Video(VideoAction::Fx { name: name.to_string(), on }));
             }
             "video_transition" if press => self.emit(Effect::Video(VideoAction::Transition)),
+            "karaoke_next" if press => self.emit(Effect::Karaoke(KaraokeAction::Next)),
+            "karaoke_skip" if press => self.emit(Effect::Karaoke(KaraokeAction::Skip)),
             "video_crossfader" => {
                 if let Some(v) = self.level(c.verb, args, self.w.video.manual * 100.0) {
                     self.w.video.manual = v / 100.0;
@@ -821,6 +843,8 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "sandbox" => b(w.sandbox),
         "broadcast" => b(w.broadcast),
         "video" => b(w.video.open),
+        "karaoke" => b(w.karaoke.singing),
+        "karaoke_waiting" => b(w.karaoke.waiting > 0),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
         "hotcue" => b(view.hot_cues.get(slot).copied().unwrap_or(false)),
@@ -890,6 +914,8 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "broadcast" => w.broadcast,
                 "video" => w.video.open,
                 "video_fx" => w.video.fx.iter().any(|f| f == word),
+                "karaoke_next" => w.karaoke.waiting > 0,
+                "karaoke_skip" => w.karaoke.singing,
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
                 "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),
@@ -985,6 +1011,26 @@ mod tests {
         assert!(parse("video_fx sparkles").is_err());
         assert!(parse("video_fx").is_err());
         assert!(parse("video_fx blur loud").is_err());
+    }
+
+    #[test]
+    fn karaoke_next_and_skip() {
+        let mut w = world();
+        let lit = |w: &World, src: &str| light(w, &parse(src).unwrap(), 0);
+        assert_eq!(lit(&w, "karaoke_next"), Some(false), "nobody waiting");
+        let (e, _) = run(&mut w, "if karaoke_waiting then karaoke_next", 0, Input::Press);
+        assert!(e.is_empty());
+        w.karaoke.waiting = 2;
+        assert_eq!(lit(&w, "karaoke_next"), Some(true));
+        let (e, _) = run(&mut w, "if karaoke_waiting then karaoke_next", 0, Input::Press);
+        assert_eq!(e, [Effect::Karaoke(KaraokeAction::Next)]);
+        let (e, _) = run(&mut w, "if karaoke then karaoke_skip else karaoke_next", 0, Input::Press);
+        assert_eq!(e, [Effect::Karaoke(KaraokeAction::Next)]);
+        w.karaoke.singing = true;
+        assert_eq!(lit(&w, "karaoke_skip"), Some(true));
+        let (e, _) = run(&mut w, "if karaoke then karaoke_skip else karaoke_next", 0, Input::Press);
+        assert_eq!(e, [Effect::Karaoke(KaraokeAction::Skip)]);
+        assert!(parse("karaoke_next 2").is_err());
     }
 
     #[test]

@@ -464,6 +464,7 @@ export class Stage {
         this.titleKey = k;
         const t = s.media.title || s.media.path.split(/[\\/]/).pop() || "";
         this.titleEl.replaceChildren();
+        if (s.media.singer) div(this.titleEl, "vo-singer").textContent = `Поёт: ${s.media.singer}`;
         if (s.media.artist) div(this.titleEl, "vo-artist").textContent = s.media.artist;
         div(this.titleEl, "vo-name").textContent = t;
         this.titleUntil = now + TITLE_MS;

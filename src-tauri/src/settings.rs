@@ -15,6 +15,7 @@ pub struct Settings {
     pub stems: crate::stems::Mode,
     pub video: crate::video::VideoSettings,
     pub automix: crate::automix::Settings,
+    pub karaoke: crate::karaoke::Settings,
     pub timecode: dj_engine::TimecodeConfig,
 }
 

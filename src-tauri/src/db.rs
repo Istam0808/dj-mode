@@ -68,7 +68,53 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO lists (name, kind, pos) VALUES ('Sidelist', 'sidelist', 0);",
     // 3: the Automix queue.
     "INSERT INTO lists (name, kind, pos) VALUES ('Automix', 'automix', 0);",
+    // 4: the karaoke singers' queue, and who sang what.
+    "CREATE TABLE karaoke (
+        id     INTEGER PRIMARY KEY,
+        pos    INTEGER NOT NULL,
+        singer TEXT NOT NULL DEFAULT '',
+        path   TEXT NOT NULL,
+        key    INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE karaoke_sung (
+        id     INTEGER PRIMARY KEY,
+        singer TEXT NOT NULL,
+        path   TEXT NOT NULL,
+        at     INTEGER NOT NULL
+    );
+    CREATE INDEX karaoke_sung_at ON karaoke_sung(at);",
 ];
+
+/// The longest singer's name kept.
+pub const SINGER_CHARS: usize = 40;
+/// How far a karaoke song's key can be moved, in semitones either way.
+pub const KARAOKE_KEY: i32 = 6;
+
+/// A song waiting in the karaoke queue, and who sings it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaraokeEntry {
+    pub id: i64,
+    pub singer: String,
+    pub path: String,
+    /// Semitones up or down for the singer.
+    pub key: i32,
+}
+
+/// A song sung.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KaraokeSung {
+    pub singer: String,
+    pub path: String,
+    /// Unix seconds.
+    pub at: u64,
+}
+
+/// A singer's name as kept: spaces collapsed, not too long.
+pub fn singer_name(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(SINGER_CHARS).collect()
+}
 
 /// A playlist as the sidebar shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -598,6 +644,98 @@ impl Db {
     }
 }
 
+/// The karaoke queue.
+impl Db {
+    pub fn karaoke_queue(&self) -> Vec<KaraokeEntry> {
+        self.run("karaoke queue", |c| karaoke_queue(c)).unwrap_or_default()
+    }
+
+    /// Put songs in the queue for `singer`: at the end, or `next` at the
+    /// top. Returns the new entries' ids.
+    pub fn karaoke_add(&self, singer: &str, paths: &[String], next: bool) -> Vec<i64> {
+        let singer = singer_name(singer);
+        self.run("karaoke add", |c| {
+            let tx = c.transaction()?;
+            let (lo, hi): (i64, i64) = tx.query_row("SELECT COALESCE(MIN(pos), 1), COALESCE(MAX(pos), 0) FROM karaoke", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut ids = Vec::new();
+            {
+                let mut ins = tx.prepare("INSERT INTO karaoke (pos, singer, path) VALUES (?1, ?2, ?3)")?;
+                for (i, p) in paths.iter().enumerate() {
+                    let pos = if next { lo - (paths.len() - i) as i64 } else { hi + 1 + i as i64 };
+                    ins.execute(params![pos, singer, p])?;
+                    ids.push(tx.last_insert_rowid());
+                }
+            }
+            tx.commit()?;
+            Ok(ids)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Change who sings an entry and in which key.
+    pub fn karaoke_edit(&self, id: i64, singer: &str, key: i32) -> bool {
+        let key = key.clamp(-KARAOKE_KEY, KARAOKE_KEY);
+        self.run("karaoke edit", |c| c.execute("UPDATE karaoke SET singer = ?2, key = ?3 WHERE id = ?1", params![id, singer_name(singer), key])).is_some_and(|n| n > 0)
+    }
+
+    /// Move an entry to just before `before`, or to the end.
+    pub fn karaoke_move(&self, id: i64, before: Option<i64>) {
+        self.run("karaoke move", |c| {
+            let tx = c.transaction()?;
+            let mut ids: Vec<i64> = karaoke_queue(&tx)?.into_iter().map(|e| e.id).filter(|&e| e != id).collect();
+            if ids.len() == karaoke_queue(&tx)?.len() {
+                return Ok(());
+            }
+            let at = before.and_then(|b| ids.iter().position(|&e| e == b)).unwrap_or(ids.len());
+            ids.insert(at, id);
+            {
+                let mut up = tx.prepare("UPDATE karaoke SET pos = ?2 WHERE id = ?1")?;
+                for (i, e) in ids.iter().enumerate() {
+                    up.execute(params![e, i as i64 + 1])?;
+                }
+            }
+            tx.commit()
+        });
+    }
+
+    /// Take an entry out of the queue (to sing it, or not at all).
+    pub fn karaoke_take(&self, id: i64) -> Option<KaraokeEntry> {
+        self.run("karaoke take", |c| {
+            let tx = c.transaction()?;
+            let e = karaoke_queue(&tx)?.into_iter().find(|e| e.id == id);
+            tx.execute("DELETE FROM karaoke WHERE id = ?1", [id])?;
+            tx.commit()?;
+            Ok(e)
+        })
+        .flatten()
+    }
+
+    pub fn karaoke_clear(&self) {
+        self.run("karaoke clear", |c| c.execute("DELETE FROM karaoke", []));
+    }
+
+    /// `singer` has sung `path`.
+    pub fn karaoke_sang(&self, singer: &str, path: &str, at: u64) {
+        self.run("karaoke sang", |c| c.execute("INSERT INTO karaoke_sung (singer, path, at) VALUES (?1, ?2, ?3)", params![singer, path, at as i64]));
+    }
+
+    /// Who sang what since `since` (Unix seconds), the latest first.
+    pub fn karaoke_sung(&self, since: u64) -> Vec<KaraokeSung> {
+        self.run("karaoke sung", |c| {
+            c.prepare("SELECT singer, path, at FROM karaoke_sung WHERE at >= ?1 ORDER BY at DESC, id DESC LIMIT 500")?
+                .query_map([since as i64], |r| Ok(KaraokeSung { singer: r.get(0)?, path: r.get(1)?, at: r.get::<_, i64>(2)?.max(0) as u64 }))?
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+}
+
+fn karaoke_queue(c: &Connection) -> rusqlite::Result<Vec<KaraokeEntry>> {
+    c.prepare("SELECT id, singer, path, key FROM karaoke ORDER BY pos, id")?
+        .query_map([], |r| Ok(KaraokeEntry { id: r.get(0)?, singer: r.get(1)?, path: r.get(2)?, key: r.get(3)? }))?
+        .collect()
+}
+
 fn list_paths(c: &Connection, id: i64) -> rusqlite::Result<Vec<String>> {
     c.prepare("SELECT path FROM list_items WHERE list = ?1 ORDER BY pos")?.query_map([id], |r| r.get(0))?.collect()
 }
@@ -640,6 +778,46 @@ pub(crate) mod tests {
 
     pub(crate) fn memory() -> Db {
         Db::open_at(Path::new(":memory:")).unwrap()
+    }
+
+    #[test]
+    fn the_karaoke_queue_keeps_its_order_and_who_sang() {
+        let db = memory();
+        let p = |s: &str| vec![s.to_string()];
+        let a = db.karaoke_add("  Anna   Lee ", &p("/k/one.zip"), false)[0];
+        let b = db.karaoke_add("Bob", &["/k/two.zip".into(), "/k/three.zip".into()], false);
+        let first = db.karaoke_add("Cleo", &p("/k/one.zip"), true)[0];
+        let order = |db: &Db| db.karaoke_queue().iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(order(&db), [first, a, b[0], b[1]], "the same song twice is fine, `next` goes on top");
+        assert_eq!(db.karaoke_queue()[1].singer, "Anna Lee");
+
+        assert!(db.karaoke_edit(b[1], &"x".repeat(60), 9));
+        let e = db.karaoke_queue().into_iter().find(|e| e.id == b[1]).unwrap();
+        assert_eq!((e.singer.chars().count(), e.key), (SINGER_CHARS, KARAOKE_KEY));
+        assert!(!db.karaoke_edit(999, "Nobody", 0));
+
+        db.karaoke_move(b[1], Some(a));
+        assert_eq!(order(&db), [first, b[1], a, b[0]]);
+        db.karaoke_move(first, None);
+        assert_eq!(order(&db), [b[1], a, b[0], first]);
+        db.karaoke_move(999, Some(a));
+        assert_eq!(order(&db), [b[1], a, b[0], first], "an unknown entry moves nothing");
+
+        let took = db.karaoke_take(a).unwrap();
+        assert_eq!((took.singer.as_str(), took.path.as_str()), ("Anna Lee", "/k/one.zip"));
+        assert!(db.karaoke_take(a).is_none());
+        assert_eq!(order(&db), [b[1], b[0], first]);
+        // Added at the end after moves: still last.
+        let d = db.karaoke_add("Dee", &p("/k/four.zip"), false)[0];
+        assert_eq!(order(&db).last(), Some(&d));
+        db.karaoke_clear();
+        assert!(db.karaoke_queue().is_empty());
+
+        db.karaoke_sang("Anna Lee", "/k/one.zip", 100);
+        db.karaoke_sang("Bob", "/k/two.zip", 200);
+        let sung = db.karaoke_sung(150);
+        assert_eq!(sung, [KaraokeSung { singer: "Bob".into(), path: "/k/two.zip".into(), at: 200 }]);
+        assert_eq!(db.karaoke_sung(0).len(), 2);
     }
 
     #[test]

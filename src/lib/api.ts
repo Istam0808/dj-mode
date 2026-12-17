@@ -17,6 +17,8 @@ import type {
   ImportPreview,
   ImportReport,
   ImportSource,
+  KaraokeSettings,
+  KaraokeState,
   KeyBinding,
   Library,
   ListView,
@@ -34,6 +36,8 @@ import type {
   SamplerAction,
   SamplerView,
   ScriptError,
+  StemsInfo,
+  StemsMode,
   StreamInfo,
   SyncSettings,
   SyncView,
@@ -46,10 +50,8 @@ import type {
   TransitionInfo,
   Trigger,
   UserPad,
-  StemsInfo,
   VideoSettings,
   VideoView,
-  StemsMode,
 } from "./types";
 
 function report(e: unknown) {
@@ -216,6 +218,35 @@ export const api = {
   },
   automixAdd(paths: string[], next: boolean) {
     return invoke<number>("automix_add", { paths, next });
+  },
+  karaokeGet() {
+    return invoke<KaraokeState>("karaoke_get");
+  },
+  /** Songs into the karaoke queue for `singer`: at the end, or `next` on top. */
+  karaokeAdd(paths: string[], singer: string, next: boolean) {
+    return invoke<number[]>("karaoke_add", { paths, singer, next });
+  },
+  karaokeEdit(id: number, singer: string, key: number) {
+    return invoke<void>("karaoke_edit", { id, singer, key });
+  },
+  karaokeMove(id: number, before: number | null) {
+    return invoke<void>("karaoke_move", { id, before });
+  },
+  karaokeRemove(id: number) {
+    return invoke<void>("karaoke_remove", { id });
+  },
+  karaokeClear() {
+    return invoke<void>("karaoke_clear");
+  },
+  /** The next singer: entry `id`, or the top of the queue. */
+  karaokeSing(id: number | null) {
+    return invoke<void>("karaoke_sing", { id });
+  },
+  karaokeSkip() {
+    return invoke<void>("karaoke_skip");
+  },
+  karaokeSettings(settings: KaraokeSettings) {
+    return invoke<void>("karaoke_settings", { settings });
   },
   transitionGet(from: string, to: string) {
     return invoke<TransitionInfo>("transition_get", { from, to });

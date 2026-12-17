@@ -90,6 +90,8 @@ export interface DeckMedia {
   cdg: string | null;
   lyrics: string | null;
   cover: boolean;
+  /** Who sings it, when karaoke put it on the deck. */
+  singer: string | null;
 }
 
 export interface VideoView {
@@ -211,6 +213,36 @@ export interface AutomixState {
   mixing: boolean;
   /** Position in the current track where the next mix starts. */
   mixAt: number | null;
+}
+
+/** A song waiting in the karaoke queue, and who sings it. */
+export interface KaraokeEntry {
+  id: number;
+  singer: string;
+  path: string;
+  /** Semitones up or down for the singer. */
+  key: number;
+}
+
+export interface KaraokeSung {
+  singer: string;
+  path: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+export interface KaraokeSettings {
+  /** Automix plays between singers. */
+  background: boolean;
+}
+
+export interface KaraokeState {
+  settings: KaraokeSettings;
+  queue: KaraokeEntry[];
+  /** Who is singing (or about to: `starting`). */
+  now: { deck: number | null; entry: KaraokeEntry; starting: boolean } | null;
+  /** Who sang lately, the latest first. */
+  sung: KaraokeSung[];
 }
 
 export interface TransitionSide {

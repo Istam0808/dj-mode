@@ -386,6 +386,14 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::VideoAction::Transition => crate::video::transition(app),
                 run::VideoAction::Crossfader(x) => crate::video::set_manual(app, x as f32),
             },
+            Effect::Karaoke(k) => match k {
+                run::KaraokeAction::Next => {
+                    if let Err(e) = crate::karaoke::sing(app, &st, None) {
+                        let _ = app.emit("karaoke-problem", e);
+                    }
+                }
+                run::KaraokeAction::Skip => st.karaoke.lock().unwrap().karaoke.skip(),
+            },
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);
             }
@@ -470,6 +478,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         w.sandbox = snap.sandbox.is_some();
         w.broadcast = st.broadcast.lock().unwrap().is_some();
         w.video = crate::video::script_view(app);
+        w.karaoke = crate::karaoke::script_view(&st);
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();
