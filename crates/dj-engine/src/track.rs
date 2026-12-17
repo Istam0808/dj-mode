@@ -580,6 +580,41 @@ impl<'de> Deserialize<'de> for Anchors {
     }
 }
 
+/// The fewest of `pins` (sorted by beat; the first and last always kept)
+/// that keep the others within `tolerance` seconds of the line between
+/// them. If that takes more than a grid holds, the ones whose loss moves
+/// the beats least go, one by one.
+pub fn fewest_pins(pins: &[Pin], tolerance: f64) -> Vec<Pin> {
+    if pins.len() <= 2 {
+        return pins.to_vec();
+    }
+    // How far the pins between `a` and `b` stray from the line through them.
+    let off = |a: usize, b: usize, i: usize| {
+        let (pa, pb) = (pins[a], pins[b]);
+        (pins[i].time - (pa.time + (pins[i].beat - pa.beat) * (pb.time - pa.time) / (pb.beat - pa.beat))).abs()
+    };
+    let stray = |a: usize, b: usize| (a + 1..b).map(|i| off(a, b, i)).fold(0.0, f64::max);
+    let last = pins.len() - 1;
+    let mut keep = vec![0, last];
+    let mut todo = vec![(0, last)];
+    while let Some((a, b)) = todo.pop() {
+        if b <= a + 1 || stray(a, b) <= tolerance {
+            continue;
+        }
+        let i = (a + 1..b).max_by(|&i, &j| off(a, b, i).total_cmp(&off(a, b, j))).unwrap_or(a + 1);
+        keep.push(i);
+        todo.push((a, i));
+        todo.push((i, b));
+    }
+    keep.sort_unstable();
+    while keep.len() > MAX_ANCHORS {
+        let cost = |k: usize| stray(keep[k - 1], keep[k + 1]);
+        let k = (1..keep.len() - 1).min_by(|&x, &y| cost(x).total_cmp(&cost(y))).unwrap_or(1);
+        keep.remove(k);
+    }
+    keep.into_iter().map(|i| pins[i]).collect()
+}
+
 impl Beatgrid {
     /// A constant-tempo grid.
     pub fn new(bpm: f64, first_beat: f64) -> Beatgrid {

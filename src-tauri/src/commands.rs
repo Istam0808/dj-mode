@@ -345,6 +345,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 slot.track = Some(track.clone());
                 slot.meta = Some(meta.clone());
                 slot.analysis = None;
+                slot.grid = None;
                 slot.waveform = None;
                 crate::stems::cancel(slot);
             }
@@ -355,7 +356,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
 
             // A track analysed before gets its grid and waveform right away,
             // while the rest of it decodes.
-            let cached = cache::load(&st.paths.cache, &p);
+            let cached = cache::load_current(&st.paths.cache, &p);
             if let Some((analysis, waveform)) = &cached {
                 if !analyzed(&app, deck, generation, track_id, &p, &path, analysis.clone(), waveform.clone()) {
                     return;
@@ -424,6 +425,7 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         let mut decks = st.decks.lock().unwrap();
         let slot = &mut decks[deck];
         slot.analysis = Some(analysis);
+        slot.grid = grid;
         slot.waveform = Some(Arc::new(waveform));
     }
     let _ = app.emit("deck-analyzed", event);
@@ -451,12 +453,14 @@ struct DeckGrid {
 /// track (`edited`) or forget the hand-set one, and tell the UI.
 pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: Option<Beatgrid>, edited: bool) -> CmdResult<()> {
     let path = {
-        let decks = st.decks.lock().unwrap();
-        let slot = &decks[deck];
+        let mut decks = st.decks.lock().unwrap();
+        let slot = &mut decks[deck];
         if slot.track_id != track_id {
             return Err("На деке уже другой трек".into());
         }
-        slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?
+        let path = slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?;
+        slot.grid = grid;
+        path
     };
     st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue: None });
     cues::save_grid(&st.paths.data, Path::new(&path), if edited { grid } else { None });

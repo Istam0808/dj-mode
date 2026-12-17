@@ -31,7 +31,7 @@ pub fn analyze(track: &Track) -> (Analysis, Waveform) {
 /// Analyse a mono mixdown at `sr`.
 pub fn analyze_mono(mono: &[f32], sr: u32) -> (Analysis, Waveform) {
     let waveform = waveform::compute(mono, sr);
-    let grid = bpm::detect(mono, sr).map(|t| Beatgrid::new(t.bpm, t.first_beat));
+    let grid = bpm::detect_grid(mono, sr);
     let key = key::detect(mono, sr);
     let first_sound = first_sound(mono, sr);
     let loudness_db = loudness(mono, sr);

@@ -94,10 +94,10 @@ fn write_one(
     if !edit.is_empty() {
         // The analysis cache is keyed by size and date, which the write
         // changes: carry the entry over so the track is not analysed again.
-        let cached = cache::load(&st.paths.cache, p);
+        let cached = cache::entry(&st.paths.cache, p);
         write_tags(p, &edit)?;
-        if let Some((a, w)) = &cached {
-            cache::store(&st.paths.cache, p, a, w);
+        if let Some(e) = &cached {
+            cache::put(&st.paths.cache, p, e);
         }
     }
 

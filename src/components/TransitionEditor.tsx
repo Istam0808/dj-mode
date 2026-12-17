@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { formatPoint } from "../lib/format";
+import { beatAt, bpmAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
 import { DECK_COLORS, useStore } from "../lib/store";
 import type { TransitionInfo, TransitionSide } from "../lib/types";
@@ -10,20 +11,29 @@ import { drawBands } from "./waveDraw";
 const MARGIN = 20;
 const MODE_LABEL = { smart: "Сведение", fade: "Плавно", cut: "Подряд" } as const;
 
-/** Speed of the incoming track against the outgoing one during the mix. */
-function rateIn(info: TransitionInfo): number {
-  const a = info.from.grid?.[0];
-  const b = info.to.grid?.[0];
-  if (info.mode !== "smart" || !a || !b) return 1;
+/** A side's grid (floating, if it has anchors). */
+function gridOf(side: TransitionSide): Grid | null {
+  if (!side.grid) return null;
+  const [bpm, firstBeat] = side.grid;
+  return side.anchors.length >= 2 ? { bpm, firstBeat, anchors: side.anchors } : { bpm, firstBeat };
+}
+
+/** Speed of the incoming track against the outgoing one during the mix,
+ *  from their tempos at the mix points. */
+function rateIn(info: TransitionInfo, out: number, inn: number): number {
+  const ga = gridOf(info.from);
+  const gb = gridOf(info.to);
+  if (info.mode !== "smart" || !ga || !gb) return 1;
+  const a = bpmAt(ga, out);
+  const b = bpmAt(gb, inn);
   // As the engine syncs: 1, 2 or ½ of the tempo, whichever is closest.
   return [1, 2, 0.5].map((m) => (a * m) / b).reduce((best, r) => (Math.abs(Math.log(r)) < Math.abs(Math.log(best)) ? r : best));
 }
 
 /** Nearest beat of a track's grid, or `t` without one. */
 function snapTo(side: TransitionSide, t: number): number {
-  if (!side.grid) return t;
-  const beat = 60 / side.grid[0];
-  return side.grid[1] + Math.round((t - side.grid[1]) / beat) * beat;
+  const g = gridOf(side);
+  return g ? timeOf(g, Math.round(beatAt(g, t))) : t;
 }
 
 /** Where one track goes into the next: the outgoing track's mix out point
@@ -80,7 +90,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
     const span = len + MARGIN * 2;
     const xAt = (tau: number) => ((tau - t0) / span) * w;
     const lane = h / 2;
-    const r = rateIn(info);
+    const r = rateIn(info, out, inn);
 
     // The mix itself, across both lanes.
     ctx.fillStyle = "rgba(255, 210, 61, 0.10)";
@@ -114,13 +124,12 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
       const x1 = xAt((side.duration - pt) / rate);
       if (x1 < w) ctx.fillRect(x1, y, w - x1, lane);
       // Bars.
-      if (side.grid) {
-        const bar = (60 / side.grid[0]) * 4;
+      const g = gridOf(side);
+      if (g) {
         ctx.fillStyle = "rgba(255,255,255,0.12)";
-        const first = Math.ceil((at(t0) - side.grid[1]) / bar);
-        for (let b = first; ; b++) {
-          const t = side.grid[1] + b * bar;
-          const x = xAt((t - pt) / rate);
+        const first = Math.ceil(beatAt(g, at(t0)) / 4);
+        for (let b = first; b - first < 1000; b++) {
+          const x = xAt((timeOf(g, b * 4) - pt) / rate);
           if (x > w) break;
           ctx.fillRect(Math.round(x), y + 2, 1, 6);
         }
@@ -176,9 +185,9 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
   };
   const nudge = (lane: 0 | 1, bars: number) => {
     if (!info) return;
-    const side = lane === 0 ? info.from : info.to;
-    const step = side.grid ? (60 / side.grid[0]) * 4 : 1;
-    setPoint(lane, (lane === 0 ? outPt : inPt) + bars * step);
+    const g = gridOf(lane === 0 ? info.from : info.to);
+    const t = lane === 0 ? outPt : inPt;
+    setPoint(lane, g ? timeOf(g, beatAt(g, t) + bars * 4) : t + bars);
   };
 
   const save = async () => {
@@ -194,7 +203,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
   const lenText = info
     ? info.mode === "cut"
       ? "без наложения"
-      : `${info.len.toFixed(1)} с${info.mode === "smart" && info.from.grid ? ` (${Math.round((info.len * info.from.grid[0]) / 60)} долей)` : ""}`
+      : `${info.len.toFixed(1)} с${info.mode === "smart" && info.from.grid ? ` (${Math.round(beatAt(gridOf(info.from)!, outPt + info.len) - beatAt(gridOf(info.from)!, outPt))} долей)` : ""}`
     : "";
 
   const sideRow = (lane: 0 | 1) => {
@@ -248,7 +257,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
             const d = drag.current;
             if (!d || !info) return;
             // Dragging a track to the left brings later music under the mix.
-            const rate = d.lane === 0 ? 1 : rateIn(info);
+            const rate = d.lane === 0 ? 1 : rateIn(info, outPt, inPt);
             setPoint(d.lane, d.start - (e.clientX - d.x) * secsPerPx(e.currentTarget) * rate);
           }}
           onPointerUp={() => (drag.current = null)}

@@ -8,14 +8,36 @@ use std::time::UNIX_EPOCH;
 use dj_engine::analysis::{Analysis, Waveform};
 use serde::{Deserialize, Serialize};
 
-/// Bump when analysis algorithms change, to invalidate old results.
-const VERSION: u32 = 1;
+/// Part of every entry's file name. Never bumped: an older entry keeps its
+/// name, and analysing the track again replaces it there.
+const KEY_VERSION: u32 = 1;
 
-#[derive(Serialize, Deserialize)]
+/// Bump when analysis algorithms change. A deck analyses a track with an
+/// older entry again; the browser still shows its BPM and key meanwhile.
+/// 2: floating grids for tracks whose tempo moves.
+const VERSION: u32 = 2;
+
+/// What is cached for a file.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
+pub struct Entry {
+    /// Entries from before versions were stored are version 1.
+    #[serde(default = "first_version")]
+    version: u32,
     analysis: Analysis,
     waveform_rate: f64,
+    #[serde(skip)]
+    waveform: Vec<u8>,
+}
+
+fn first_version() -> u32 {
+    1
+}
+
+impl Entry {
+    fn parts(self) -> (Analysis, Waveform) {
+        (self.analysis, Waveform { rate: self.waveform_rate, data: self.waveform })
+    }
 }
 
 /// FNV-1a, 64 bit: tiny and stable across versions and platforms.
@@ -39,7 +61,7 @@ fn key(path: &Path) -> Option<String> {
         path.to_string_lossy().as_bytes(),
         &md.len().to_le_bytes(),
         &mtime.to_le_bytes(),
-        &VERSION.to_le_bytes(),
+        &KEY_VERSION.to_le_bytes(),
     ]);
     Some(format!("{h:016x}"))
 }
@@ -56,21 +78,69 @@ pub fn load_analysis(dir: &Path, path: &Path) -> Option<Analysis> {
     Some(entry.analysis)
 }
 
+/// Analysis and waveform, from whichever version analysed the track.
 pub fn load(dir: &Path, path: &Path) -> Option<(Analysis, Waveform)> {
+    entry(dir, path).map(Entry::parts)
+}
+
+/// Analysis and waveform, if the current analysis made them.
+pub fn load_current(dir: &Path, path: &Path) -> Option<(Analysis, Waveform)> {
+    entry(dir, path).filter(|e| e.version >= VERSION).map(Entry::parts)
+}
+
+/// The whole entry, to carry over when the file's size or date changes.
+pub fn entry(dir: &Path, path: &Path) -> Option<Entry> {
     let (json, wf) = files(dir, path)?;
-    let entry: Entry = serde_json::from_slice(&fs::read(json).ok()?).ok()?;
-    let data = fs::read(wf).ok()?;
-    Some((entry.analysis, Waveform { rate: entry.waveform_rate, data }))
+    let mut entry: Entry = serde_json::from_slice(&fs::read(json).ok()?).ok()?;
+    entry.waveform = fs::read(wf).ok()?;
+    Some(entry)
 }
 
 pub fn store(dir: &Path, path: &Path, analysis: &Analysis, waveform: &Waveform) {
+    let entry = Entry { version: VERSION, analysis: analysis.clone(), waveform_rate: waveform.rate, waveform: waveform.data.clone() };
+    put(dir, path, &entry);
+}
+
+/// Store an entry as it is (its version too).
+pub fn put(dir: &Path, path: &Path, entry: &Entry) {
     let Some((json, wf)) = files(dir, path) else { return };
-    let entry = Entry { analysis: analysis.clone(), waveform_rate: waveform.rate };
-    let ok = serde_json::to_vec(&entry)
+    let ok = serde_json::to_vec(entry)
         .ok()
-        .map(|b| fs::write(&json, b).is_ok() && fs::write(&wf, &waveform.data).is_ok())
+        .map(|b| fs::write(&json, b).is_ok() && fs::write(&wf, &entry.waveform).is_ok())
         .unwrap_or(false);
     if !ok {
         log::warn!("could not cache analysis for {}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_entries_are_analysed_again_in_place() {
+        let dir = std::env::temp_dir().join(format!("djmode-cache-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("a.wav");
+        fs::write(&track, b"not really audio").unwrap();
+        let a = Analysis { grid: None, key: None, first_sound: 0.5, loudness_db: -9.0 };
+        let wf = Waveform { rate: 10.0, data: vec![1, 2, 3, 4] };
+        store(&dir, &track, &a, &wf);
+        assert!(load_current(&dir, &track).is_some());
+        // An entry written before versions were stored.
+        let (json, _) = files(&dir, &track).unwrap();
+        fs::write(&json, r#"{"analysis":{"grid":{"bpm":120.0,"firstBeat":0.1},"key":null,"firstSound":0.5,"loudnessDb":-9.0},"waveformRate":10.0}"#).unwrap();
+        let (old, w) = load(&dir, &track).expect("still read for the browser");
+        assert_eq!((old.grid.map(|g| g.bpm), w.data.len()), (Some(120.0), 4));
+        assert!(load_current(&dir, &track).is_none(), "a deck analyses it again");
+        // Carried over (a tag edit) it stays as old as it was.
+        let e = entry(&dir, &track).unwrap();
+        put(&dir, &track, &e);
+        assert!(load_current(&dir, &track).is_none());
+        // Analysed again: the same files, current.
+        store(&dir, &track, &a, &wf);
+        assert!(load_current(&dir, &track).is_some());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "the track, its entry and its waveform");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

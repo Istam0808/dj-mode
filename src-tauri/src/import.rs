@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cues::{self, Poi};
-use dj_engine::track::MAX_ANCHORS;
+use dj_engine::track::fewest_pins;
 use dj_engine::{Beatgrid, Pin};
 use crate::db::Db;
 use crate::{library, AppState};
@@ -88,47 +88,12 @@ pub fn grid_from_markers(markers: &[(f64, f64, f64)]) -> Option<Beatgrid> {
         pins.push(Pin { beat, time: w[1].0 });
     }
     let tail = m[m.len() - 1].1;
-    let pins = fewest_anchors(&pins);
+    let pins = fewest_pins(&pins, 0.002);
     let one_tempo = pins.len() == 2 && ((pins[1].beat - pins[0].beat) / (pins[1].time - pins[0].time) * 60.0 - tail).abs() < 1e-3;
     if one_tempo {
         return Some(Beatgrid::new(tail, pins[0].time - pins[0].beat * 60.0 / tail));
     }
     Beatgrid::floating(tail, &pins)
-}
-
-/// The fewest of `pins` (first and last always) that keep the others within
-/// 2 ms of the line between them. If that takes more anchors than a grid
-/// holds, the ones whose loss moves the beats least go, one by one.
-fn fewest_anchors(pins: &[Pin]) -> Vec<Pin> {
-    const TOLERANCE: f64 = 0.002;
-    // How far the pins between `a` and `b` stray from the line through them.
-    let stray = |a: usize, b: usize| {
-        let (pa, pb) = (pins[a], pins[b]);
-        (a + 1..b)
-            .map(|i| (pins[i].time - (pa.time + (pins[i].beat - pa.beat) * (pb.time - pa.time) / (pb.beat - pa.beat))).abs())
-            .fold(0.0, f64::max)
-    };
-    fn split(stray: &dyn Fn(usize, usize) -> f64, pins: &[Pin], a: usize, b: usize, keep: &mut Vec<usize>) {
-        if b <= a + 1 || stray(a, b) <= TOLERANCE {
-            return;
-        }
-        let (pa, pb) = (pins[a], pins[b]);
-        let off = |i: usize| (pins[i].time - (pa.time + (pins[i].beat - pa.beat) * (pb.time - pa.time) / (pb.beat - pa.beat))).abs();
-        let i = (a + 1..b).max_by(|&i, &j| off(i).total_cmp(&off(j))).unwrap_or(a + 1);
-        keep.push(i);
-        split(stray, pins, a, i, keep);
-        split(stray, pins, i, b, keep);
-    }
-    let last = pins.len() - 1;
-    let mut keep = vec![0, last];
-    split(&stray, pins, 0, last, &mut keep);
-    keep.sort_unstable();
-    while keep.len() > MAX_ANCHORS {
-        let cost = |k: usize| stray(keep[k - 1], keep[k + 1]);
-        let k = (1..keep.len() - 1).min_by(|&x, &y| cost(x).total_cmp(&cost(y))).unwrap_or(1);
-        keep.remove(k);
-    }
-    keep.into_iter().map(|i| pins[i]).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

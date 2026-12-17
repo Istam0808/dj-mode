@@ -47,6 +47,8 @@ pub struct DeckSlot {
     pub track: Option<Arc<Track>>,
     pub meta: Option<TrackMeta>,
     pub analysis: Option<Analysis>,
+    /// The grid on the deck: set by hand or detected.
+    pub grid: Option<dj_engine::Beatgrid>,
     pub waveform: Option<Arc<Waveform>>,
     /// Cue points changed: save them once the engine has applied it.
     pub cues_dirty: Option<Instant>,

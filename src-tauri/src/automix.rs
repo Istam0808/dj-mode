@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use dj_engine::analysis::Waveform;
-use dj_engine::{DeckCmd, EngineSnapshot, MixerCmd};
+use dj_engine::{Beatgrid, DeckCmd, EngineSnapshot, MixerCmd};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -78,9 +78,13 @@ pub struct DeckView {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
-    /// The track's own BPM (from its grid) and first beat.
+    /// The track's own BPM (from its grid) and first beat: on a deck, the
+    /// grid as it is where the playhead is.
     pub bpm: Option<f64>,
     pub first_beat: f64,
+    /// The whole grid, if known (a floating one counts bars only rightly
+    /// from it).
+    pub grid: Option<Beatgrid>,
     pub tempo: f64,
     pub eq_low: f32,
     /// Last audible moment.
@@ -143,28 +147,26 @@ struct TempoReturn {
 pub fn plan(s: &Settings, d: &DeckView, next: &DeckView) -> (f64, f64, Mode) {
     let smart = s.mode == Mode::Smart && d.bpm.is_some() && next.bpm.is_some();
     let mode = if s.mode == Mode::Smart && !smart { Mode::Fade } else { s.mode };
-    let beat = d.bpm.map(|b| 60.0 / b);
-    let mut len = match mode {
-        Mode::Cut => 0.0,
-        Mode::Fade => s.fade_secs,
-        Mode::Smart => s.beats as f64 * beat.unwrap_or(0.5),
-    };
+    let grid = d.grid.or_else(|| d.bpm.map(|b| Beatgrid::new(b, d.first_beat)));
+    let beats = s.beats as f64;
     let end = track_end(d);
-    let mut start = match d.mix_out {
-        Some(t) => t,
-        None => {
-            let mut t = end - len;
-            // Start a smart mix on a bar line.
-            if let (Mode::Smart, Some(b)) = (mode, beat) {
-                let bar = 4.0 * b;
-                t = d.first_beat + ((t - d.first_beat) / bar).floor() * bar;
-            }
-            t
-        }
+    let mut start = match (d.mix_out, mode, grid) {
+        (Some(t), _, _) => t,
+        // A smart mix starts on the bar line before its beats run out.
+        (None, Mode::Smart, Some(g)) => g.time_of(((g.beat_at(end) - beats) / 4.0).floor() * 4.0),
+        (None, Mode::Smart, None) => end - beats * 0.5,
+        (None, Mode::Fade, _) => end - s.fade_secs,
+        (None, Mode::Cut, _) => end,
     };
     start = start.clamp(0.0, d.duration.max(0.0));
-    len = len.min((d.duration - start).max(0.0));
-    (start, len, mode)
+    let len = match (mode, grid) {
+        (Mode::Cut, _) => 0.0,
+        (Mode::Fade, _) => s.fade_secs,
+        // Counted along the grid: on a floating one beats differ in length.
+        (Mode::Smart, Some(g)) => g.span(start, beats),
+        (Mode::Smart, None) => beats * 0.5,
+    };
+    (start, len.min((d.duration - start).max(0.0)), mode)
 }
 
 /// Where a track's sound ends (or the file, if that is not known).
@@ -478,6 +480,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
                 }),
                 None => (None, None),
             };
+            let grid = if path.is_some() { slot.grid } else { None };
             DeckView {
                 ready: path.is_some() && slot.analysis.is_some(),
                 path,
@@ -487,6 +490,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
                 duration: d.duration,
                 bpm: d.bpm,
                 first_beat: d.first_beat,
+                grid,
                 tempo: d.tempo,
                 eq_low: d.eq[0],
                 sound_end: slot.waveform.as_deref().and_then(sound_end),
@@ -623,6 +627,8 @@ pub struct TransitionSide {
     pub duration: f64,
     /// BPM and first beat.
     pub grid: Option<[f64; 2]>,
+    /// A floating grid's anchors: `[beat, seconds]`.
+    pub anchors: Vec<[f64; 2]>,
     /// Waveform bins per second (None: not analysed yet).
     pub waveform_rate: Option<f64>,
     /// The point set by hand (mix out of the outgoing track, mix in of the
@@ -655,6 +661,7 @@ fn view_of(st: &AppState, path: &str) -> (DeckView, Option<dj_engine::analysis::
         duration,
         bpm: grid.map(|g| g.bpm),
         first_beat: grid.map(|g| g.first_beat).unwrap_or(0.0),
+        grid,
         sound_end: cached.as_ref().and_then(|(_, w)| sound_end(w)),
         mix_in: poi.mix_in,
         mix_out: poi.mix_out,
@@ -687,6 +694,7 @@ pub fn transition_get(state: State<AppState>, from: String, to: String) -> Trans
         path: v.path.clone().unwrap_or_default(),
         duration: v.duration,
         grid: v.bpm.map(|bpm| [bpm, v.first_beat]),
+        anchors: crate::cues::anchor_pairs(v.grid),
         waveform_rate: rate,
         point,
         auto,
@@ -854,6 +862,26 @@ mod tests {
         assert!(sim.queue.is_empty());
         let plays: Vec<_> = sim.log.iter().filter_map(|x| if let Action::Dequeue(p) = x { Some(p.as_str()) } else { None }).collect();
         assert_eq!(plays, ["a120", "b124", "c120"]);
+    }
+
+    #[test]
+    fn a_smart_mix_counts_bars_on_a_floating_grid() {
+        use dj_engine::Pin;
+        // 64 slow beats over the first 36 s, then 120 BPM: bars at 36 s,
+        // 38 s… The snapshot's local grid (as at 10 s) would put them
+        // elsewhere.
+        let grid = Beatgrid::floating(120.0, &[Pin { beat: 0.0, time: 0.0 }, Pin { beat: 64.0, time: 36.0 }]);
+        let local = grid.unwrap().local(10.0);
+        let d = DeckView { bpm: Some(local.bpm), first_beat: local.first_beat, grid, ..track("live", None, 60.0) };
+        let next = track("b124", Some(124.0), 60.0);
+        // 16 beats before the last sound (58 s, beat 108) is beat 92, a bar
+        // line: 50 s, and 16 beats from there take 8 s.
+        assert_eq!(plan(&Settings::default(), &d, &next), (50.0, 8.0, Mode::Smart));
+        // Mix out set by hand in the slow part: 16 of its beats.
+        let by_hand = DeckView { mix_out: Some(9.0), ..d };
+        let (start, len, _) = plan(&Settings::default(), &by_hand, &next);
+        assert_eq!(start, 9.0);
+        assert!((len - 16.0 * 36.0 / 64.0).abs() < 1e-9, "{len}");
     }
 
     #[test]

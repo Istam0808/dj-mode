@@ -217,6 +217,8 @@ export interface TransitionSide {
   path: string;
   duration: number;
   grid: [number, number] | null;
+  /** A floating grid's anchors: [beat, seconds]. */
+  anchors: [number, number][];
   waveformRate: number | null;
   /** Set by hand: mix out of the outgoing track, mix in of the incoming one. */
   point: number | null;

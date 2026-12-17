@@ -7,9 +7,14 @@
 //! 3. Refinement: for BPMs within ±1.5 % of the coarse value, fold the
 //!    whole envelope onto one beat period; the right tempo piles all onsets
 //!    into one sharp peak, which also gives the beat phase.
+//! 4. Drift: follow the beats one by one, held near that tempo. If they
+//!    stray from it (a band speeding up, a tempo change), the grid floats:
+//!    anchors along the beats.
 
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
+
+use crate::track::{fewest_pins, Beatgrid, Pin};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tempo {
@@ -30,7 +35,19 @@ const PRIOR_CENTER: f64 = 125.0;
 const PRIOR_SIGMA_OCTAVES: f64 = 0.8;
 
 pub fn detect(mono: &[f32], sr: u32) -> Option<Tempo> {
+    tempo_of(&onset_envelope(mono, sr)?)
+}
+
+/// The beat grid: one tempo, or a floating grid where the beats drift
+/// from it.
+pub fn detect_grid(mono: &[f32], sr: u32) -> Option<Beatgrid> {
     let env = onset_envelope(mono, sr)?;
+    let t = tempo_of(&env)?;
+    let steady = Beatgrid::new(t.bpm, t.first_beat);
+    Some(floating(&env, &steady).unwrap_or(steady))
+}
+
+fn tempo_of(env: &Envelope) -> Option<Tempo> {
     let coarse = coarse_tempo(&env.values, env.fps)?;
     let (bpm, _, confidence) = refine(&env.values, env.fps, coarse);
     // Place the grid on the kick drum: off-beat hi-hats often produce the
@@ -238,22 +255,158 @@ fn phase_score(o: &[f32], fps: f64, bpm: f64) -> (f32, f64) {
     ((vmax - total / P as f32) / total, phase)
 }
 
+/// How hard the tracked beats keep to the tempo: a gap 5 % off the beat
+/// costs about as much as a weak onset is worth.
+const TIGHTNESS: f64 = 300.0;
+/// The tracked beats stray this far from one tempo (seconds): the tempo
+/// moves.
+const DRIFT_SECS: f64 = 0.025;
+/// Anchors keep the tracked beats within this (seconds).
+const ANCHOR_SECS: f64 = 0.008;
+/// The floating grid must sit on the onsets this much better than the
+/// steady one.
+const BETTER_FIT: f64 = 1.05;
+
+/// A floating grid along the tracked beats, if they drift from `steady`.
+fn floating(env: &Envelope, steady: &Beatgrid) -> Option<Beatgrid> {
+    let o = &env.phase;
+    let beats = track_beats(o, env.fps, steady.bpm);
+    // From the first beat with sound to the last.
+    let strength: Vec<f32> = beats.iter().map(|&f| peak(o, f.round() as i64, 2)).collect();
+    let mut sorted = strength.clone();
+    sorted.sort_by(f32::total_cmp);
+    let loud = sorted[sorted.len() * 3 / 4];
+    if loud <= 0.0 {
+        return None;
+    }
+    let first = strength.iter().position(|&s| s >= 0.15 * loud)?;
+    let last = strength.iter().rposition(|&s| s >= 0.15 * loud)?;
+    let times: Vec<f64> = beats[first..=last].iter().map(|&f| f / env.fps + env.offset).collect();
+    if times.len() < 32 {
+        return None;
+    }
+    // How each beat strays from the straight line through them all; a
+    // running median keeps a corner (a tempo change) and drops a stray beat.
+    let n = times.len() as f64;
+    let mk = (n - 1.0) / 2.0;
+    let mt = times.iter().sum::<f64>() / n;
+    let (mut num, mut den) = (0.0, 0.0);
+    for (k, t) in times.iter().enumerate() {
+        num += (k as f64 - mk) * (t - mt);
+        den += (k as f64 - mk).powi(2);
+    }
+    let len = num / den;
+    let line = |k: usize| mt + (k as f64 - mk) * len;
+    let off: Vec<f64> = times.iter().enumerate().map(|(k, t)| t - line(k)).collect();
+    let smooth: Vec<f64> = (0..off.len())
+        .map(|k| {
+            let mut w: Vec<f64> = off[k.saturating_sub(2)..(k + 3).min(off.len())].to_vec();
+            w.sort_by(f64::total_cmp);
+            w[w.len() / 2]
+        })
+        .collect();
+    if smooth.iter().all(|d| d.abs() < DRIFT_SECS) {
+        return None;
+    }
+    // Numbered as the steady grid numbers the first of them.
+    let k0 = steady.beat_at(times[0]).round();
+    let pins: Vec<Pin> =
+        smooth.iter().enumerate().map(|(k, d)| Pin { beat: k0 + k as f64, time: line(k) + d }).collect();
+    // Its BPM (the browser's, and the tempo past the anchors) is the
+    // average one.
+    let grid = Beatgrid::floating(60.0 / len, &fewest_pins(&pins, ANCHOR_SECS))?;
+    let (lo, hi) = grid.tempo_range();
+    if lo < steady.bpm * 0.8 || hi > steady.bpm * 1.25 {
+        return None;
+    }
+    let (from, to) = (times[0], times[times.len() - 1]);
+    (on_onsets(env, &grid, from, to) > on_onsets(env, steady, from, to) * BETTER_FIT).then_some(grid)
+}
+
+/// Beats by dynamic programming (after Ellis, 2007): the best chain of
+/// beats ending at each frame, where a beat scores its onset strength and
+/// each gap pays for how far it is from the beat period. Frames, with the
+/// onset peak's fraction.
+fn track_beats(o: &[f32], fps: f64, bpm: f64) -> Vec<f64> {
+    let period = fps * 60.0 / bpm;
+    let lo = ((period * 0.8).floor() as usize).max(1);
+    let hi = (period * 1.25).ceil() as usize;
+    if o.len() <= hi {
+        return Vec::new();
+    }
+    let cost: Vec<f64> = (lo..=hi).map(|gap| TIGHTNESS * (gap as f64 / period).ln().powi(2)).collect();
+    let mut score = vec![0f64; o.len()];
+    let mut back = vec![usize::MAX; o.len()];
+    for t in 0..o.len() {
+        let mut best = (f64::MIN, usize::MAX);
+        for gap in lo..=hi.min(t) {
+            let s = score[t - gap] - cost[gap - lo];
+            if s > best.0 {
+                best = (s, t - gap);
+            }
+        }
+        score[t] = o[t] as f64 + if best.1 == usize::MAX { 0.0 } else { best.0 };
+        back[t] = best.1;
+    }
+    let end = (o.len() - hi..o.len()).max_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap_or(o.len() - 1);
+    let mut beats = vec![end];
+    while let Some(&t) = beats.last() {
+        if back[t] == usize::MAX {
+            break;
+        }
+        beats.push(back[t]);
+    }
+    beats.reverse();
+    // On an onset peak: where between the frames it is.
+    beats
+        .into_iter()
+        .map(|t| {
+            let (a, b, c) = (o[t.saturating_sub(1)], o[t], o[(t + 1).min(o.len() - 1)]);
+            let denom = a - 2.0 * b + c;
+            let shift = if b >= a && b >= c && denom < -1e-9 { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+            t as f64 + shift as f64
+        })
+        .collect()
+}
+
+/// Strongest onset within `r` frames of frame `f`.
+fn peak(o: &[f32], f: i64, r: i64) -> f32 {
+    (f - r..=f + r).filter_map(|i| usize::try_from(i).ok().and_then(|i| o.get(i))).copied().fold(0.0, f32::max)
+}
+
+/// How strong the onsets are on the grid's beats between `from` and `to`.
+fn on_onsets(env: &Envelope, g: &Beatgrid, from: f64, to: f64) -> f64 {
+    let (b0, b1) = (g.beat_at(from).ceil() as i64, g.beat_at(to).floor() as i64);
+    if b1 < b0 {
+        return 0.0;
+    }
+    let frame = |t: f64| ((t - env.offset) * env.fps).round() as i64;
+    let sum: f64 = (b0..=b1).map(|b| peak(&env.phase, frame(g.time_of(b as f64)), 1) as f64).sum();
+    sum / (b1 - b0 + 1) as f64
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
     /// A simple four-on-the-floor loop: kicks on beats, hats on off-beats.
     pub fn synth_beat(bpm: f64, first: f64, secs: f64, sr: u32) -> Vec<f32> {
+        let beat = 60.0 / bpm;
+        let times: Vec<f64> = (0..).map(|k| first + k as f64 * beat).take_while(|t| *t < secs).collect();
+        synth_beats(&times, secs, sr)
+    }
+
+    /// Kicks at `times`, hats halfway to the next.
+    pub fn synth_beats(times: &[f64], secs: f64, sr: u32) -> Vec<f32> {
         let n = (secs * sr as f64) as usize;
         let mut out = vec![0f32; n];
-        let beat = 60.0 / bpm;
         let mut seed = 12345u32;
-        let mut k = 0;
-        loop {
-            let t = first + k as f64 * beat;
-            if t >= secs {
-                break;
-            }
+        for (k, &t) in times.iter().enumerate() {
+            let beat = match (times.get(k + 1), k) {
+                (Some(next), _) => next - t,
+                (None, 0) => 0.5,
+                (None, _) => t - times[k - 1],
+            };
             let start = (t * sr as f64) as usize;
             for i in 0..(0.15 * sr as f64) as usize {
                 if start + i >= n {
@@ -265,17 +418,95 @@ pub(crate) mod tests {
                     * (-tt * 18.0).exp()) as f32;
             }
             let hat = ((t + beat / 2.0) * sr as f64) as usize;
+            let mut last = 0.0;
             for i in 0..(0.03 * sr as f64) as usize {
                 if hat + i >= n {
                     break;
                 }
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 let noise = (seed >> 9) as f32 / (1 << 23) as f32 - 1.0;
-                out[hat + i] += 0.2 * noise * (-(i as f32) / (0.006 * sr as f32)).exp();
+                // A hat is all highs: the difference of white noise.
+                let hiss = noise - last;
+                last = noise;
+                out[hat + i] += 0.2 * hiss * (-(i as f32) / (0.006 * sr as f32)).exp();
             }
-            k += 1;
         }
         out
+    }
+
+    /// Beat times from a tempo that follows `bpm_at(seconds)`.
+    fn played(first: f64, secs: f64, bpm_at: impl Fn(f64) -> f64) -> Vec<f64> {
+        let mut times = vec![first];
+        while let Some(&t) = times.last() {
+            let next = t + 60.0 / bpm_at(t);
+            if next >= secs {
+                break;
+            }
+            times.push(next);
+        }
+        times
+    }
+
+    /// The grid has a line on every beat in `times`, numbered one by one.
+    fn on_every_beat(g: &Beatgrid, times: &[f64], within: f64) {
+        let mut worst = (0.0, 0.0);
+        let first = g.beat_at(times[0]).round();
+        for (k, &t) in times.iter().enumerate() {
+            let err = (g.time_of(first + k as f64) - t).abs();
+            if err > worst.0 {
+                worst = (err, t);
+            }
+        }
+        assert!(worst.0 < within, "{:.1} ms off at {:.1} s", worst.0 * 1000.0, worst.1);
+    }
+
+    #[test]
+    fn steady_tracks_keep_one_tempo() {
+        let sr = 44100;
+        for (bpm, jitter) in [(128.0, 0.0), (124.0, 0.006), (92.0, 0.004)] {
+            // A drummer within a few ms of the click.
+            let mut seed = 99u32;
+            let mut times = played(0.3, 120.0, |_| bpm);
+            for t in &mut times {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *t += jitter * ((seed >> 8) as f64 / (1u32 << 24) as f64 * 2.0 - 1.0);
+            }
+            let g = detect_grid(&synth_beats(&times, 120.0, sr), sr).expect("grid");
+            assert!(!g.is_floating(), "{bpm} BPM ±{jitter}: {:?}", g.anchors);
+            assert!((g.bpm - bpm).abs() < 0.05, "{} vs {bpm}", g.bpm);
+        }
+    }
+
+    #[test]
+    fn a_break_without_drums_keeps_one_tempo() {
+        let sr = 44100;
+        let times: Vec<f64> = played(0.2, 120.0, |_| 125.0).into_iter().filter(|t| !(40.0..70.0).contains(t)).collect();
+        let g = detect_grid(&synth_beats(&times, 120.0, sr), sr).expect("grid");
+        assert!(!g.is_floating(), "{:?}", g.anchors);
+    }
+
+    #[test]
+    fn a_band_speeding_up_gets_a_floating_grid() {
+        let sr = 44100;
+        let times = played(0.4, 150.0, |t| 116.0 + 8.0 * t / 150.0);
+        let g = detect_grid(&synth_beats(&times, 150.0, sr), sr).expect("grid");
+        assert!(g.is_floating(), "one tempo: {}", g.bpm);
+        on_every_beat(&g, &times, 0.015);
+        let (lo, hi) = g.tempo_range();
+        assert!(lo < 118.0 && hi > 122.0, "{lo}–{hi}");
+        assert!((g.bpm - 120.0).abs() < 0.3, "the average tempo: {}", g.bpm);
+    }
+
+    #[test]
+    fn a_tempo_change_gets_a_floating_grid() {
+        let sr = 44100;
+        let times = played(0.25, 100.0, |t| if t < 50.0 { 120.0 } else { 126.0 });
+        let g = detect_grid(&synth_beats(&times, 100.0, sr), sr).expect("grid");
+        assert!(g.is_floating(), "one tempo: {}", g.bpm);
+        on_every_beat(&g, &times, 0.015);
+        let (before, after) = (g.bpm_at(25.0), g.bpm_at(75.0));
+        assert!((before - 120.0).abs() < 0.3 && (after - 126.0).abs() < 0.3, "{before} {after}");
+        assert!(g.anchors.as_slice().len() <= 8, "{} anchors", g.anchors.as_slice().len());
     }
 
     fn check(bpm: f64, first: f64) {
