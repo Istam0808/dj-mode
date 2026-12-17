@@ -1,11 +1,12 @@
 //! Import from other DJ apps: iTunes / Music (Library.xml), Rekordbox (XML
-//! export), Traktor (collection.nml) and Serato (crates).
+//! export), Traktor (collection.nml) and Serato (crates, and the points it
+//! keeps in the files' own tags).
 //!
 //! Playlists come over as playlists named "Source · Folder / List" (a new
 //! import replaces them), with their files added to the library. Ratings,
 //! comments and colours fill in what the library does not have yet, and hot
-//! cues, memory cues, loops and beat grids (Rekordbox, Traktor) go to tracks
-//! that have no points of their own yet.
+//! cues, memory cues, loops and beat grids (Rekordbox, Traktor, Serato) go
+//! to tracks that have no points of their own yet.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cues::{self, Poi};
+use dj_engine::serato::Serato;
 use dj_engine::track::fewest_pins;
 use dj_engine::{Beatgrid, Pin};
 use crate::db::Db;
@@ -561,6 +563,40 @@ fn parse_serato(path: &Path, exists: &dyn Fn(&str) -> bool) -> Result<Imported, 
     Ok(out)
 }
 
+/// A Serato track's points as an import's. Its first grid marker opens a
+/// bar.
+pub fn serato_track(path: String, s: &Serato) -> Track {
+    let mut loops: Vec<_> = s.loops.iter().collect();
+    loops.sort_by_key(|l| l.index);
+    let points = Points {
+        cue: None,
+        hot: s.cues.iter().map(|c| (c.index, c.secs)).collect(),
+        loops: loops.iter().map(|l| (l.start, l.end)).collect(),
+        tempo: s.tempo_markers().into_iter().map(|(t, bpm)| (t, bpm, 1.0)).collect(),
+    };
+    Track { path, color: s.color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")), points, ..Track::default() }
+}
+
+/// What Serato keeps in the tags of the crates' files (those on this
+/// computer), a few files at a time.
+fn serato_tracks(lists: &[List]) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    let paths: Vec<&String> = lists.iter().flat_map(|l| &l.paths).filter(|p| seen.insert(p.as_str())).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let chunk = paths.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = paths
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter().filter_map(|p| dj_engine::serato::read(Path::new(p)).map(|s| serato_track((*p).clone(), &s))).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+    })
+}
+
 /// A file name as a key that does not depend on its Unicode form (Music
 /// and Finder may write "й" as one character or as "и" plus a mark) or, on
 /// Windows, on letter case.
@@ -687,7 +723,10 @@ pub struct Report {
 #[tauri::command]
 pub async fn import_library(app: AppHandle, source: Source, path: String, whole: bool) -> CmdResult<Report> {
     tauri::async_runtime::spawn_blocking(move || {
-        let im = parse(source, Path::new(&path))?;
+        let mut im = parse(source, Path::new(&path))?;
+        if source == Source::Serato {
+            im.tracks = serato_tracks(&im.lists);
+        }
         let st = app.state::<AppState>();
         Ok(apply(&app, &st, source, im, whole))
     })
@@ -1069,5 +1108,97 @@ mod tests {
         assert_eq!(Path::new(&im.lists[0].paths[0]), on_drive);
         #[cfg(not(windows))]
         assert_eq!(im.lists[0].paths[0], "/Users/me/Music/One.mp3");
+    }
+
+    #[test]
+    fn serato_points_come_over() {
+        use dj_engine::serato::{Cue, Loop};
+        let s = Serato {
+            cues: vec![
+                Cue { index: 2, secs: 61.25, color: [0, 0xcc, 0], name: String::new() },
+                Cue { index: 0, secs: 1.5, color: [0xcc, 0, 0], name: "Drop".into() },
+            ],
+            loops: vec![
+                Loop { index: 3, start: 90.0, end: 92.0, name: String::new(), locked: false },
+                Loop { index: 1, start: 8.0, end: 12.0, name: String::new(), locked: true },
+            ],
+            color: Some([0xcc, 0x00, 0x88]),
+            grid: vec![(0.5, 64), (32.5, 0)],
+            grid_bpm: Some(126.0),
+        };
+        let t = serato_track("/m/a.mp3".into(), &s);
+        assert_eq!(t.color.as_deref(), Some("#cc0088"));
+        assert_eq!(t.points.hot, [(2, 61.25), (0, 1.5)]);
+        assert_eq!(t.points.loops, [(8.0, 12.0), (90.0, 92.0)], "in the order of their pads");
+        let g = t.points.grid().unwrap();
+        // 120 BPM from the first marker, a bar there, 126 from the second.
+        assert!((g.time_of(0.0) - 0.5).abs() < 1e-9 && (g.time_of(64.0) - 32.5).abs() < 1e-6);
+        assert!((g.time_of(72.0) - (32.5 + 8.0 * 60.0 / 126.0)).abs() < 1e-6);
+        assert_eq!(g.bpm, 126.0);
+
+        // Only a grid: one marker, a constant grid.
+        let s = Serato { grid: vec![(0.2, 0)], grid_bpm: Some(128.0), ..Serato::default() };
+        let t = serato_track("/m/b.mp3".into(), &s);
+        assert_eq!(t.points.grid(), Some(Beatgrid::new(128.0, 0.2)));
+        assert_eq!(t.color, None);
+    }
+
+    /// Serato's grid in a WAV's tags: the file, then an "id3 " chunk with
+    /// a GEOB frame (ID3v2.3).
+    fn wav_with_serato_grid(path: &Path, bpm: f32, first: f32) {
+        wav(path);
+        let mut grid = vec![1, 0];
+        grid.extend(1u32.to_be_bytes());
+        grid.extend(first.to_be_bytes());
+        grid.extend(bpm.to_be_bytes());
+        grid.push(0);
+        let mut geob = vec![0];
+        geob.extend(b"application/octet-stream\0\0Serato BeatGrid\0");
+        geob.extend(grid);
+        let mut frame = b"GEOB".to_vec();
+        frame.extend((geob.len() as u32).to_be_bytes());
+        frame.extend([0, 0]);
+        frame.extend(geob);
+        let n = frame.len() as u32;
+        let mut tag = b"ID3\x03\0\0".to_vec();
+        tag.extend([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127].map(|b| b as u8));
+        tag.extend(frame);
+        let mut b = std::fs::read(path).unwrap();
+        b.extend(b"id3 ");
+        b.extend((tag.len() as u32).to_le_bytes());
+        b.extend(&tag);
+        if tag.len() % 2 == 1 {
+            b.push(0);
+        }
+        let riff = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn serato_points_are_read_from_the_files() {
+        let dir = std::env::temp_dir().join(format!("djmode-serato-files-{}", std::process::id()));
+        let (data, cache) = (dir.join("data"), dir.join("cache"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let s = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let (tagged, plain, gone) = (s("tagged.wav"), s("plain.wav"), s("gone.wav"));
+        wav_with_serato_grid(Path::new(&tagged), 124.0, 0.25);
+        wav(Path::new(&plain));
+        let lists = vec![
+            List { name: "A".into(), paths: vec![tagged.clone(), plain.clone(), gone.clone()] },
+            List { name: "B".into(), paths: vec![tagged.clone()] },
+        ];
+        let tracks = serato_tracks(&lists);
+        assert_eq!(tracks.len(), 1, "once, and only the file with Serato's tags");
+        assert_eq!(tracks[0].path, tagged);
+
+        let db = crate::db::tests::memory();
+        let (r, _) = merge(&db, &data, &cache, Source::Serato, Imported { tracks, lists }, false);
+        assert_eq!((r.lists, r.added, r.missing, r.points), (2, 2, 1, 1));
+        assert_eq!(cues::load_grid(&data, Path::new(&tagged)), Some(Beatgrid::new(124.0, 0.25)));
+        assert_eq!(db.track(&tagged).unwrap().bpm, Some(124.0));
+        assert_eq!(cues::load_grid(&data, Path::new(&plain)), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -27,8 +27,8 @@ const SOURCES: { id: ImportSource; name: string; what: string; hint: string }[] 
   {
     id: "serato",
     name: "Serato",
-    what: "крейты",
-    hint: "Папка _Serato_/Subcrates в «Музыке» или на флешке, либо один файл .crate.",
+    what: "крейты, цвета, метки, петли, сетка",
+    hint: "Папка _Serato_/Subcrates в «Музыке» или на флешке, либо один файл .crate. Метки, петли и сетку Serato хранит в тегах самих файлов — они читаются при импорте.",
   },
 ];
 

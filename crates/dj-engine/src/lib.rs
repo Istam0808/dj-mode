@@ -28,6 +28,7 @@ pub mod meta;
 mod metronome;
 pub mod resample;
 pub mod sampler;
+pub mod serato;
 pub mod sounds;
 pub mod stems;
 pub mod spill;
