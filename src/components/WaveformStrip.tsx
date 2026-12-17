@@ -1,7 +1,7 @@
 import { beatAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, shownDecks, useStore } from "../lib/store";
-import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
+import { drawBands, fitText, hotCueColor, hotCueName } from "./waveDraw";
 
 /** Marks of a floating grid's anchors. */
 const ANCHOR_COLOR = "#ffb547";
@@ -100,8 +100,9 @@ function ScrollingWave({ deck }: { deck: number }) {
     snap.hotCues.forEach((c, i) => {
       if (c == null) return;
       const x = Math.round(xAt(c));
-      if (x < -20 || x > w + 20) return;
-      ctx.fillStyle = HOT_CUE_COLORS[i];
+      if (x < -170 || x > w + 20) return;
+      const col = hotCueColor(info.hotLabels, i);
+      ctx.fillStyle = col;
       ctx.fillRect(x, 0, 2, h);
       ctx.fillRect(x, h - 14, 14, 14);
       ctx.fillStyle = "#000";
@@ -109,6 +110,17 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(String(i + 1), x + 7, h - 7);
+      // Its name, on a dark tab after the flag.
+      const name = hotCueName(info.hotLabels, i);
+      if (name) {
+        ctx.font = "600 10px Inter, \"Segoe UI\", system-ui, sans-serif";
+        ctx.textAlign = "left";
+        const text = fitText(ctx, name, 140);
+        ctx.fillStyle = "rgba(12,15,21,0.8)";
+        ctx.fillRect(x + 14, h - 14, ctx.measureText(text).width + 8, 14);
+        ctx.fillStyle = col;
+        ctx.fillText(text, x + 18, h - 7);
+      }
     });
 
     // Where the track runs underneath a slip action or loop roll.

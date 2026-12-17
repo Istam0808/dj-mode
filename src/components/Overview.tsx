@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { api } from "../lib/api";
 import { useCanvas } from "../lib/hooks";
 import { DECK_COLORS, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
-import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
+import { drawBands, hotCueColor } from "./waveDraw";
 
 /** Whole-track waveform with playhead and cue markers; click or drag to seek. */
 export function Overview({ deck }: { deck: number }) {
@@ -54,7 +54,7 @@ export function Overview({ deck }: { deck: number }) {
     ctx.fillRect(Math.round(xAt(snap.cue)), 0, 1, h);
     snap.hotCues.forEach((t, i) => {
       if (t == null) return;
-      ctx.fillStyle = HOT_CUE_COLORS[i];
+      ctx.fillStyle = hotCueColor(info.hotLabels, i);
       ctx.fillRect(Math.round(xAt(t)) - 1, 0, 3, 6);
     });
 

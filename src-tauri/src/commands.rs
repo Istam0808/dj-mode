@@ -251,6 +251,17 @@ struct DeckLoaded {
     track_id: u64,
     meta: TrackMeta,
     duration: f64,
+    /// Names and colours of its hot cues, by pad.
+    hot_labels: Vec<cues::Label>,
+}
+
+/// The names and colours of the hot cues on a deck changed.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckLabels {
+    pub deck: usize,
+    pub track_id: u64,
+    pub labels: Vec<cues::Label>,
 }
 
 #[derive(Clone, Serialize)]
@@ -351,7 +362,8 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             }
             let loaded_path = meta.path.clone();
             crate::video::track_loaded(&app, deck, track_id, &p, &meta.title, &meta.artist);
-            let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration });
+            let hot_labels = cues::load_labels(&st.paths.data, &p);
+            let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration, hot_labels });
             crate::sampler::track_loaded(&app, &loaded_path);
 
             // A track analysed before gets its grid and waveform right away,

@@ -208,7 +208,7 @@ pub fn track_waveform(state: State<AppState>, path: String) -> CmdResult<Respons
 
 /// Store the points of a track, and put them on any deck holding it.
 #[tauri::command]
-pub fn poi_set(state: State<AppState>, path: String, poi: Poi) -> CmdResult<()> {
+pub fn poi_set(app: AppHandle, state: State<AppState>, path: String, poi: Poi) -> CmdResult<()> {
     let p = Path::new(&path);
     let duration = state.db.track(&path).map(|t| t.duration).unwrap_or(0.0);
     let poi = poi.cleaned(duration);
@@ -224,6 +224,7 @@ pub fn poi_set(state: State<AppState>, path: String, poi: Poi) -> CmdResult<()> 
             .collect()
     };
     for (deck, track_id) in decks {
+        let _ = app.emit("deck-labels", crate::commands::DeckLabels { deck, track_id, labels: poi.hot_labels.clone() });
         state.engine.restore_cues(deck, track_id, &poi.cue_set());
         for (i, _) in poi.hot_cues.iter().enumerate().take(HOT_CUES).filter(|(_, h)| h.is_none()) {
             state.engine.deck(deck, DeckCmd::HotCueDelete(i));

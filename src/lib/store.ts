@@ -16,7 +16,9 @@ import type {
   UserPad,
   CrossfaderCurve,
   DeckAnalyzedEvent,
+  CueLabel,
   DeckGridEvent,
+  DeckLabelsEvent,
   DeckLoadedEvent,
   EngineSnapshot,
   AnalyzeProgress,
@@ -105,6 +107,8 @@ export interface DeckInfo {
   anchors: [number, number][];
   /** The grid was set by hand. */
   gridEdited: boolean;
+  /** Names and colours of the hot cues, by pad. */
+  hotLabels: CueLabel[];
   key: string | null;
   camelot: string | null;
   waveform: Uint8Array | null;
@@ -122,6 +126,7 @@ const emptyDeck = (): DeckInfo => ({
   firstBeat: 0,
   anchors: [],
   gridEdited: false,
+  hotLabels: [],
   key: null,
   camelot: null,
   waveform: null,
@@ -602,11 +607,12 @@ export async function startBridge() {
   });
 
   await listen<DeckLoadedEvent>("deck-loaded", (e) => {
-    const { deck, trackId, meta, duration } = e.payload;
+    const { deck, trackId, meta, duration, hotLabels } = e.payload;
     patchDeck(deck, {
       trackId,
       meta,
       duration,
+      hotLabels: hotLabels ?? [],
       loading: false,
       analyzing: true,
       error: null,
@@ -635,6 +641,12 @@ export async function startBridge() {
       waveform,
       waveformRate: p.waveformRate,
     });
+  });
+
+  await listen<DeckLabelsEvent>("deck-labels", (e) => {
+    const p = e.payload;
+    if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
+    patchDeck(p.deck, { hotLabels: p.labels });
   });
 
   await listen<DeckGridEvent>("deck-grid", (e) => {

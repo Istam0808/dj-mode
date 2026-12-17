@@ -252,10 +252,18 @@ export interface TagResult {
   failed: string[];
 }
 
+/** A hot cue's name and colour ("#rrggbb"; none: the pad's own colour). */
+export interface CueLabel {
+  name?: string;
+  color?: string | null;
+}
+
 /** Every point the DJ can place on a track (seconds). */
 export interface Poi {
   cue: number | null;
   hotCues: (number | null)[];
+  /** Names and colours of the hot cues, by pad. */
+  hotLabels: CueLabel[];
   savedLoops: ([number, number] | null)[];
   mixIn: number | null;
   mixOut: number | null;
@@ -363,6 +371,14 @@ export interface DeckLoadedEvent {
   trackId: number;
   meta: TrackMeta;
   duration: number;
+  hotLabels: CueLabel[];
+}
+
+/** The names and colours of a deck's hot cues changed. */
+export interface DeckLabelsEvent {
+  deck: number;
+  trackId: number;
+  labels: CueLabel[];
 }
 
 export interface DeckAnalyzedEvent {

@@ -17,7 +17,7 @@ use quick_xml::{Reader, XmlVersion};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::cues::{self, Poi};
+use crate::cues::{self, Label, Poi};
 use dj_engine::serato::Serato;
 use dj_engine::track::fewest_pins;
 use dj_engine::{Beatgrid, Pin};
@@ -51,6 +51,8 @@ impl Source {
 pub struct Points {
     pub cue: Option<f64>,
     pub hot: Vec<(usize, f64)>,
+    /// Names and colours of hot cues, by pad.
+    pub labels: Vec<(usize, Label)>,
     pub loops: Vec<(f64, f64)>,
     /// Tempo markers: seconds, BPM from there, beat of the bar there (1–4).
     pub tempo: Vec<(f64, f64, f64)>,
@@ -300,7 +302,18 @@ pub fn parse_rekordbox(bytes: &[u8]) -> Result<Imported, String> {
                     let n = num(&a, "Num").unwrap_or(-1.0);
                     match (num(&a, "Type").unwrap_or(0.0) as i64, num(&a, "End")) {
                         (4, Some(end)) if end > start => t.points.loops.push((start, end)),
-                        (0, _) if n >= 0.0 => t.points.hot.push((n as usize, start)),
+                        (0, _) if n >= 0.0 => {
+                            t.points.hot.push((n as usize, start));
+                            let rgb = ["Red", "Green", "Blue"].map(|c| num(&a, c).filter(|v| (0.0..=255.0).contains(v)).map(|v| v as u8));
+                            let color = match rgb {
+                                [Some(r), Some(g), Some(b)] => Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                                _ => None,
+                            };
+                            let label = Label { name: a.get("Name").cloned().unwrap_or_default(), color };
+                            if !label.is_empty() {
+                                t.points.labels.push((n as usize, label));
+                            }
+                        }
                         // Memory cue or load point: the first one is the cue.
                         (0 | 3, _) => {
                             t.points.cue.get_or_insert(start);
@@ -425,7 +438,14 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
                     match num(&a, "TYPE").unwrap_or(0.0) as i64 {
                         4 => grid_at.push(start),
                         5 if len > 0.0 => t.points.loops.push((start, start + len)),
-                        0 | 3 if hot >= 0.0 => t.points.hot.push((hot as usize, start)),
+                        0 | 3 if hot >= 0.0 => {
+                            t.points.hot.push((hot as usize, start));
+                            // ("n.n." is Traktor's name for a cue not named.)
+                            let name = a.get("NAME").map(|n| n.trim()).filter(|n| !n.is_empty() && *n != "n.n.");
+                            if let Some(name) = name {
+                                t.points.labels.push((hot as usize, Label { name: name.to_string(), color: None }));
+                            }
+                        }
                         0 | 3 => {
                             t.points.cue.get_or_insert(start);
                         }
@@ -571,6 +591,7 @@ pub fn serato_track(path: String, s: &Serato) -> Track {
     let points = Points {
         cue: None,
         hot: s.cues.iter().map(|c| (c.index, c.secs)).collect(),
+        labels: s.cues.iter().map(|c| (c.index, Label { name: c.name.clone(), color: Some(format!("#{:02x}{:02x}{:02x}", c.color[0], c.color[1], c.color[2])) })).collect(),
         loops: loops.iter().map(|l| (l.start, l.end)).collect(),
         tempo: s.tempo_markers().into_iter().map(|(t, bpm)| (t, bpm, 1.0)).collect(),
     };
@@ -807,6 +828,12 @@ fn merge(db: &Db, data: &Path, cache: &Path, source: Source, mut im: Imported, w
                     *slot = Some(at);
                 }
             }
+            poi.hot_labels = vec![Label::default(); dj_engine::HOT_CUES];
+            for (i, l) in &t.points.labels {
+                if let Some(slot) = poi.hot_labels.get_mut(*i) {
+                    *slot = l.clone();
+                }
+            }
             for (slot, &(a, b)) in poi.saved_loops.iter_mut().zip(&t.points.loops) {
                 *slot = Some([a, b]);
             }
@@ -868,7 +895,13 @@ mod tests {
         mine.comment = "mine".into();
         db.update_track(&mine);
 
-        let points = Points { hot: vec![(0, 0.5), (12, 0.2)], tempo: vec![(0.1, 124.0, 1.0)], ..Points::default() };
+        let named = Label { name: "Drop".into(), color: Some("#28e214".into()) };
+        let points = Points {
+            hot: vec![(0, 0.5), (12, 0.2)],
+            labels: vec![(0, named.clone()), (5, Label { name: "no cue".into(), color: None })],
+            tempo: vec![(0.1, 124.0, 1.0)],
+            ..Points::default()
+        };
         let im = || Imported {
             tracks: vec![
                 Track { path: a.clone(), rating: 5, comment: "theirs".into(), color: Some("#ff0000".into()), points: points.clone() },
@@ -890,6 +923,8 @@ mod tests {
         let pa = cues::load_poi(&data, Path::new(&a));
         assert_eq!(pa.hot_cues[0], Some(0.5));
         assert!(pa.hot_cues.iter().skip(1).all(Option::is_none), "a slot past the last pad is dropped");
+        assert_eq!(pa.hot_labels[0], named);
+        assert!(pa.hot_labels[5].is_empty(), "a label without its cue is dropped");
         assert_eq!(cues::load_grid(&data, Path::new(&a)).map(|g| g.bpm), Some(124.0));
         assert_eq!(cues::load_poi(&data, Path::new(&b)).cue, Some(0.25));
 
@@ -991,7 +1026,7 @@ mod tests {
       <TEMPO Inizio="0.120" Bpm="124.00" Metro="4/4" Battito="1"/>
       <TEMPO Inizio="60.120" Bpm="125.00" Metro="4/4" Battito="1"/>
       <POSITION_MARK Name="" Type="0" Start="0.120" Num="-1"/>
-      <POSITION_MARK Name="Drop" Type="0" Start="64.5" Num="0"/>
+      <POSITION_MARK Name="Drop" Type="0" Start="64.5" Num="0" Red="40" Green="226" Blue="20"/>
       <POSITION_MARK Name="" Type="0" Start="96.5" Num="3"/>
       <POSITION_MARK Name="" Type="4" Start="32.0" End="34.0" Num="-1"/>
     </TRACK>
@@ -1022,6 +1057,7 @@ mod tests {
         assert!((g.time_of(124.0) - 60.12).abs() < 1e-9, "the second marker is beat 124");
         assert_eq!(t.points.cue, Some(0.12));
         assert_eq!(t.points.hot, [(0, 64.5), (3, 96.5)]);
+        assert_eq!(t.points.labels, [(0, Label { name: "Drop".into(), color: Some("#28e214".into()) })], "unnamed and uncoloured: no label");
         assert_eq!(t.points.loops, [(32.0, 34.0)]);
         assert_eq!(im.tracks[1].path, "/Users/me/Two Two.wav");
         let names: Vec<_> = im.lists.iter().map(|l| (l.name.as_str(), l.paths.len())).collect();
@@ -1041,6 +1077,7 @@ mod tests {
   <TEMPO BPM="128.000000" BPM_QUALITY="100"></TEMPO>
   <CUE_V2 NAME="AutoGrid" DISPL_ORDER="0" TYPE="4" START="250.5" LEN="0" REPEATS="-1" HOTCUE="0"></CUE_V2>
   <CUE_V2 NAME="n.n." TYPE="0" START="30000" LEN="0" HOTCUE="1"></CUE_V2>
+  <CUE_V2 NAME="Break" TYPE="0" START="45000" LEN="0" HOTCUE="4"></CUE_V2>
   <CUE_V2 NAME="Load" TYPE="3" START="1000" LEN="0" HOTCUE="-1"></CUE_V2>
   <CUE_V2 NAME="Loop" TYPE="5" START="60000" LEN="1875" HOTCUE="2"></CUE_V2>
 </ENTRY>
@@ -1063,7 +1100,8 @@ mod tests {
         assert_eq!(t.path, "/Users/me/Music/One.mp3");
         assert_eq!((t.rating, t.comment.as_str()), (3, "dub"));
         assert_eq!(t.points.grid(), Some(dj_engine::Beatgrid::new(128.0, 0.2505)));
-        assert_eq!(t.points.hot, [(1, 30.0)]);
+        assert_eq!(t.points.hot, [(1, 30.0), (4, 45.0)]);
+        assert_eq!(t.points.labels, [(4, Label { name: "Break".into(), color: None })], "n.n. is no name");
         assert_eq!(t.points.cue, Some(1.0));
         assert_eq!(t.points.loops, [(60.0, 61.875)]);
         assert_eq!(im.tracks[1].path, "/Volumes/USB/Sets/Ext.flac");
@@ -1129,6 +1167,8 @@ mod tests {
         let t = serato_track("/m/a.mp3".into(), &s);
         assert_eq!(t.color.as_deref(), Some("#cc0088"));
         assert_eq!(t.points.hot, [(2, 61.25), (0, 1.5)]);
+        let label = |name: &str, color: &str| Label { name: name.into(), color: Some(color.into()) };
+        assert_eq!(t.points.labels, [(2, label("", "#00cc00")), (0, label("Drop", "#cc0000"))]);
         assert_eq!(t.points.loops, [(8.0, 12.0), (90.0, 92.0)], "in the order of their pads");
         let g = t.points.grid().unwrap();
         // 120 BPM from the first marker, a bar there, 126 from the second.

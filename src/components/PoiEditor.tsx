@@ -3,8 +3,8 @@ import { api } from "../lib/api";
 import { formatPoint, parseTime } from "../lib/format";
 import { useCanvas } from "../lib/hooks";
 import { useStore } from "../lib/store";
-import type { Poi, PoiInfo } from "../lib/types";
-import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
+import type { CueLabel, Poi, PoiInfo } from "../lib/types";
+import { drawBands, HOT_CUE_COLORS, hotCueColor, hotCueName } from "./waveDraw";
 
 /** Which point a click on the waveform places. */
 type Slot = { kind: "cue" } | { kind: "hot"; i: number } | { kind: "loop"; i: number } | { kind: "mixIn" } | { kind: "mixOut" };
@@ -126,7 +126,7 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
     if (poi.mixIn != null) flag(poi.mixIn, MIX_IN, "IN", slot.kind === "mixIn");
     if (poi.mixOut != null) flag(poi.mixOut, MIX_OUT, "OUT", slot.kind === "mixOut");
     if (poi.cue != null) flag(poi.cue, "#ffffff", "C", slot.kind === "cue");
-    poi.hotCues.forEach((t, i) => t != null && flag(t, HOT_CUE_COLORS[i], String(i + 1), slot.kind === "hot" && slot.i === i));
+    poi.hotCues.forEach((t, i) => t != null && flag(t, hotCueColor(poi.hotLabels, i), String(i + 1), slot.kind === "hot" && slot.i === i));
     if (hover != null) {
       ctx.fillStyle = "rgba(255,255,255,0.5)";
       ctx.fillRect(Math.round(hover), 12, 1, h - 12);
@@ -150,10 +150,19 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
   };
 
   const set = (patch: Partial<Poi>) => poi && setPoi({ ...poi, ...patch });
+  /** Change hot cue `i`'s name or colour (`null` patch: forget both). */
+  const setLabel = (i: number, patch: Partial<CueLabel> | null) => {
+    if (!poi) return;
+    const hotLabels = poi.hotCues.map((_, k) => poi.hotLabels?.[k] ?? {});
+    hotLabels[i] = patch ? { ...hotLabels[i], ...patch } : {};
+    set({ hotLabels });
+  };
   const row = (s: Slot, label: string, color: string, value: number | null, onTime: (t: number | null) => void, extra?: React.ReactNode) => (
     <div key={`${s.kind}${(s as { i?: number }).i ?? ""}`} className={`poi-row ${sameSlot(s, slot) ? "on" : ""}`} onPointerDown={() => setSlot(s)}>
       <span className="poi-dot" style={{ background: value == null ? "transparent" : color, borderColor: color }} />
-      <span className="poi-name">{label}</span>
+      <span className={`poi-name ${s.kind === "hot" ? "grow" : ""}`} title={label}>
+        {label}
+      </span>
       <TimeBox value={value} max={dur} onChange={onTime} />
       {extra}
       <button className="icon-btn" title="Убрать" disabled={value == null} onClick={() => onTime(null)}>
@@ -201,13 +210,17 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
           <div className="poi-cols">
             <div>
               <h3>Hot cues</h3>
-              {poi.hotCues.map((t, i) =>
-                row({ kind: "hot", i }, String(i + 1), HOT_CUE_COLORS[i], t, (v) => {
+              {poi.hotCues.map((t, i) => {
+                const name = t != null ? hotCueName(poi.hotLabels, i) : "";
+                return row({ kind: "hot", i }, name ? `${i + 1} · ${name}` : String(i + 1), hotCueColor(poi.hotLabels, i), t, (v) => {
                   const hotCues = [...poi.hotCues];
                   hotCues[i] = v;
-                  set({ hotCues });
-                }),
-              )}
+                  // A cue taken away takes its name and colour.
+                  const hotLabels = poi.hotCues.map((_, k) => (k === i && v == null ? {} : (poi.hotLabels?.[k] ?? {})));
+                  set({ hotCues, hotLabels });
+                });
+              })}
+              {slot.kind === "hot" && <LabelBox i={slot.i} label={poi.hotLabels?.[slot.i] ?? {}} placed={poi.hotCues[slot.i] != null} onChange={(p) => setLabel(slot.i, p)} />}
             </div>
             <div>
               <h3>Петли</h3>
@@ -256,6 +269,36 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
             Сохранить
           </button>
         </footer>
+      </div>
+    </div>
+  );
+}
+
+/** The name and colour of the hot cue picked in the list. */
+function LabelBox({ i, label, placed, onChange }: { i: number; label: CueLabel; placed: boolean; onChange: (p: Partial<CueLabel>) => void }) {
+  const own = label.color && !HOT_CUE_COLORS.includes(label.color) ? label.color : null;
+  return (
+    <div className="poi-label">
+      <input
+        className="text-input"
+        value={placed ? (label.name ?? "") : ""}
+        maxLength={32}
+        disabled={!placed}
+        placeholder={placed ? `Имя хот-кью ${i + 1}` : `Хот-кью ${i + 1} не поставлен`}
+        onChange={(e) => onChange({ name: e.target.value })}
+      />
+      <div className="swatches small">
+        <button
+          className={`swatch ${label.color ? "" : "on"}`}
+          style={{ background: HOT_CUE_COLORS[i] }}
+          disabled={!placed}
+          title="Цвет пэда"
+          onClick={() => onChange({ color: null })}
+        />
+        {own && <button className="swatch on" style={{ background: own }} disabled={!placed} title={`Свой цвет ${own}`} />}
+        {HOT_CUE_COLORS.filter((c) => c !== HOT_CUE_COLORS[i]).map((c) => (
+          <button key={c} className={`swatch ${label.color === c ? "on" : ""}`} style={{ background: c }} disabled={!placed} onClick={() => onChange({ color: c })} />
+        ))}
       </div>
     </div>
   );

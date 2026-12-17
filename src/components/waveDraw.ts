@@ -1,6 +1,8 @@
 // Waveform drawing shared by the scrolling view and the track overview.
 // Data: [low, mid, high, peak] bytes per bin.
 
+import type { CueLabel } from "../lib/types";
+
 export const BAND_COLORS = ["#4f6bff", "#ff9a3c", "#eaf2ff"];
 export const HOT_CUE_COLORS = [
   "#ff4d5e",
@@ -12,6 +14,20 @@ export const HOT_CUE_COLORS = [
   "#b06bff",
   "#ff5bd1",
 ];
+
+/** A hot cue's colour: its own, or its pad's. */
+export const hotCueColor = (labels: CueLabel[] | undefined, i: number) => labels?.[i]?.color || HOT_CUE_COLORS[i % HOT_CUE_COLORS.length];
+
+/** A hot cue's name ("" when it has none). */
+export const hotCueName = (labels: CueLabel[] | undefined, i: number) => labels?.[i]?.name ?? "";
+
+/** `text` cut with "…" to fit `max` pixels in the context's font. */
+export function fitText(ctx: CanvasRenderingContext2D, text: string, max: number): string {
+  if (ctx.measureText(text).width <= max) return text;
+  let s = text;
+  while (s.length > 1 && ctx.measureText(`${s}…`).width > max) s = s.slice(0, -1);
+  return `${s.trimEnd()}…`;
+}
 
 /**
  * Draw bins [`bin(x)`, `bin(x + step)`) for every column x in [x0, x1),

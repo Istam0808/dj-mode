@@ -1,5 +1,6 @@
-//! What the DJ sets on each track — cue, hot cues, saved loops, automix
-//! points, a corrected beat grid and key — kept in the app data folder so it
+//! What the DJ sets on each track — cue, hot cues (with their names and
+//! colours), saved loops, automix points, a corrected beat grid and key —
+//! kept in the app data folder so it
 //! survives restarts. Keyed by file path only, so editing a file's tags does not lose
 //! it.
 
@@ -25,6 +26,9 @@ struct Stored {
     path: String,
     cue: Option<f64>,
     hot_cues: Vec<Option<f64>>,
+    /// Their names and colours, by pad (the empty ones at the end left out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hot_labels: Vec<Label>,
     saved_loops: Vec<Option<[f64; 2]>>,
     /// Beat grid set by hand: BPM and first beat (seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +52,7 @@ impl Stored {
             path: path.to_string_lossy().into_owned(),
             cue: None,
             hot_cues: vec![None; HOT_CUES],
+            hot_labels: Vec::new(),
             saved_loops: vec![None; SAVED_LOOPS],
             grid: None,
             grid_anchors: None,
@@ -68,12 +73,54 @@ impl Stored {
     }
 }
 
+/// A hot cue's name, and its colour ("#rrggbb"; none: the pad's own).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Label {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Longest name kept, in characters.
+pub const LABEL_CHARS: usize = 32;
+
+impl Label {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.color.is_none()
+    }
+
+    /// The name on one line, trimmed, at most [`LABEL_CHARS`]; the colour
+    /// only as "#rrggbb" (lower case).
+    pub fn cleaned(&self) -> Label {
+        let name: String = self.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LABEL_CHARS).collect();
+        let color = self.color.as_deref().map(str::trim).filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit()));
+        Label { name: name.trim_end().to_string(), color: color.map(str::to_ascii_lowercase) }
+    }
+}
+
+/// The labels of the hot cues that are set, one per pad.
+fn labels_of(labels: &[Label], hot: &[Option<f64>]) -> Vec<Label> {
+    (0..HOT_CUES).map(|i| labels.get(i).filter(|_| hot.get(i).is_some_and(Option::is_some)).map(Label::cleaned).unwrap_or_default()).collect()
+}
+
+/// As stored: without the empty ones at the end.
+fn compact(mut labels: Vec<Label>) -> Vec<Label> {
+    while labels.last().is_some_and(Label::is_empty) {
+        labels.pop();
+    }
+    labels
+}
+
 /// Every point the DJ can place on a track, for the point editor.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Poi {
     pub cue: Option<f64>,
     pub hot_cues: Vec<Option<f64>>,
+    /// Names and colours of the hot cues, by pad.
+    pub hot_labels: Vec<Label>,
     pub saved_loops: Vec<Option<[f64; 2]>>,
     pub mix_in: Option<f64>,
     pub mix_out: Option<f64>,
@@ -102,6 +149,7 @@ impl Poi {
         loops.resize(SAVED_LOOPS, None);
         Poi {
             cue: self.cue.filter(ok),
+            hot_labels: labels_of(&self.hot_labels, &hot),
             hot_cues: hot,
             saved_loops: loops,
             mix_in: self.mix_in.filter(ok),
@@ -182,12 +230,26 @@ pub fn anchor_pairs(g: Option<Beatgrid>) -> Vec<[f64; 2]> {
     g.map(|g| g.anchors.as_slice().iter().map(|p| [p.beat, p.time]).collect()).unwrap_or_default()
 }
 
-pub fn save(data: &Path, path: &Path, cues: &CueSet) {
+/// Store a deck's cue points. A hot cue taken away takes its name and
+/// colour with it: then the labels left come back.
+pub fn save(data: &Path, path: &Path, cues: &CueSet) -> Option<Vec<Label>> {
+    let mut changed = None;
     update(data, path, |s| {
         s.cue = cues.cue;
         s.hot_cues = cues.hot_cues.to_vec();
         s.saved_loops = cues.saved_loops.iter().map(|l| l.map(|(a, b)| [a, b])).collect();
+        let labels = labels_of(&s.hot_labels, &s.hot_cues);
+        if compact(labels.clone()) != s.hot_labels {
+            s.hot_labels = compact(labels.clone());
+            changed = Some(labels);
+        }
     });
+    changed
+}
+
+/// The names and colours of a track's hot cues, one per pad.
+pub fn load_labels(data: &Path, path: &Path) -> Vec<Label> {
+    read(data, path).map(|s| labels_of(&s.hot_labels, &s.hot_cues)).unwrap_or_else(|| vec![Label::default(); HOT_CUES])
 }
 
 /// Store a grid set by hand, or forget it (`None`), keeping the cue points.
@@ -215,6 +277,7 @@ pub fn load_poi(data: &Path, path: &Path) -> Poi {
     let s = read(data, path);
     Poi {
         cue: c.cue,
+        hot_labels: labels_of(s.as_ref().map_or(&[][..], |s| &s.hot_labels), &c.hot_cues),
         hot_cues: c.hot_cues.to_vec(),
         saved_loops: c.saved_loops.iter().map(|l| l.map(|(a, b)| [a, b])).collect(),
         mix_in: s.as_ref().and_then(|s| s.mix_in).filter(|t| t.is_finite() && *t >= 0.0),
@@ -228,6 +291,7 @@ pub fn save_poi(data: &Path, path: &Path, poi: &Poi) {
     update(data, path, |s| {
         s.cue = c.cue;
         s.hot_cues = c.hot_cues.to_vec();
+        s.hot_labels = compact(labels_of(&poi.hot_labels, &s.hot_cues));
         s.saved_loops = c.saved_loops.iter().map(|l| l.map(|(a, b)| [a, b])).collect();
         s.mix_in = poi.mix_in;
         s.mix_out = poi.mix_out;
@@ -333,9 +397,11 @@ mod tests {
 
     #[test]
     fn the_editor_cannot_store_nonsense() {
+        let label = |name: &str, color: Option<&str>| Label { name: name.into(), color: color.map(Into::into) };
         let poi = Poi {
             cue: Some(-1.0),
             hot_cues: vec![Some(5.0), Some(f64::NAN), Some(500.0)],
+            hot_labels: vec![label("  Drop\n  big ", Some("#FF00aa")), label("gone", Some("#00ff00")), label("", Some("red"))],
             saved_loops: vec![Some([10.0, 8.0]), Some([10.0, 12.0])],
             mix_in: Some(4.0),
             mix_out: Some(f64::INFINITY),
@@ -344,7 +410,43 @@ mod tests {
         assert_eq!(poi.cue, None);
         assert_eq!(&poi.hot_cues[..3], &[Some(5.0), None, None]);
         assert_eq!(poi.hot_cues.len(), HOT_CUES);
+        assert_eq!(poi.hot_labels.len(), HOT_CUES);
+        assert_eq!(poi.hot_labels[0], label("Drop big", Some("#ff00aa")));
+        assert!(poi.hot_labels[1..].iter().all(Label::is_empty), "no label without its cue, no colour but #rrggbb");
         assert_eq!(&poi.saved_loops[..2], &[None, Some([10.0, 12.0])]);
         assert_eq!((poi.mix_in, poi.mix_out), (Some(4.0), None));
+        let long = label(&"я".repeat(40), None).cleaned();
+        assert_eq!(long.name.chars().count(), LABEL_CHARS);
+    }
+
+    #[test]
+    fn a_label_goes_with_its_cue() {
+        let dir = std::env::temp_dir().join(format!("djmode-label-test-{}", std::process::id()));
+        let track = Path::new("/music/labels.mp3");
+        assert_eq!(load_labels(&dir, track), vec![Label::default(); HOT_CUES]);
+        let mut poi = load_poi(&dir, track);
+        poi.hot_cues[0] = Some(1.0);
+        poi.hot_cues[3] = Some(30.0);
+        poi.hot_labels[0] = Label { name: "Intro".into(), color: None };
+        poi.hot_labels[3] = Label { name: "Drop".into(), color: Some("#35c8ff".into()) };
+        save_poi(&dir, track, &poi);
+        assert_eq!(load_poi(&dir, track), poi);
+        assert_eq!(load_labels(&dir, track), poi.hot_labels);
+        let stored = String::from_utf8(fs::read(file(&dir, track)).unwrap()).unwrap();
+        assert_eq!(stored.matches("\"name\"").count(), 2, "only the labels there are: {stored}");
+
+        // The deck: moving nothing changes nothing, deleting pad 4 drops
+        // its label (and says so).
+        let mut c = poi.cue_set();
+        assert_eq!(save(&dir, track, &c), None);
+        c.hot_cues[3] = None;
+        let left = save(&dir, track, &c).unwrap();
+        assert_eq!(left[0].name, "Intro");
+        assert!(left[3].is_empty());
+        // A new cue on that pad starts without a name.
+        c.hot_cues[3] = Some(40.0);
+        assert_eq!(save(&dir, track, &c), None);
+        assert!(load_labels(&dir, track)[3].is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -33,7 +33,7 @@ import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
 import { UserPadEditor } from "./UserPadEditor";
-import { HOT_CUE_COLORS } from "./waveDraw";
+import { hotCueColor, hotCueName } from "./waveDraw";
 import { MediaTags } from "../video/VideoPanel";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
@@ -354,6 +354,7 @@ function cycle<T>(list: T[], v: T, back: boolean) {
 function PadParams({ deck, page }: { deck: number; page: PadPage }) {
   const ui = useStore((s) => s.deckUi[deck]);
   const cueSet = useStore((s) => s.status?.decks[deck]?.hotCues[ui.keycueCue] != null);
+  const labels = useStore((s) => s.decks[deck].hotLabels);
   const setDeckUi = useStore((s) => s.setDeckUi);
   const samplerRec = useStore((s) => s.samplerUi.recBeats);
   const setSamplerUi = useStore((s) => s.setSamplerUi);
@@ -394,7 +395,7 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
         <>
           <button
             className="pad-param"
-            style={cueSet ? { color: HOT_CUE_COLORS[ui.keycueCue] } : undefined}
+            style={cueSet ? { color: hotCueColor(labels, ui.keycueCue) } : undefined}
             onClick={(e) => setDeckUi(deck, { keycueCue: (ui.keycueCue + (e.shiftKey ? 7 : 1)) % 8 })}
             title="Какой хот-кью играют пэды (Shift — назад). Если он пуст, первый пэд его поставит"
           >
@@ -441,17 +442,25 @@ function SamplerPads({ deck }: { deck: number }) {
   );
 }
 
+/** A hot cue's name, or its number when it has none (the pads are narrow:
+ *  the number is in the tooltip, and in where the pad is). */
+function CueCaption({ i, name }: { i: number; name: string }) {
+  return name ? <span className="pad-name">{name}</span> : <>{i + 1}</>;
+}
+
 function HotCues({ deck }: { deck: number }) {
   const cues = useStore(useShallow((s) => s.status?.decks[deck]?.hotCues ?? []));
+  const labels = useStore((s) => s.decks[deck].hotLabels);
   return (
     <div className="pads">
       {Array.from({ length: 8 }, (_, i) => {
         const set = cues[i] != null;
+        const name = set ? hotCueName(labels, i) : "";
         return (
           <button
             key={i}
-            className={`pad ${set ? "set" : ""}`}
-            style={set ? ({ "--pad": HOT_CUE_COLORS[i] } as React.CSSProperties) : undefined}
+            className={`pad ${set ? "set" : ""} ${name ? "named" : ""}`}
+            style={set ? ({ "--pad": hotCueColor(labels, i) } as React.CSSProperties) : undefined}
             {...padHandlers(deck, "cues", i)}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -459,11 +468,11 @@ function HotCues({ deck }: { deck: number }) {
             }}
             title={
               set
-                ? `Хот-кью ${i + 1} (Shift/правый клик — удалить; в режиме SLIP играет, пока держишь)`
+                ? `Хот-кью ${i + 1}${name ? ` «${name}»` : ""} (Shift/правый клик — удалить; в режиме SLIP играет, пока держишь)`
                 : `Поставить хот-кью ${i + 1}`
             }
           >
-            {i + 1}
+            <CueCaption i={i} name={name} />
           </button>
         );
       })}
@@ -483,16 +492,18 @@ function CueLoopPads({ deck }: { deck: number }) {
     }),
   );
   const beats = useStore((s) => s.deckUi[deck].cueLoopBeats);
+  const labels = useStore((s) => s.decks[deck].hotLabels);
   return (
     <div className="pads">
       {Array.from({ length: 8 }, (_, i) => {
         const set = !Number.isNaN(f[i]);
         const on = set && Math.abs(f[8] - f[i]) < 1e-3;
+        const name = set ? hotCueName(labels, i) : "";
         return (
           <button
             key={i}
-            className={`pad ${set ? "set" : ""} ${on ? "on" : ""}`}
-            style={set ? ({ "--pad": HOT_CUE_COLORS[i] } as React.CSSProperties) : undefined}
+            className={`pad ${set ? "set" : ""} ${on ? "on" : ""} ${name ? "named" : ""}`}
+            style={set ? ({ "--pad": hotCueColor(labels, i) } as React.CSSProperties) : undefined}
             {...padHandlers(deck, "cueloop", i)}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -504,7 +515,7 @@ function CueLoopPads({ deck }: { deck: number }) {
                 : `Поставить хот-кью ${i + 1} здесь и зациклить ${beatsLabel(beats)} доли`
             }
           >
-            {i + 1}
+            <CueCaption i={i} name={name} />
           </button>
         );
       })}
@@ -516,6 +527,7 @@ function KeycuePads({ deck }: { deck: number }) {
   const ui = useStore(useShallow((s) => ({ cue: s.deckUi[deck].keycueCue, base: s.deckUi[deck].keycueBase })));
   const set = useStore((s) => s.status?.decks[deck]?.hotCues[ui.cue] != null);
   const shift = useStore((s) => Math.round(s.status?.decks[deck]?.keyShift ?? 0));
+  const labels = useStore((s) => s.decks[deck].hotLabels);
   return (
     <div className="pads">
       {Array.from({ length: 8 }, (_, i) => {
@@ -524,7 +536,7 @@ function KeycuePads({ deck }: { deck: number }) {
           <button
             key={i}
             className={`pad beats ${set ? "set" : ""} ${shift === st ? "on" : ""}`}
-            style={set ? ({ "--pad": HOT_CUE_COLORS[ui.cue] } as React.CSSProperties) : undefined}
+            style={set ? ({ "--pad": hotCueColor(labels, ui.cue) } as React.CSSProperties) : undefined}
             {...padHandlers(deck, "keycue", i)}
             title={`Хот-кью ${ui.cue + 1} в тональности ${formatShift(st)} полутонов${set ? "" : " (кью пуст — пэд поставит его здесь)"}`}
           >

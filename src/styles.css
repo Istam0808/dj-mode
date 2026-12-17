@@ -601,7 +601,7 @@ canvas.vu {
 
 .pads {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -628,6 +628,24 @@ canvas.vu {
 
 .pad:active {
   transform: translateY(1px);
+}
+
+/* A hot cue with a name: the name, cut to the pad. */
+.pad.named {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+  overflow: hidden;
+}
+
+.pad-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 10px;
 }
 
 .pad-block {
@@ -2579,6 +2597,42 @@ button.folder {
 .poi-name {
   width: 46px;
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A hot cue's number and name take what the row leaves. */
+.poi-name.grow {
+  flex: 1;
+  min-width: 46px;
+}
+
+/* Name and colour of the hot cue picked in the list. */
+.poi-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.poi-label .text-input {
+  height: 26px;
+  font-size: 12px;
+}
+
+.swatches.small {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.swatches.small .swatch {
+  width: 16px;
+  height: 16px;
+}
+
+.swatch:disabled {
+  opacity: 0.35;
 }
 
 .poi-time {

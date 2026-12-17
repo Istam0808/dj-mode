@@ -96,22 +96,25 @@ pub struct AppState {
 }
 
 /// Write the cue points of decks whose cues were edited a moment ago (the
-/// engine applies commands within a block, so 100 ms is plenty).
-fn save_changed_cues(st: &AppState, snaps: &[dj_engine::DeckSnapshot]) {
+/// engine applies commands within a block, so 100 ms is plenty). A hot cue
+/// taken away loses its name and colour: the window hears of it.
+fn save_changed_cues(app: &tauri::AppHandle, st: &AppState, snaps: &[dj_engine::DeckSnapshot]) {
     let mut todo = Vec::new();
     {
         let mut decks = st.decks.lock().unwrap();
-        for (slot, snap) in decks.iter_mut().zip(snaps) {
+        for (deck, (slot, snap)) in decks.iter_mut().zip(snaps).enumerate() {
             if slot.cues_dirty.is_some_and(|t| t.elapsed() >= Duration::from_millis(100)) {
                 slot.cues_dirty = None;
                 if let Some(meta) = slot.meta.as_ref().filter(|_| snap.loaded && snap.track_id == slot.track_id) {
-                    todo.push((PathBuf::from(&meta.path), cues::from_snapshot(snap)));
+                    todo.push((deck, snap.track_id, PathBuf::from(&meta.path), cues::from_snapshot(snap)));
                 }
             }
         }
     }
-    for (path, c) in todo {
-        cues::save(&st.paths.data, &path, &c);
+    for (deck, track_id, path, c) in todo {
+        if let Some(labels) = cues::save(&st.paths.data, &path, &c) {
+            let _ = app.emit("deck-labels", commands::DeckLabels { deck, track_id, labels });
+        }
     }
 }
 
@@ -185,7 +188,7 @@ pub fn run() {
                 let st = handle.state::<AppState>();
                 let snapshot = st.engine.snapshot();
                 let _ = handle.emit("engine-status", &snapshot);
-                save_changed_cues(&st, &snapshot.decks);
+                save_changed_cues(&handle, &st, &snapshot.decks);
                 recorder::tick(&handle, &snapshot);
                 broadcast::tick(&handle, &snapshot);
                 remote::tick(&handle, &snapshot);
