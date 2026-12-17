@@ -11,8 +11,10 @@
 //!    stray from it (a band speeding up, a tempo change), the grid floats:
 //!    anchors along the beats.
 
+use std::sync::Arc;
+
 use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 
 use crate::track::{fewest_pins, Beatgrid, Pin};
 
@@ -41,10 +43,14 @@ pub fn detect(mono: &[f32], sr: u32) -> Option<Tempo> {
 /// The beat grid: one tempo, or a floating grid where the beats drift
 /// from it.
 pub fn detect_grid(mono: &[f32], sr: u32) -> Option<Beatgrid> {
-    let env = onset_envelope(mono, sr)?;
-    let t = tempo_of(&env)?;
+    grid_of(&onset_envelope(mono, sr)?)
+}
+
+/// The beat grid from an onset envelope.
+pub(crate) fn grid_of(env: &Envelope) -> Option<Beatgrid> {
+    let t = tempo_of(env)?;
     let steady = Beatgrid::new(t.bpm, t.first_beat);
-    Some(floating(&env, &steady).unwrap_or(steady))
+    Some(floating(env, &steady).unwrap_or(steady))
 }
 
 fn tempo_of(env: &Envelope) -> Option<Tempo> {
@@ -58,7 +64,7 @@ fn tempo_of(env: &Envelope) -> Option<Tempo> {
     Some(Tempo { bpm, first_beat, confidence })
 }
 
-struct Envelope {
+pub(crate) struct Envelope {
     /// Full band + low band, for tempo.
     values: Vec<f32>,
     /// Mostly low band, for the beat phase.
@@ -69,61 +75,130 @@ struct Envelope {
 }
 
 fn onset_envelope(mono: &[f32], sr: u32) -> Option<Envelope> {
-    let hop = ((sr as f64 / TARGET_FPS).round() as usize).max(1);
-    // Need several seconds of audio for a meaningful tempo.
-    if mono.len() < FFT + sr as usize * 6 {
-        return None;
-    }
-    let fps = sr as f64 / hop as f64;
-    let frames = (mono.len() - FFT) / hop + 1;
-    let window: Vec<f32> = (0..FFT)
-        .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FFT as f64).cos()) as f32)
-        .collect();
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT);
-    let mut buf = vec![Complex::new(0.0f32, 0.0); FFT];
-    let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
+    let mut o = Onsets::new(sr);
+    o.push(mono);
+    o.finish()
+}
 
-    let bin_hz = sr as f64 / FFT as f64;
-    let low_max = ((180.0 / bin_hz).round() as usize).max(2);
-    let high_max = ((12000.0 / bin_hz) as usize).min(FFT / 2);
-    let mut prev = vec![0f32; FFT / 2 + 1];
-    let mut full = Vec::with_capacity(frames);
-    let mut low = Vec::with_capacity(frames);
+/// The onset envelope of audio given in pieces: spectral flux, full band
+/// and low band, every hop.
+pub(crate) struct Onsets {
+    sr: u32,
+    hop: usize,
+    window: Vec<f32>,
+    fft: Arc<dyn Fft<f32>>,
+    buf: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    low_max: usize,
+    high_max: usize,
+    prev: Vec<f32>,
+    full: Vec<f32>,
+    low: Vec<f32>,
+    /// Audio not yet past: the next frame starts at `at`.
+    audio: Pending,
+}
 
-    for t in 0..frames {
-        let s = &mono[t * hop..t * hop + FFT];
-        for ((b, &x), &w) in buf.iter_mut().zip(s).zip(&window) {
-            *b = Complex::new(x * w, 0.0);
+impl Onsets {
+    pub(crate) fn new(sr: u32) -> Onsets {
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT);
+        let bin_hz = sr as f64 / FFT as f64;
+        Onsets {
+            sr,
+            hop: ((sr as f64 / TARGET_FPS).round() as usize).max(1),
+            window: hann(FFT),
+            buf: vec![Complex::new(0.0f32, 0.0); FFT],
+            scratch: vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()],
+            fft,
+            low_max: ((180.0 / bin_hz).round() as usize).max(2),
+            high_max: ((12000.0 / bin_hz) as usize).min(FFT / 2),
+            prev: vec![0f32; FFT / 2 + 1],
+            full: Vec::new(),
+            low: Vec::new(),
+            audio: Pending::default(),
         }
-        fft.process_with_scratch(&mut buf, &mut scratch);
-        let (mut f, mut l) = (0f32, 0f32);
-        for k in 1..=high_max {
-            let m = (1.0 + 100.0 * buf[k].norm()).ln();
-            let d = m - prev[k];
-            prev[k] = m;
-            if d > 0.0 {
-                f += d;
-                if k <= low_max {
-                    l += d;
+    }
+
+    pub(crate) fn push(&mut self, mono: &[f32]) {
+        self.audio.add(mono);
+        while let Some(s) = self.audio.frame(FFT) {
+            for ((b, &x), &w) in self.buf.iter_mut().zip(s).zip(&self.window) {
+                *b = Complex::new(x * w, 0.0);
+            }
+            self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+            let (mut f, mut l) = (0f32, 0f32);
+            for k in 1..=self.high_max {
+                let m = (1.0 + 100.0 * self.buf[k].norm()).ln();
+                let d = m - self.prev[k];
+                self.prev[k] = m;
+                if d > 0.0 {
+                    f += d;
+                    if k <= self.low_max {
+                        l += d;
+                    }
                 }
             }
+            if self.full.is_empty() {
+                f = 0.0;
+                l = 0.0;
+            }
+            self.full.push(f);
+            self.low.push(l);
+            self.audio.advance(self.hop);
         }
-        if t == 0 {
-            f = 0.0;
-            l = 0.0;
-        }
-        full.push(f);
-        low.push(l);
     }
 
-    let full = normalise(remove_local_mean(&full, fps));
-    let low = normalise(remove_local_mean(&low, fps));
-    let values = full.iter().zip(&low).map(|(a, b)| a + b).collect();
-    let phase = full.iter().zip(&low).map(|(a, b)| 0.2 * a + b).collect();
-    // Onsets register slightly before the window centre; measured on
-    // synthetic kicks, the remaining bias is about 4.5 ms.
-    let offset = (FFT as f64 / 2.0) / sr as f64 + 0.0045;
-    Some(Envelope { values, phase, fps, offset })
+    pub(crate) fn finish(self) -> Option<Envelope> {
+        // Need several seconds of audio for a meaningful tempo.
+        if self.audio.total < FFT + self.sr as usize * 6 {
+            return None;
+        }
+        let fps = self.sr as f64 / self.hop as f64;
+        let full = normalise(remove_local_mean(&self.full, fps));
+        let low = normalise(remove_local_mean(&self.low, fps));
+        let values = full.iter().zip(&low).map(|(a, b)| a + b).collect();
+        let phase = full.iter().zip(&low).map(|(a, b)| 0.2 * a + b).collect();
+        // Onsets register slightly before the window centre; measured on
+        // synthetic kicks, the remaining bias is about 4.5 ms.
+        let offset = (FFT as f64 / 2.0) / self.sr as f64 + 0.0045;
+        Some(Envelope { values, phase, fps, offset })
+    }
+}
+
+/// A Hann window of `n` points.
+pub(crate) fn hann(n: usize) -> Vec<f32> {
+    (0..n).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32).collect()
+}
+
+/// Audio given in pieces, held until the analysis frames over it are done.
+#[derive(Default)]
+pub(crate) struct Pending {
+    buf: Vec<f32>,
+    /// Where the next frame starts in `buf`.
+    at: usize,
+    /// Samples given in all.
+    pub(crate) total: usize,
+}
+
+impl Pending {
+    pub(crate) fn add(&mut self, mono: &[f32]) {
+        // Drop what every frame is past, now and then.
+        if self.at >= 1 << 16 {
+            let cut = self.at.min(self.buf.len());
+            self.buf.drain(..cut);
+            self.at -= cut;
+        }
+        self.buf.extend_from_slice(mono);
+        self.total += mono.len();
+    }
+
+    /// The next frame of `n` samples, once it is all here.
+    pub(crate) fn frame(&self, n: usize) -> Option<&[f32]> {
+        self.buf.get(self.at..self.at + n)
+    }
+
+    pub(crate) fn advance(&mut self, hop: usize) {
+        self.at += hop;
+    }
 }
 
 /// Subtract a ±0.25 s moving average and keep the positive part.
@@ -435,7 +510,7 @@ pub(crate) mod tests {
     }
 
     /// Beat times from a tempo that follows `bpm_at(seconds)`.
-    fn played(first: f64, secs: f64, bpm_at: impl Fn(f64) -> f64) -> Vec<f64> {
+    pub fn played(first: f64, secs: f64, bpm_at: impl Fn(f64) -> f64) -> Vec<f64> {
         let mut times = vec![first];
         while let Some(&t) = times.last() {
             let next = t + 60.0 / bpm_at(t);

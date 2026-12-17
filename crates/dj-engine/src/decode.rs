@@ -66,6 +66,30 @@ pub fn decode_mono_cancellable(
     decode_samples(path, cancelled, true)
 }
 
+/// Decode `path` and hand its mono mixdown to `f` (with the sample rate) a
+/// piece at a time, as it decodes: nothing holds the whole track.
+pub fn decode_mono_with(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    f: &mut dyn FnMut(u32, &[f32]),
+) -> Result<(), DecodeError> {
+    let mut src = Decoder::open(path)?;
+    let mut buf = Vec::new();
+    let mut any = false;
+    while src.next(&mut buf, true, cancelled)? {
+        if !buf.is_empty() && src.sample_rate != 0 {
+            f(src.sample_rate, &buf);
+            any = true;
+        }
+        buf.clear();
+    }
+    if any {
+        Ok(())
+    } else {
+        Err(DecodeError::NoAudio)
+    }
+}
+
 /// Interleaved stereo, or mono when `mono` is set.
 fn decode_samples(
     path: &Path,

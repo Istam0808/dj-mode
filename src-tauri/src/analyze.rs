@@ -5,19 +5,15 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 
-use dj_engine::analysis::analyze_mono;
-use dj_engine::decode::{decode_mono_cancellable, DecodeError};
+use dj_engine::analysis::analyze_file;
+use dj_engine::decode::DecodeError;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{cache, cues, AppState};
-
-/// Tracks longer than this (a recorded mix, say) are decoded one at a time,
-/// to keep memory in check.
-const LONG_SECS: f64 = 15.0 * 60.0;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +73,6 @@ fn run(app: &AppHandle, jobs: Vec<(String, f64)>, cancel: &AtomicBool) {
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
-    let long = Mutex::new(());
     // Leave most of the machine to the decks.
     let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let workers = (cores / 4).clamp(1, 2).min(total);
@@ -89,11 +84,11 @@ fn run(app: &AppHandle, jobs: Vec<(String, f64)>, cancel: &AtomicBool) {
                     break;
                 }
                 let i = next.fetch_add(1, Relaxed);
-                let Some((path, secs)) = jobs.get(i) else { break };
-                let res = {
-                    let _one_long = (*secs > LONG_SECS).then(|| long.lock().unwrap_or_else(|e| e.into_inner()));
-                    panic::catch_unwind(AssertUnwindSafe(|| analyze_one(app, &st, path, cancel)))
-                };
+                // (Shortest first: the browser fills in quickly. Analysis
+                // reads a file as it decodes, so a long one takes no more
+                // memory.)
+                let Some((path, _)) = jobs.get(i) else { break };
+                let res = panic::catch_unwind(AssertUnwindSafe(|| analyze_one(app, &st, path, cancel)));
                 match res {
                     Ok(Err(DecodeError::Cancelled)) => break,
                     Ok(Err(e)) => {
@@ -126,10 +121,8 @@ fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) 
     let p = Path::new(path);
     let analysis = match cache::load_analysis(&st.paths.cache, p) {
         Some(a) => a,
-        None => match decode_mono_cancellable(p, &|| cancel.load(Relaxed)) {
-            Ok((sr, mono)) => {
-                let (a, wf) = analyze_mono(&mono, sr);
-                drop(mono);
+        None => match analyze_file(p, &|| cancel.load(Relaxed)) {
+            Ok((a, wf)) => {
                 cache::store(&st.paths.cache, p, &a, &wf);
                 a
             }

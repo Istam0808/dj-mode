@@ -1,9 +1,13 @@
 //! Musical key detection: a chromagram over the whole track correlated with
 //! the Krumhansl-Kessler key profiles.
 
+use std::sync::Arc;
+
 use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
+use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
+
+use super::bpm::{hann, Pending};
 
 const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
@@ -70,77 +74,108 @@ impl Key {
 }
 
 pub fn detect(mono: &[f32], sr: u32) -> Option<Key> {
-    // The same resolution in Hz at any rate: 8192 at 44.1 / 48 kHz, 16384 at
-    // 88.2 / 96 kHz and so on.
-    let n = 8192 * (sr as usize).div_ceil(48_000).max(1).next_power_of_two();
-    if mono.len() < n * 8 {
-        return None;
-    }
-    let window: Vec<f32> = (0..n)
-        .map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32)
-        .collect();
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
-    let mut buf = vec![Complex::new(0.0f32, 0.0); n];
-    let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
+    let mut c = Chroma::new(sr);
+    c.push(mono);
+    c.finish()
+}
 
-    // Only tonal peaks count: a sharp local maximum well above its
-    // neighbourhood. Kick drums sweep in pitch and smear across many bins, so
-    // they no longer swamp the bass notes; square roots stop loud notes from
-    // drowning quiet ones.
-    let bin_hz = sr as f64 / n as f64;
-    // (Each peak is compared with the 8 bins either side.)
-    let k_lo = ((65.0 / bin_hz).floor() as usize).max(9);
-    let k_hi = ((2100.0 / bin_hz).ceil() as usize).min(n / 2 - 10);
-    let mut mags = vec![0f32; n / 2];
-    let mut chroma = [0f64; 12];
-    let mut start = 0;
-    while start + n <= mono.len() {
-        for ((b, &x), &w) in buf.iter_mut().zip(&mono[start..start + n]).zip(&window) {
-            *b = Complex::new(x * w, 0.0);
+/// Pitch classes heard over audio given in pieces.
+pub(crate) struct Chroma {
+    n: usize,
+    window: Vec<f32>,
+    fft: Arc<dyn Fft<f32>>,
+    buf: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    bin_hz: f64,
+    k_lo: usize,
+    k_hi: usize,
+    mags: Vec<f32>,
+    chroma: [f64; 12],
+    audio: Pending,
+}
+
+impl Chroma {
+    pub(crate) fn new(sr: u32) -> Chroma {
+        // The same resolution in Hz at any rate: 8192 at 44.1 / 48 kHz, 16384
+        // at 88.2 / 96 kHz and so on.
+        let n = 8192 * (sr as usize).div_ceil(48_000).max(1).next_power_of_two();
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+        let bin_hz = sr as f64 / n as f64;
+        Chroma {
+            n,
+            window: hann(n),
+            buf: vec![Complex::new(0.0f32, 0.0); n],
+            scratch: vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()],
+            fft,
+            bin_hz,
+            // (Each peak is compared with the 8 bins either side.)
+            k_lo: ((65.0 / bin_hz).floor() as usize).max(9),
+            k_hi: ((2100.0 / bin_hz).ceil() as usize).min(n / 2 - 10),
+            mags: vec![0f32; n / 2],
+            chroma: [0.0; 12],
+            audio: Pending::default(),
         }
-        fft.process_with_scratch(&mut buf, &mut scratch);
-        for (m, c) in mags.iter_mut().zip(&buf) {
-            *m = c.norm();
-        }
-        for k in k_lo..k_hi {
-            let m = mags[k];
-            if m <= 1e-6 || m <= mags[k - 1] || m < mags[k + 1] {
-                continue;
-            }
-            let (lo, hi) = (k - 8, k + 9);
-            let mean = mags[lo..hi].iter().sum::<f32>() / (hi - lo) as f32;
-            if m < 3.0 * mean {
-                continue;
-            }
-            // Parabolic interpolation on log magnitude for the true frequency.
-            let (a, b, c) = (mags[k - 1].max(1e-9).ln(), m.ln(), mags[k + 1].max(1e-9).ln());
-            let denom = a - 2.0 * b + c;
-            let shift = if denom.abs() > 1e-9 { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
-            let f = (k as f64 + shift as f64) * bin_hz;
-            let midi = 69.0 + 12.0 * (f / 440.0).log2();
-            let nearest = midi.round();
-            if (midi - nearest).abs() > 0.4 {
-                continue;
-            }
-            chroma[(nearest as i64).rem_euclid(12) as usize] += (m as f64).sqrt();
-        }
-        start += n;
-    }
-    if chroma.iter().sum::<f64>() <= 0.0 {
-        return None;
     }
 
-    let mut best = (Key { root: 0, minor: false }, f64::MIN);
-    for root in 0..12 {
-        for (minor, profile) in [(false, &MAJOR), (true, &MINOR)] {
-            let rotated: [f64; 12] = std::array::from_fn(|pc| profile[(pc + 12 - root) % 12]);
-            let r = pearson(&chroma, &rotated);
-            if r > best.1 {
-                best = (Key { root: root as u8, minor }, r);
+    /// Only tonal peaks count: a sharp local maximum well above its
+    /// neighbourhood. Kick drums sweep in pitch and smear across many bins,
+    /// so they no longer swamp the bass notes; square roots stop loud notes
+    /// from drowning quiet ones.
+    pub(crate) fn push(&mut self, mono: &[f32]) {
+        let n = self.n;
+        self.audio.add(mono);
+        while let Some(s) = self.audio.frame(n) {
+            for ((b, &x), &w) in self.buf.iter_mut().zip(s).zip(&self.window) {
+                *b = Complex::new(x * w, 0.0);
             }
+            self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+            for (m, c) in self.mags.iter_mut().zip(&self.buf) {
+                *m = c.norm();
+            }
+            let mags = &self.mags;
+            for k in self.k_lo..self.k_hi {
+                let m = mags[k];
+                if m <= 1e-6 || m <= mags[k - 1] || m < mags[k + 1] {
+                    continue;
+                }
+                let (lo, hi) = (k - 8, k + 9);
+                let mean = mags[lo..hi].iter().sum::<f32>() / (hi - lo) as f32;
+                if m < 3.0 * mean {
+                    continue;
+                }
+                // Parabolic interpolation on log magnitude for the true frequency.
+                let (a, b, c) = (mags[k - 1].max(1e-9).ln(), m.ln(), mags[k + 1].max(1e-9).ln());
+                let denom = a - 2.0 * b + c;
+                let shift = if denom.abs() > 1e-9 { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+                let f = (k as f64 + shift as f64) * self.bin_hz;
+                let midi = 69.0 + 12.0 * (f / 440.0).log2();
+                let nearest = midi.round();
+                if (midi - nearest).abs() > 0.4 {
+                    continue;
+                }
+                self.chroma[(nearest as i64).rem_euclid(12) as usize] += (m as f64).sqrt();
+            }
+            self.audio.advance(n);
         }
     }
-    Some(best.0)
+
+    pub(crate) fn finish(self) -> Option<Key> {
+        let chroma = self.chroma;
+        if self.audio.total < self.n * 8 || chroma.iter().sum::<f64>() <= 0.0 {
+            return None;
+        }
+        let mut best = (Key { root: 0, minor: false }, f64::MIN);
+        for root in 0..12 {
+            for (minor, profile) in [(false, &MAJOR), (true, &MINOR)] {
+                let rotated: [f64; 12] = std::array::from_fn(|pc| profile[(pc + 12 - root) % 12]);
+                let r = pearson(&chroma, &rotated);
+                if r > best.1 {
+                    best = (Key { root: root as u8, minor }, r);
+                }
+            }
+        }
+        Some(best.0)
+    }
 }
 
 fn pearson(a: &[f64; 12], b: &[f64; 12]) -> f64 {
