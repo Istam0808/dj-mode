@@ -528,6 +528,9 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
         .enumerate()
         .map(|(i, d)| {
             let meta = slots.get(i).and_then(|s| s.meta.as_ref());
+            // Names and own colours of the hot cues that are set.
+            let labels = slots.get(i).map(|s| s.hot_labels.as_slice()).unwrap_or_default();
+            let label = |k: usize| labels.get(k).filter(|_| d.hot_cues.get(k).is_some_and(Option::is_some));
             let levels: serde_json::Map<String, Value> =
                 DECK_LEVELS.iter().filter_map(|l| rt.level(l, i).map(|x| (l.to_string(), json!(round(x, 3))))).collect();
             let pads = rt.user_pad_lights(i);
@@ -548,6 +551,8 @@ fn state(st: &AppState, snap: &EngineSnapshot) -> String {
                 "tempo": round(d.tempo * 100.0, 1),
                 "key": round(d.key_shift, 1),
                 "hot": d.hot_cues.iter().take(dj_engine::HOT_CUES).map(Option::is_some).collect::<Vec<_>>(),
+                "hotName": (0..dj_engine::HOT_CUES).map(|k| label(k).map_or("", |l| l.name.as_str())).collect::<Vec<_>>(),
+                "hotColor": (0..dj_engine::HOT_CUES).map(|k| label(k).and_then(|l| l.color.as_deref())).collect::<Vec<_>>(),
                 "fx": d.fx_on.iter().take(dj_engine::FX_SLOTS).collect::<Vec<_>>(),
                 "lv": levels,
                 "pads": pads,

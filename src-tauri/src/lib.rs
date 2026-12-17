@@ -52,6 +52,8 @@ pub struct DeckSlot {
     pub waveform: Option<Arc<Waveform>>,
     /// Cue points changed: save them once the engine has applied it.
     pub cues_dirty: Option<Instant>,
+    /// Names and colours of the track's hot cues, by pad.
+    pub hot_labels: Vec<cues::Label>,
     /// The file whose last load on this deck failed.
     pub failed: Option<String>,
     /// Splitting the track into stems, and whether the engine has them.
@@ -113,6 +115,9 @@ fn save_changed_cues(app: &tauri::AppHandle, st: &AppState, snaps: &[dj_engine::
     }
     for (deck, track_id, path, c) in todo {
         if let Some(labels) = cues::save(&st.paths.data, &path, &c) {
+            if let Some(slot) = st.decks.lock().unwrap().get_mut(deck).filter(|s| s.track_id == track_id) {
+                slot.hot_labels.clone_from(&labels);
+            }
             let _ = app.emit("deck-labels", commands::DeckLabels { deck, track_id, labels });
         }
     }

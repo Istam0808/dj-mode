@@ -348,10 +348,12 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             if let Some(c) = cues::load(&st.paths.data, &p) {
                 st.engine.restore_cues(deck, track_id, &c);
             }
+            let hot_labels = cues::load_labels(&st.paths.data, &p);
             {
                 let mut decks = st.decks.lock().unwrap();
                 let slot = &mut decks[deck];
                 slot.cues_dirty = None;
+                slot.hot_labels.clone_from(&hot_labels);
                 slot.track_id = track_id;
                 slot.track = Some(track.clone());
                 slot.meta = Some(meta.clone());
@@ -362,7 +364,6 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
             }
             let loaded_path = meta.path.clone();
             crate::video::track_loaded(&app, deck, track_id, &p, &meta.title, &meta.artist);
-            let hot_labels = cues::load_labels(&st.paths.data, &p);
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration, hot_labels });
             crate::sampler::track_loaded(&app, &loaded_path);
 

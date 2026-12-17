@@ -224,6 +224,9 @@ pub fn poi_set(app: AppHandle, state: State<AppState>, path: String, poi: Poi) -
             .collect()
     };
     for (deck, track_id) in decks {
+        if let Some(slot) = state.decks.lock().unwrap().get_mut(deck).filter(|s| s.track_id == track_id) {
+            slot.hot_labels.clone_from(&poi.hot_labels);
+        }
         let _ = app.emit("deck-labels", crate::commands::DeckLabels { deck, track_id, labels: poi.hot_labels.clone() });
         state.engine.restore_cues(deck, track_id, &poi.cue_set());
         for (i, _) in poi.hot_cues.iter().enumerate().take(HOT_CUES).filter(|(_, h)| h.is_none()) {

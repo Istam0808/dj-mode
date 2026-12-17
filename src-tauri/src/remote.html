@@ -48,7 +48,8 @@ h4{margin:6px 0 -2px;font-size:11px;font-weight:600;letter-spacing:.08em;text-tr
 #b-cue.on{border-color:var(--yellow);color:var(--yellow);background:var(--raised)}
 .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;touch-action:none}
 .grid4 button{height:54px;font-weight:650;font-size:15px;padding:2px 4px;overflow:hidden}
-.hot button.set{background:color-mix(in srgb,var(--deck) 70%,#000);border-color:var(--deck);color:#fff}
+.hot button.set{background:color-mix(in srgb,var(--cue) 70%,#000);border-color:var(--cue);color:#fff}
+.hot button .nm{display:block;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hot.erase button.set{background:#5a1820;border-color:var(--red)}
 .small{height:28px;padding:0 10px;font-size:12px;border-radius:8px;text-transform:none;letter-spacing:0}
 .small.on{background:#5a1820;border-color:var(--red)}
@@ -387,6 +388,8 @@ $("decksel").addEventListener("click", (e) => {
 });
 
 // Hot cues: hold to play from one (in Slip, until let go); "Стереть" mode deletes.
+// A cue shows its own colour, or its pad's (as in the app), and its name.
+const CUE_COLORS = ["#ff4d5e", "#ff9f2e", "#ffd23d", "#3ee08f", "#35c8ff", "#6f7bff", "#b06bff", "#ff5bd1"];
 for (let i = 1; i <= 8; i++) {
   const b = document.createElement("button");
   b.textContent = i;
@@ -512,7 +515,21 @@ function render() {
     const src = el.dataset.deck != null ? st.decks[Number(el.dataset.deck)] : d;
     el.classList.toggle("on", !!(src && pick(src, el.dataset.light)));
   });
-  [...$("hot").children].forEach((b, i) => b.classList.toggle("set", !!d.hot[i]));
+  [...$("hot").children].forEach((b, i) => {
+    const name = (d.hotName && d.hotName[i]) || "";
+    b.classList.toggle("set", !!d.hot[i]);
+    b.style.setProperty("--cue", (d.hotColor && d.hotColor[i]) || CUE_COLORS[i]);
+    if (b._name !== name) {
+      b._name = name;
+      b.replaceChildren(String(i + 1));
+      if (name) {
+        const s = document.createElement("span");
+        s.className = "nm";
+        s.textContent = name;
+        b.append(s);
+      }
+    }
+  });
   [...$("upads").children].forEach((b, i) => b.classList.toggle("lit", !!d.pads[i]));
   [...$("spads").children].forEach((b, i) => b.classList.toggle("lit", !!(st.sampler[i] && st.sampler[i].on)));
   const now = performance.now();
