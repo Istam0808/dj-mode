@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cues::{self, Poi};
+use dj_engine::track::MAX_ANCHORS;
+use dj_engine::{Beatgrid, Pin};
 use crate::db::Db;
 use crate::{library, AppState};
 
@@ -48,14 +50,85 @@ pub struct Points {
     pub cue: Option<f64>,
     pub hot: Vec<(usize, f64)>,
     pub loops: Vec<(f64, f64)>,
-    /// BPM and first beat.
-    pub grid: Option<(f64, f64)>,
+    /// Tempo markers: seconds, BPM from there, beat of the bar there (1–4).
+    pub tempo: Vec<(f64, f64, f64)>,
 }
 
 impl Points {
     fn is_empty(&self) -> bool {
-        self.cue.is_none() && self.hot.is_empty() && self.loops.is_empty() && self.grid.is_none()
+        self.cue.is_none() && self.hot.is_empty() && self.loops.is_empty() && self.tempo.is_empty()
     }
+
+    /// The grid the markers make (see [`grid_from_markers`]).
+    pub fn grid(&self) -> Option<Beatgrid> {
+        grid_from_markers(&self.tempo)
+    }
+}
+
+/// Tempo markers of another app (seconds, BPM from there, beat of the bar
+/// there, 1–4) as our grid. One marker makes a constant grid. More make a
+/// floating grid through them (each marker sits on a beat), on at the last
+/// marker's tempo after it, with as few anchors as keep every marker within
+/// 2 ms (a grid analysed beat by beat, of a drummer drifting a lot, within a
+/// few ms).
+pub fn grid_from_markers(markers: &[(f64, f64, f64)]) -> Option<Beatgrid> {
+    let mut m: Vec<_> = markers.iter().copied().filter(|&(t, bpm, _)| t.is_finite() && bpm.is_finite() && bpm > 0.0).collect();
+    m.sort_by(|a, b| a.0.total_cmp(&b.0));
+    m.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+    let &(t0, bpm0, bar0) = m.first()?;
+    // Our bars open on beats 0, 4, 8…
+    let start = ((bar0.round() as i64) - 1).rem_euclid(4) as f64;
+    if m.len() == 1 {
+        return Some(Beatgrid::new(bpm0, t0 - start * 60.0 / bpm0));
+    }
+    let mut pins = vec![Pin { beat: start, time: t0 }];
+    for w in m.windows(2) {
+        let beats = ((w[1].0 - w[0].0) * w[0].1 / 60.0).round().max(1.0);
+        let beat = pins[pins.len() - 1].beat + beats;
+        pins.push(Pin { beat, time: w[1].0 });
+    }
+    let tail = m[m.len() - 1].1;
+    let pins = fewest_anchors(&pins);
+    let one_tempo = pins.len() == 2 && ((pins[1].beat - pins[0].beat) / (pins[1].time - pins[0].time) * 60.0 - tail).abs() < 1e-3;
+    if one_tempo {
+        return Some(Beatgrid::new(tail, pins[0].time - pins[0].beat * 60.0 / tail));
+    }
+    Beatgrid::floating(tail, &pins)
+}
+
+/// The fewest of `pins` (first and last always) that keep the others within
+/// 2 ms of the line between them. If that takes more anchors than a grid
+/// holds, the ones whose loss moves the beats least go, one by one.
+fn fewest_anchors(pins: &[Pin]) -> Vec<Pin> {
+    const TOLERANCE: f64 = 0.002;
+    // How far the pins between `a` and `b` stray from the line through them.
+    let stray = |a: usize, b: usize| {
+        let (pa, pb) = (pins[a], pins[b]);
+        (a + 1..b)
+            .map(|i| (pins[i].time - (pa.time + (pins[i].beat - pa.beat) * (pb.time - pa.time) / (pb.beat - pa.beat))).abs())
+            .fold(0.0, f64::max)
+    };
+    fn split(stray: &dyn Fn(usize, usize) -> f64, pins: &[Pin], a: usize, b: usize, keep: &mut Vec<usize>) {
+        if b <= a + 1 || stray(a, b) <= TOLERANCE {
+            return;
+        }
+        let (pa, pb) = (pins[a], pins[b]);
+        let off = |i: usize| (pins[i].time - (pa.time + (pins[i].beat - pa.beat) * (pb.time - pa.time) / (pb.beat - pa.beat))).abs();
+        let i = (a + 1..b).max_by(|&i, &j| off(i).total_cmp(&off(j))).unwrap_or(a + 1);
+        keep.push(i);
+        split(stray, pins, a, i, keep);
+        split(stray, pins, i, b, keep);
+    }
+    let last = pins.len() - 1;
+    let mut keep = vec![0, last];
+    split(&stray, pins, 0, last, &mut keep);
+    keep.sort_unstable();
+    while keep.len() > MAX_ANCHORS {
+        let cost = |k: usize| stray(keep[k - 1], keep[k + 1]);
+        let k = (1..keep.len() - 1).min_by(|&x, &y| cost(x).total_cmp(&cost(y))).unwrap_or(1);
+        keep.remove(k);
+    }
+    keep.into_iter().map(|i| pins[i]).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -251,7 +324,7 @@ pub fn parse_rekordbox(bytes: &[u8]) -> Result<Imported, String> {
                 }
                 "TEMPO" => {
                     if let (Some(t), Some(bpm), Some(at)) = (track.as_mut(), num(&a, "Bpm"), num(&a, "Inizio")) {
-                        t.points.grid.get_or_insert((bpm, at));
+                        t.points.tempo.push((at, bpm, num(&a, "Battito").unwrap_or(1.0)));
                     }
                 }
                 "POSITION_MARK" => {
@@ -341,7 +414,7 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
     let mut in_collection = false;
     let mut entry: Option<Track> = None;
     let mut bpm: Option<f64> = None;
-    let mut grid_at: Option<f64> = None;
+    let mut grid_at: Vec<f64> = Vec::new();
     // Primary keys ("Macintosh HD/:Users/:me/:a.mp3") to paths.
     let mut by_key: HashMap<String, String> = HashMap::new();
     let mut nodes: Vec<(bool, String)> = Vec::new();
@@ -361,7 +434,7 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
                 "ENTRY" if in_collection => {
                     entry = Some(Track::default());
                     bpm = None;
-                    grid_at = None;
+                    grid_at.clear();
                 }
                 "LOCATION" => {
                     if let Some(t) = entry.as_mut() {
@@ -383,9 +456,7 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
                     let len = num(&a, "LEN").unwrap_or(0.0) / 1000.0;
                     let hot = num(&a, "HOTCUE").unwrap_or(-1.0);
                     match num(&a, "TYPE").unwrap_or(0.0) as i64 {
-                        4 => {
-                            grid_at.get_or_insert(start);
-                        }
+                        4 => grid_at.push(start),
                         5 if len > 0.0 => t.points.loops.push((start, start + len)),
                         0 | 3 if hot >= 0.0 => t.points.hot.push((hot as usize, start)),
                         0 | 3 => {
@@ -426,8 +497,9 @@ pub fn parse_traktor(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Impo
                 "COLLECTION" => in_collection = false,
                 "ENTRY" if in_collection => {
                     if let Some(mut t) = entry.take() {
-                        if let (Some(b), Some(at)) = (bpm, grid_at) {
-                            t.points.grid = Some((b, at));
+                        // Grid markers all at the track's tempo, each on a downbeat.
+                        if let Some(b) = bpm {
+                            t.points.tempo = grid_at.iter().map(|&at| (at, b, 1.0)).collect();
                         }
                         if !t.path.is_empty() {
                             out.tracks.push(t);
@@ -735,13 +807,10 @@ fn merge(db: &Db, data: &Path, cache: &Path, source: Source, mut im: Imported, w
                 *slot = Some([a, b]);
             }
             cues::save_poi(data, p, &poi.cleaned(ours.duration));
-            if let Some((bpm, first_beat)) = t.points.grid {
-                let g = dj_engine::Beatgrid { bpm, first_beat };
-                if cues::valid_grid(g) {
-                    cues::save_grid(data, p, Some(g));
-                    ours.bpm = Some(bpm);
-                    changed = true;
-                }
+            if let Some(g) = t.points.grid().filter(|g| cues::valid_grid(*g)) {
+                cues::save_grid(data, p, Some(g));
+                ours.bpm = Some(g.bpm);
+                changed = true;
             }
             report.points += 1;
         }
@@ -795,7 +864,7 @@ mod tests {
         mine.comment = "mine".into();
         db.update_track(&mine);
 
-        let points = Points { hot: vec![(0, 0.5), (12, 0.2)], grid: Some((124.0, 0.1)), ..Points::default() };
+        let points = Points { hot: vec![(0, 0.5), (12, 0.2)], tempo: vec![(0.1, 124.0, 1.0)], ..Points::default() };
         let im = || Imported {
             tracks: vec![
                 Track { path: a.clone(), rating: 5, comment: "theirs".into(), color: Some("#ff0000".into()), points: points.clone() },
@@ -887,6 +956,29 @@ mod tests {
     }
 
     #[test]
+    fn tempo_markers_make_a_grid() {
+        // One marker on the 3rd beat of a bar: beat 0 is two beats earlier.
+        let g = grid_from_markers(&[(1.0, 120.0, 3.0)]).unwrap();
+        assert_eq!(g, Beatgrid::new(120.0, 0.0));
+        // Markers on every beat of a drummer slowing from 120 to 110 BPM.
+        let mut markers = Vec::new();
+        let mut t = 0.5;
+        for i in 0..400 {
+            let bpm = 120.0 - 10.0 * i as f64 / 400.0;
+            markers.push((t, bpm, (i % 4 + 1) as f64));
+            t += 60.0 / bpm;
+        }
+        let g = grid_from_markers(&markers).unwrap();
+        let n = g.anchors.as_slice().len();
+        assert!(g.is_floating() && n <= dj_engine::track::MAX_ANCHORS, "{n} anchors");
+        let worst = markers.iter().enumerate().map(|(i, m)| (g.time_of(i as f64) - m.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 0.005, "every beat within a few ms: {worst} ({n} anchors)");
+        // Markers that all keep one tempo: a constant grid.
+        let steady: Vec<_> = (0..8).map(|i| (0.25 + i as f64 * 2.0, 120.0, 1.0)).collect();
+        assert_eq!(grid_from_markers(&steady), Some(Beatgrid::new(120.0, 0.25)));
+    }
+
+    #[test]
     fn rekordbox_xml() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <DJ_PLAYLISTS Version="1.0.0">
@@ -919,7 +1011,11 @@ mod tests {
         assert_eq!(im.tracks.len(), 2);
         let t = &im.tracks[0];
         assert_eq!((t.rating, t.comment.as_str(), t.color.as_deref()), (4, "warm", Some("#ff007f")));
-        assert_eq!(t.points.grid, Some((124.0, 0.12)), "the first tempo marker");
+        // Two tempo markers: a floating grid, 124 BPM for the first minute.
+        let g = t.points.grid().unwrap();
+        assert!(g.is_floating() && (g.first_beat - 0.12).abs() < 1e-9);
+        assert!((g.bpm_at(30.0) - 124.0).abs() < 1e-9 && (g.bpm_at(90.0) - 125.0).abs() < 1e-9);
+        assert!((g.time_of(124.0) - 60.12).abs() < 1e-9, "the second marker is beat 124");
         assert_eq!(t.points.cue, Some(0.12));
         assert_eq!(t.points.hot, [(0, 64.5), (3, 96.5)]);
         assert_eq!(t.points.loops, [(32.0, 34.0)]);
@@ -962,7 +1058,7 @@ mod tests {
         let t = &im.tracks[0];
         assert_eq!(t.path, "/Users/me/Music/One.mp3");
         assert_eq!((t.rating, t.comment.as_str()), (3, "dub"));
-        assert_eq!(t.points.grid, Some((128.0, 0.2505)));
+        assert_eq!(t.points.grid(), Some(dj_engine::Beatgrid::new(128.0, 0.2505)));
         assert_eq!(t.points.hot, [(1, 30.0)]);
         assert_eq!(t.points.cue, Some(1.0));
         assert_eq!(t.points.loops, [(60.0, 61.875)]);

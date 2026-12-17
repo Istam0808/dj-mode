@@ -65,7 +65,9 @@ pub enum DeckCmd {
     /// Set the beat grid, but only if the deck still holds track `track_id`.
     /// `auto_cue` (seconds) becomes the cue point if the deck is still
     /// parked at the start.
-    SetBeatgrid { track_id: u64, grid: Option<Beatgrid>, auto_cue: Option<f64> },
+    /// The grid travels boxed (a floating grid is big) and the box is freed
+    /// off the audio thread.
+    SetBeatgrid { track_id: u64, grid: Option<Box<Beatgrid>>, auto_cue: Option<f64> },
     /// Restore a stored cue point, but only if the deck still holds `track_id`.
     RestoreCue { track_id: u64, point: CuePoint },
     Play,

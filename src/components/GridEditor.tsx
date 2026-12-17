@@ -1,18 +1,25 @@
-// Beat grid editor: tempo, TAP, sliding the grid and the bar, metronome,
-// undo. Takes the place of the pads while open.
+// Beat grid editor: tempo, TAP, sliding the grid and the bar, anchors for a
+// floating grid, metronome, undo. Takes the place of the pads while open.
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import {
+  addAnchor,
   BPM_MAX,
   BPM_MIN,
+  clearAnchors,
   downbeatAt,
+  isFloating,
+  MAX_ANCHORS,
   normalize,
+  removeAnchor,
   scaleBpm,
   shiftDownbeat,
   shiftGrid,
   Tapper,
+  tempoRange,
   validBpm,
+  validGrid,
   withBpm,
   type Grid,
 } from "../lib/grid";
@@ -39,6 +46,7 @@ export function GridEditor({ deck }: { deck: number }) {
         trackId: x.trackId,
         bpm: x.bpm,
         firstBeat: x.firstBeat,
+        anchors: x.anchors,
         edited: x.gridEdited,
         ready: !!x.meta && !x.loading && !x.analyzing && x.trackId !== 0,
       };
@@ -69,7 +77,8 @@ export function GridEditor({ deck }: { deck: number }) {
     [deck],
   );
 
-  const grid: Grid | null = d.bpm ? { bpm: d.bpm, firstBeat: d.firstBeat } : null;
+  const grid: Grid | null = d.bpm ? (d.anchors.length >= 2 ? { bpm: d.bpm, firstBeat: d.firstBeat, anchors: d.anchors } : { bpm: d.bpm, firstBeat: d.firstBeat }) : null;
+  const floating = !!grid && isFloating(grid);
   const undo = history.get(d.trackId) ?? [];
   const pos = () => livePosition(deck);
 
@@ -83,14 +92,19 @@ export function GridEditor({ deck }: { deck: number }) {
     rerender((n) => n + 1);
   };
   const apply = (g: Grid, withUndo = true) => {
-    if (!validBpm(g.bpm)) {
-      notify(`BPM должен быть от ${BPM_MIN} до ${BPM_MAX}`);
+    if (!validGrid(g)) {
+      notify(isFloating(g) ? `Темп между якорями должен быть от ${BPM_MIN} до ${BPM_MAX} BPM` : `BPM должен быть от ${BPM_MIN} до ${BPM_MAX}`);
       return;
     }
     if (withUndo) remember();
-    api.setGrid(deck, d.trackId, g.bpm, g.firstBeat).catch((e) => notify(String(e)));
+    api.setGrid(deck, d.trackId, g.bpm, g.firstBeat, g.anchors).catch((e) => notify(String(e)));
   };
-  const edit = (f: (g: Grid) => Grid) => grid && apply(f(grid));
+  const edit = (f: (g: Grid) => Grid | string | null) => {
+    if (!grid) return;
+    const g = f(grid);
+    if (typeof g === "string") notify(g);
+    else if (g) apply(g);
+  };
 
   const commitText = () => {
     const v = Number(text.replace(",", "."));
@@ -142,6 +156,8 @@ export function GridEditor({ deck }: { deck: number }) {
   const nudge = (e: React.MouseEvent, dir: number) => edit((g) => shiftGrid(g, dir * (e.shiftKey ? NUDGE_FINE : NUDGE)));
   const off = !d.ready;
   const noGrid = off || !grid;
+  const [slowest, fastest] = grid ? tempoRange(grid) : [0, 0];
+  const anchors = floating ? d.anchors.length : 0;
 
   return (
     <div className="grid-editor">
@@ -150,18 +166,28 @@ export function GridEditor({ deck }: { deck: number }) {
         <span className={`grid-source ${d.edited ? "edited" : ""}`} title={d.edited ? "Сетка поправлена вручную и запомнена для трека" : "Сетка из анализа"}>
           {d.edited ? "ВРУЧНУЮ" : grid ? "АНАЛИЗ" : "НЕТ"}
         </span>
+        <button className="grid-head-btn" disabled={off || undo.length === 0} onClick={undoLast} title="Отменить последнюю правку сетки" aria-label="Отменить последнюю правку сетки">
+          ↶
+        </button>
+        <button className="grid-head-btn" disabled={off || !d.edited} onClick={reset} title="Вернуть сетку из анализа">
+          СБРОС
+        </button>
         <button className="pad-nav" onClick={() => setDeckUi(deck, { gridEdit: false })} title="Закрыть редактор сетки" aria-label="Закрыть редактор сетки">
           ✕
         </button>
       </div>
       <div className="grid-row">
         <input
-          className="grid-bpm"
-          value={text}
-          disabled={off}
+          className={`grid-bpm ${floating ? "floating" : ""}`}
+          value={floating ? `${slowest.toFixed(1)}–${fastest.toFixed(1)}` : text}
+          disabled={off || floating}
           inputMode="decimal"
           aria-label="BPM трека"
-          title={`BPM трека без учёта питча (${BPM_MIN}–${BPM_MAX}). Enter — применить; доля у плейхеда остаётся на месте`}
+          title={
+            floating
+              ? `Плавающая сетка: темп от ${slowest.toFixed(2)} до ${fastest.toFixed(2)} BPM, его задают якоря. До первого и после последнего якоря — ${grid?.bpm.toFixed(2)}`
+              : `BPM трека без учёта питча (${BPM_MIN}–${BPM_MAX}). Enter — применить; доля у плейхеда остаётся на месте`
+          }
           onChange={(e) => setText(e.target.value)}
           onBlur={commitText}
           onKeyDown={(e) => {
@@ -182,17 +208,17 @@ export function GridEditor({ deck }: { deck: number }) {
       <div className="grid-row">
         <button
           className="small grid-tap"
-          disabled={off}
+          disabled={off || floating}
           onPointerDown={(e) => {
             if (e.button === 0) tap();
           }}
-          title="Стучите в такт (от 4 ударов). Пока трек играет, сетка встаёт по ударам"
+          title={floating ? "На плавающей сетке темп задают якоря" : "Стучите в такт (от 4 ударов). Пока трек играет, сетка встаёт по ударам"}
         >
           {tapBpm ? tapBpm.toFixed(1) : taps ? `TAP ${taps}/${Tapper.MIN_TAPS}` : "TAP"}
         </button>
         <button
           className="small"
-          disabled={noGrid || (!!grid && Number.isInteger(grid.bpm))}
+          disabled={noGrid || floating || (!!grid && Number.isInteger(grid.bpm))}
           onClick={() => edit((g) => withBpm(g, Math.round(g.bpm), pos()))}
           title="Округлить BPM до целого"
         >
@@ -228,16 +254,44 @@ export function GridEditor({ deck }: { deck: number }) {
         <button className="small" disabled={noGrid} onClick={() => edit((g) => shiftDownbeat(g, 1))} title="Начало такта на долю позже" aria-label="Такт на долю позже">
           ▶
         </button>
-        <button className="small" disabled={noGrid} onClick={() => edit((g) => downbeatAt(g, pos()))} title="Первая доля такта — здесь, у плейхеда">
+        <button
+          className="small"
+          disabled={noGrid}
+          onClick={() => edit((g) => downbeatAt(g, pos()))}
+          title={floating ? "Доля у плейхеда — первая в такте (доли остаются на местах)" : "Первая доля такта — здесь, у плейхеда"}
+        >
           1 ЗДЕСЬ
         </button>
       </div>
-      <div className="grid-row two">
-        <button className="small" disabled={off || undo.length === 0} onClick={undoLast} title="Отменить последнюю правку сетки">
-          ↶ ОТМЕНА
+      <div className="grid-row labeled">
+        <span className="grid-label" title={`Якоря плавающей сетки (до ${MAX_ANCHORS}), для треков с живым темпом`}>
+          {anchors ? `ЯК ${anchors}` : "ЯКОРЬ"}
+        </span>
+        <button
+          className="small"
+          disabled={noGrid}
+          onClick={() => edit((g) => addAnchor(g, pos()))}
+          title="Якорь: ближайшая доля встаёт точно на плейхед, между соседними якорями доли растягиваются или сжимаются. Поставьте плейхед на удар и нажмите"
+          aria-label="Поставить якорь у плейхеда"
+        >
+          +
         </button>
-        <button className="small" disabled={off || !d.edited} onClick={reset} title="Вернуть сетку из анализа">
-          СБРОС
+        <button
+          className="small"
+          disabled={noGrid || !floating}
+          onClick={() => edit((g) => removeAnchor(g, pos()))}
+          title="Убрать ближайший к плейхеду якорь"
+          aria-label="Убрать ближайший якорь"
+        >
+          −
+        </button>
+        <button
+          className="small"
+          disabled={noGrid || !floating}
+          onClick={() => edit((g) => clearAnchors(g, pos()))}
+          title="Убрать все якоря: снова ровная сетка, доля у плейхеда остаётся на месте"
+        >
+          ✕ ВСЕ
         </button>
       </div>
     </div>

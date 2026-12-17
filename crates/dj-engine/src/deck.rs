@@ -278,23 +278,39 @@ impl Deck {
         secs * self.track_sr()
     }
 
+    /// Seconds per beat where the playhead is.
     fn beat_len(&self) -> f64 {
-        self.grid.map(|g| g.beat_len()).unwrap_or(DEFAULT_BEAT)
+        self.grid.as_ref().map(|g| g.beat_len_at(self.pos_secs())).unwrap_or(DEFAULT_BEAT)
+    }
+
+    /// Frames from `from` to `beats` beats later, counted on the grid (on a
+    /// floating grid beats differ in length).
+    fn beats_span(&self, from: f64, beats: f64) -> f64 {
+        match &self.grid {
+            Some(g) => self.to_frames(g.span(from / self.track_sr(), beats)),
+            None => self.to_frames(beats * DEFAULT_BEAT),
+        }
+    }
+
+    /// The track's tempo where the playhead is, before the pitch fader.
+    pub fn local_bpm(&self) -> Option<f64> {
+        self.grid.as_ref().map(|g| g.bpm_at(self.pos_secs()))
     }
 
     /// BPM after the pitch fader, if the track has a grid.
     pub fn effective_bpm(&self) -> Option<f64> {
-        self.grid.map(|g| g.bpm * (1.0 + self.tempo))
+        self.local_bpm().map(|b| b * (1.0 + self.tempo))
     }
 
     /// While the deck plays normally: where it is in its beat grid, and how
     /// many beats a second it moves on (for the sampler to follow).
     pub fn beat_clock(&self) -> Option<(f64, f64)> {
-        let g = self.grid?;
+        let g = self.grid.as_ref()?;
         if !self.playing || self.scratching || self.spin.is_some() || self.track.is_none() {
             return None;
         }
-        Some((g.beat_at(self.pos_secs()), g.bpm / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
+        let t = self.pos_secs();
+        Some((g.beat_at(t), g.bpm_at(t) / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
     }
 
     fn moving(&self) -> bool {
@@ -364,9 +380,9 @@ impl Deck {
         if self.track.is_none() || beats <= 0.0 {
             return;
         }
-        let len = self.to_frames(beats * self.beat_len());
         if self.loop_active {
             if let (Some(a), Some(cur)) = (self.loop_in, self.loop_len()) {
+                let len = self.beats_span(a, beats);
                 if (cur - len).abs() < 1.0 {
                     self.loop_active = false;
                 } else {
@@ -378,7 +394,7 @@ impl Deck {
         }
         let start = self.loop_start(self.pos, beats);
         self.loop_in = Some(start);
-        self.loop_out = Some(start + len);
+        self.loop_out = Some(start + self.beats_span(start, beats));
         self.loop_active = true;
     }
 
@@ -415,7 +431,7 @@ impl Deck {
         let (anchor, held) = self.hold_begin();
         let start = self.loop_start(anchor, beats);
         self.loop_in = Some(start);
-        self.loop_out = Some(start + self.to_frames(beats * self.beat_len()));
+        self.loop_out = Some(start + self.beats_span(start, beats));
         self.loop_active = true;
         self.momentary = Some(Momentary::Roll(beats));
         if held {
@@ -469,7 +485,7 @@ impl Deck {
             return;
         }
         let (anchor, _) = self.hold_begin();
-        let g = self.grid.unwrap_or(Beatgrid { bpm: 60.0 / DEFAULT_BEAT, first_beat: 0.0 });
+        let g = self.grid.unwrap_or_else(|| Beatgrid::new(60.0 / DEFAULT_BEAT, 0.0));
         // The 8 slices around the real position start on a multiple of the
         // whole span, counted on the grid.
         let b = g.beat_at(anchor / self.track_sr()) + 1e-9;
@@ -503,7 +519,7 @@ impl Deck {
         };
         self.hot_cues[index] = Some(cue);
         self.loop_in = Some(cue);
-        self.loop_out = Some(cue + self.to_frames(beats * self.beat_len()));
+        self.loop_out = Some(cue + self.beats_span(cue, beats));
         self.loop_active = true;
         if hold {
             self.momentary = Some(Momentary::CueLoop);
@@ -642,6 +658,22 @@ impl Deck {
     }
 
     /// Handle a command. Returns a track to be freed off the audio thread.
+    /// Put `grid` on the deck if it still holds `track_id`; `auto_cue` moves
+    /// the cue (and playhead) there if neither was touched yet.
+    pub fn set_beatgrid(&mut self, track_id: u64, grid: Option<Beatgrid>, auto_cue: Option<f64>) {
+        if self.track.as_ref().map(|t| t.id) != Some(track_id) {
+            return;
+        }
+        self.grid = grid;
+        if let Some(c) = auto_cue {
+            if !self.playing && self.pos == 0.0 && self.cue == 0.0 {
+                let f = self.to_frames(c.max(0.0));
+                self.cue = f;
+                self.pos = f;
+            }
+        }
+    }
+
     pub fn handle(&mut self, cmd: DeckCmd) -> Option<Arc<Track>> {
         // Loop controls while a roll is held act on the track after the roll.
         if matches!(
@@ -733,18 +765,8 @@ impl Deck {
                 self.grid = None;
                 return self.track.take();
             }
-            DeckCmd::SetBeatgrid { track_id, grid, auto_cue } => {
-                if self.track.as_ref().map(|t| t.id) == Some(track_id) {
-                    self.grid = grid;
-                    if let Some(c) = auto_cue {
-                        if !self.playing && self.pos == 0.0 && self.cue == 0.0 {
-                            let f = self.to_frames(c.max(0.0));
-                            self.cue = f;
-                            self.pos = f;
-                        }
-                    }
-                }
-            }
+            // (The core takes this one itself, to free the box elsewhere.)
+            DeckCmd::SetBeatgrid { track_id, grid, auto_cue } => self.set_beatgrid(track_id, grid.map(|g| *g), auto_cue),
             DeckCmd::RestoreCue { track_id, point } => {
                 if self.track.as_ref().map(|t| t.id) == Some(track_id) {
                     self.restore_cue(point);
@@ -916,7 +938,7 @@ impl Deck {
             DeckCmd::SavedLoop(_) | DeckCmd::SavedLoopJump(_) | DeckCmd::SavedLoopDelete(_) => {}
             DeckCmd::BeatJump(beats) => {
                 if self.track.is_some() {
-                    let delta = self.to_frames(beats * self.beat_len());
+                    let delta = self.beats_span(self.pos, beats);
                     let moved = self.active_loop();
                     if let Some((a, b)) = moved {
                         self.loop_in = Some(a + delta);
@@ -1019,7 +1041,7 @@ impl Deck {
             }
             None if extra.is_some() => {
                 out.fill(0.0);
-                self.met.begin(None);
+                self.met.begin(None, 0.0);
                 Beat { secs: 0.5, pos: 0.0, step: 0.0 }
             }
             None => {
@@ -1195,13 +1217,13 @@ impl Deck {
         let lp = self.active_loop();
         let tsr = track.sample_rate as f64;
         let beat_len = self.beat_len();
-        let first_beat = self.grid.map_or(0.0, |g| g.first_beat);
+        let at = self.pos / tsr;
         let beat = Beat {
             secs: beat_len / (1.0 + self.tempo).max(0.1),
-            pos: (self.pos / tsr - first_beat) / beat_len,
+            pos: self.grid.as_ref().map_or(at / beat_len, |g| g.beat_at(at)),
             step: if self.playing && !self.scratching { base * speed / tsr / beat_len } else { 0.0 },
         };
-        self.met.begin(self.grid.map(|g| (g.first_beat * tsr, g.beat_len() * tsr)));
+        self.met.begin(self.grid.as_ref(), tsr);
         if self.playing {
             // The track under a slip action runs on at normal speed.
             let d = frames as f64 * base * steady;
@@ -1530,8 +1552,12 @@ impl Deck {
         s.loop_in.set(self.loop_in.map(|f| f / tsr).unwrap_or(f64::NAN));
         s.loop_out.set(self.loop_out.map(|f| f / tsr).unwrap_or(f64::NAN));
         s.loop_active.store(self.loop_active, Relaxed);
-        s.bpm.set(self.grid.map(|g| g.bpm).unwrap_or(f64::NAN));
-        s.first_beat.set(self.grid.map(|g| g.first_beat).unwrap_or(0.0));
+        // On a floating grid: the constant grid that matches at the playhead,
+        // so what reads tempo and phase from here (the BPM shown, beat
+        // counters, the MIDI clock) sees the tempo of the moment.
+        let local = self.grid.as_ref().map(|g| g.local(self.pos_secs()));
+        s.bpm.set(local.map_or(f64::NAN, |g| g.bpm));
+        s.first_beat.set(local.map_or(0.0, |g| g.first_beat));
         s.pfl.store(self.pfl, Relaxed);
         for (a, k) in s.eq.iter().zip(self.eq_knobs) {
             a.store(k.to_bits(), Relaxed);
@@ -1558,12 +1584,32 @@ mod tests {
         let mut d = Deck::new(SR, XfAssign::Thru);
         d.handle(DeckCmd::Load(Arc::new(Track::new(SR as u32, samples))));
         let id = d.track.as_ref().unwrap().id;
-        d.handle(DeckCmd::SetBeatgrid {
-            track_id: id,
-            grid: Some(Beatgrid { bpm: 120.0, first_beat: 0.0 }),
-            auto_cue: None,
-        });
+        d.set_beatgrid(id, Some(Beatgrid::new(120.0, 0.0)), None);
         d
+    }
+
+    #[test]
+    fn loops_and_jumps_count_beats_on_a_floating_grid() {
+        use crate::track::Pin;
+        let mut d = deck_with_track(20.0);
+        let id = d.track.as_ref().unwrap().id;
+        // Beats 0–8 spread over 4.5 s (slower than the 120 BPM after them).
+        let grid = Beatgrid::floating(120.0, &[Pin { beat: 0.0, time: 0.0 }, Pin { beat: 8.0, time: 4.5 }]);
+        d.set_beatgrid(id, grid, None);
+        d.handle(DeckCmd::Seek(1.0));
+        let slow = 8.0 / 4.5 * 60.0;
+        assert!((d.effective_bpm().unwrap() - slow).abs() < 1e-9);
+        // 8 beats on: past the anchor, where beats are shorter.
+        d.handle(DeckCmd::BeatJump(8.0));
+        let at = 4.5 + (1.0 / 0.5625 + 8.0 - 8.0) * 0.5;
+        assert!((d.pos_secs() - at).abs() < 1e-6, "{} vs {at}", d.pos_secs());
+        assert!((d.effective_bpm().unwrap() - 120.0).abs() < 1e-9);
+        d.handle(DeckCmd::BeatJump(-8.0));
+        assert!((d.pos_secs() - 1.0).abs() < 1e-6);
+        // A 4-beat loop in the slow part lasts 4 slow beats.
+        d.handle(DeckCmd::AutoLoop(4.0));
+        let (a, b) = d.active_loop().unwrap();
+        assert!(((b - a) / SR - 4.0 * 0.5625).abs() < 1e-6, "{}", (b - a) / SR);
     }
 
     /// Render about `secs` of audio; returns the exact time rendered.
@@ -1698,11 +1744,7 @@ mod tests {
         let mut d = Deck::new(SR, XfAssign::Thru);
         d.handle(DeckCmd::Load(Arc::new(Track::new(SR as u32, samples))));
         let id = d.track.as_ref().unwrap().id;
-        d.handle(DeckCmd::SetBeatgrid {
-            track_id: id,
-            grid: Some(Beatgrid { bpm: 120.0, first_beat: 0.0 }),
-            auto_cue: None,
-        });
+        d.set_beatgrid(id, Some(Beatgrid::new(120.0, 0.0)), None);
         d
     }
 
@@ -2250,11 +2292,7 @@ mod tests {
         assert_eq!(d.cue, 1.5 * SR);
         assert_eq!(d.pos, 1.5 * SR, "parked on the cue point");
         // The analysis' automatic cue must not override a stored one.
-        d.handle(DeckCmd::SetBeatgrid {
-            track_id: id,
-            grid: Some(Beatgrid { bpm: 120.0, first_beat: 0.0 }),
-            auto_cue: Some(0.5),
-        });
+        d.set_beatgrid(id, Some(Beatgrid::new(120.0, 0.0)), Some(0.5));
         assert_eq!(d.cue, 1.5 * SR);
     }
 
@@ -2297,11 +2335,7 @@ mod tests {
         for (tempo, key_lock) in [(0.0, false), (0.25, false), (0.25, true)] {
             let mut d = deck_with(6.0, |_| 0.0);
             let id = d.track.as_ref().unwrap().id;
-            d.handle(DeckCmd::SetBeatgrid {
-                track_id: id,
-                grid: Some(Beatgrid { bpm: 120.0, first_beat: 0.1 }),
-                auto_cue: None,
-            });
+            d.set_beatgrid(id, Some(Beatgrid::new(120.0, 0.1)), None);
             d.handle(DeckCmd::SetTempo(tempo));
             d.handle(DeckCmd::SetKeyLock(key_lock));
             d.handle(DeckCmd::SetMetronome(true));

@@ -98,8 +98,11 @@ export interface DeckInfo {
   loading: boolean;
   analyzing: boolean;
   error: string | null;
+  /** The track's tempo (outside the anchors, on a floating grid). */
   bpm: number | null;
   firstBeat: number;
+  /** A floating grid's anchors: [beat, seconds]; none on a constant grid. */
+  anchors: [number, number][];
   /** The grid was set by hand. */
   gridEdited: boolean;
   key: string | null;
@@ -117,6 +120,7 @@ const emptyDeck = (): DeckInfo => ({
   error: null,
   bpm: null,
   firstBeat: 0,
+  anchors: [],
   gridEdited: false,
   key: null,
   camelot: null,
@@ -607,6 +611,7 @@ export async function startBridge() {
       analyzing: true,
       error: null,
       bpm: meta.bpm,
+      anchors: [],
     });
   });
 
@@ -623,6 +628,7 @@ export async function startBridge() {
       analyzing: false,
       bpm: p.bpm,
       firstBeat: p.firstBeat ?? 0,
+      anchors: p.anchors,
       gridEdited: p.gridEdited,
       key: p.key,
       camelot: p.camelot,
@@ -634,7 +640,7 @@ export async function startBridge() {
   await listen<DeckGridEvent>("deck-grid", (e) => {
     const p = e.payload;
     if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
-    patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, gridEdited: p.gridEdited });
+    patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, anchors: p.anchors, gridEdited: p.gridEdited });
   });
 
   await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));

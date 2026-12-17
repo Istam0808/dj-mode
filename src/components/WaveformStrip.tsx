@@ -1,6 +1,10 @@
+import { beatAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, shownDecks, useStore } from "../lib/store";
 import { drawBands, HOT_CUE_COLORS } from "./waveDraw";
+
+/** Marks of a floating grid's anchors. */
+const ANCHOR_COLOR = "#ffb547";
 
 /** Scrolling waveform of one deck, playhead in the middle, beat grid behind. */
 function ScrollingWave({ deck }: { deck: number }) {
@@ -44,15 +48,16 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.fillRect(a, 0, b - a, h);
     }
 
-    // Beat grid: thin lines for beats, brighter for bar starts.
-    const bpm = snap.bpm;
-    if (bpm) {
-      const beat = 60 / bpm;
-      const first = snap.firstBeat;
-      const b0 = Math.ceil((tAt(0) - first) / beat);
-      const b1 = Math.floor((tAt(w) - first) / beat);
-      for (let b = b0; b <= b1; b++) {
-        const x = Math.round(xAt(first + b * beat)) + 0.5;
+    // Beat grid: thin lines for beats, brighter for bar starts. The
+    // snapshot has the grid where the playhead is; a floating grid is drawn
+    // from its anchors, so lines further off are right too.
+    const floating = info.bpm != null && info.anchors.length >= 2;
+    const grid: Grid | null = floating ? { bpm: info.bpm!, firstBeat: info.firstBeat, anchors: info.anchors } : snap.bpm ? { bpm: snap.bpm, firstBeat: snap.firstBeat } : null;
+    if (grid) {
+      const b0 = Math.ceil(beatAt(grid, tAt(0)));
+      const b1 = Math.floor(beatAt(grid, tAt(w)));
+      for (let b = b0; b <= b1 && b - b0 < 2000; b++) {
+        const x = Math.round(xAt(timeOf(grid, b))) + 0.5;
         const bar = ((b % 4) + 4) % 4 === 0;
         ctx.fillStyle = bar ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.09)";
         ctx.fillRect(x, 0, 1, h);
@@ -66,6 +71,23 @@ function ScrollingWave({ deck }: { deck: number }) {
     // Already played: dim.
     ctx.fillStyle = "rgba(12,15,21,0.45)";
     ctx.fillRect(0, 0, center, h);
+
+    // A floating grid's anchors: a line through the beat they hold, and a
+    // mark at its foot.
+    ctx.fillStyle = ANCHOR_COLOR;
+    for (const [, t] of floating ? info.anchors : []) {
+      const x = Math.round(xAt(t));
+      if (x < -6 || x > w + 6) continue;
+      ctx.globalAlpha = 0.5;
+      ctx.fillRect(x, 0, 1, h);
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, h - 10);
+      ctx.lineTo(x + 5, h - 5);
+      ctx.lineTo(x + 0.5, h);
+      ctx.lineTo(x - 4, h - 5);
+      ctx.fill();
+    }
 
     // Cue and hot cues.
     const cx = xAt(snap.cue);

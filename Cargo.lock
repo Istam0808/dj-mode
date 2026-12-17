@@ -768,6 +768,7 @@ dependencies = [
  "rtrb",
  "rustfft",
  "serde",
+ "serde_json",
  "symphonia",
  "sys-encode",
  "thiserror 2.0.21",

@@ -426,8 +426,25 @@ canvas.vu {
   min-width: 0;
 }
 
-.grid-row.two {
-  grid-template-columns: 1fr 1fr;
+.grid-head-btn {
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: none;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.grid-head-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.grid-head-btn:disabled {
+  opacity: 0.35;
 }
 
 .grid-row.labeled {
@@ -4773,4 +4790,9 @@ html.video-window #root {
   color: rgba(255, 255, 255, 0.8);
   font-size: 12px;
   pointer-events: none;
+}
+
+.grid-bpm.floating {
+  font-size: 11px;
+  color: var(--muted);
 }

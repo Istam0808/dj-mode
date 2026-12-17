@@ -45,7 +45,7 @@ pub use stream::{CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop};
-pub use track::{Beatgrid, Track};
+pub use track::{Beatgrid, Pin, Track};
 
 /// Number of decks the engine mixes. The UI currently shows two.
 pub const MAX_DECKS: usize = 4;

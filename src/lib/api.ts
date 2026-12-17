@@ -69,8 +69,9 @@ export const api = {
   eject(deck: number) {
     return invoke<void>("eject", { deck });
   },
-  setGrid(deck: number, trackId: number, bpm: number, firstBeat: number) {
-    return invoke<void>("set_grid", { deck, trackId, bpm, firstBeat });
+  /** `anchors` ([beat, seconds], two or more) make a floating grid. */
+  setGrid(deck: number, trackId: number, bpm: number, firstBeat: number, anchors?: [number, number][]) {
+    return invoke<void>("set_grid", { deck, trackId, bpm, firstBeat, anchors: anchors && anchors.length >= 2 ? anchors : null });
   },
   resetGrid(deck: number, trackId: number) {
     return invoke<void>("reset_grid", { deck, trackId });

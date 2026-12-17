@@ -3,6 +3,8 @@
 
 use std::f32::consts::TAU;
 
+use crate::track::Beatgrid;
+
 /// Click pitch on ordinary beats and on the first beat of a bar.
 const CLICK_HZ: f32 = 1000.0;
 const ACCENT_HZ: f32 = 1500.0;
@@ -14,8 +16,8 @@ pub(crate) const BEATS_PER_BAR: i64 = 4;
 
 pub(crate) struct Metronome {
     pub on: bool,
-    /// This block's grid in track frames: first beat and beat length.
-    grid: Option<(f64, f64)>,
+    /// This block's grid, and the track's frames per second.
+    grid: Option<(Beatgrid, f64)>,
     /// Click to start in this block: output frame, and whether it opens a bar.
     start: Option<(usize, bool)>,
     /// Output samples into the click playing now; `len` when quiet.
@@ -37,9 +39,12 @@ impl Metronome {
         self.sr = sr as f32;
     }
 
-    /// Before a block: the grid to click on, in track frames.
-    pub fn begin(&mut self, grid: Option<(f64, f64)>) {
-        self.grid = if self.on { grid.filter(|&(_, len)| len > 0.0) } else { None };
+    /// Before a block: the grid to click on, and the track's sample rate.
+    pub fn begin(&mut self, grid: Option<&Beatgrid>, track_sr: f64) {
+        self.grid = match grid {
+            Some(g) if self.on && g.bpm > 0.0 && track_sr > 0.0 => Some((*g, track_sr)),
+            _ => None,
+        };
         self.start = None;
     }
 
@@ -47,12 +52,12 @@ impl Metronome {
     /// wrap) while output frame `frame` played. A beat in `[from, to)` clicks.
     #[inline]
     pub fn moved(&mut self, from: f64, to: f64, frame: usize) {
-        let Some((first, len)) = self.grid else { return };
+        let Some((g, sr)) = &self.grid else { return };
         if to <= from {
             return;
         }
-        let k = ((from - first) / len).ceil();
-        if first + k * len < to {
+        let k = g.beat_at(from / sr).ceil();
+        if k < g.beat_at(to / sr) {
             self.start = Some((frame, (k as i64).rem_euclid(BEATS_PER_BAR) == 0));
         }
     }
@@ -94,7 +99,7 @@ mod tests {
         let mut onsets = Vec::new();
         let mut pos = 0.0;
         for block in 0..10 {
-            m.begin(Some((50.0, 100.0)));
+            m.begin(Some(&Beatgrid::new(600.0, 0.05)), 1000.0);
             let mut out = vec![0.0f32; 128];
             for i in 0..64 {
                 m.moved(pos, pos + 1.0, i);
@@ -112,7 +117,7 @@ mod tests {
     #[test]
     fn silent_when_off() {
         let mut m = Metronome::new(1000.0);
-        m.begin(Some((0.0, 10.0)));
+        m.begin(Some(&Beatgrid::new(6000.0, 0.0)), 1000.0);
         let mut out = vec![0.0f32; 64];
         for i in 0..32 {
             m.moved(i as f64, i as f64 + 1.0, i);

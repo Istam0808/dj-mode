@@ -128,9 +128,14 @@ function DeckHeader({ deck }: { deck: number }) {
         className={`deck-bpm ${gridEdit ? "open" : ""}`}
         disabled={!info.meta}
         onClick={() => setDeckUi(deck, { gridEdit: !gridEdit })}
-        title={`Редактор сетки: BPM, TAP, сдвиг сетки и такта${info.gridEdited ? ". Сетка поправлена вручную" : ""}`}
+        title={`Редактор сетки: BPM, TAP, сдвиг сетки и такта, якоря${info.gridEdited ? ". Сетка поправлена вручную" : ""}${info.anchors.length >= 2 ? ". Плавающая сетка: BPM там, где плейхед" : ""}`}
       >
-        <span className="bpm-value">{bpm ? formatBpm(bpm * (1 + tempo)) : info.analyzing ? "…" : "—"}</span>
+        {bpm && info.anchors.length >= 2 ? (
+          // Floating grid: the tempo where the playhead is.
+          <LiveText className="bpm-value" get={() => formatBpm((live.status?.decks[deck]?.bpm ?? bpm) * (1 + tempo))} />
+        ) : (
+          <span className="bpm-value">{bpm ? formatBpm(bpm * (1 + tempo)) : info.analyzing ? "…" : "—"}</span>
+        )}
         <span className="bpm-label">{info.gridEdited ? "BPM ✎" : "BPM"}</span>
       </button>
     </header>

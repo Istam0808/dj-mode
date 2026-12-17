@@ -260,6 +260,8 @@ struct DeckAnalyzed {
     track_id: u64,
     bpm: Option<f64>,
     first_beat: Option<f64>,
+    /// A floating grid's anchors: `[beat, seconds]`.
+    anchors: Vec<[f64; 2]>,
     /// The grid was set by hand rather than detected.
     grid_edited: bool,
     key: Option<String>,
@@ -403,7 +405,7 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         }
         None => analysis.first_sound,
     });
-    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue });
+    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue });
 
     let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
     let event = DeckAnalyzed {
@@ -411,6 +413,7 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         track_id,
         bpm: grid.map(|g| g.bpm),
         first_beat: grid.map(|g| g.first_beat),
+        anchors: cues::anchor_pairs(grid),
         grid_edited: edited.is_some(),
         key: key.clone(),
         camelot: camelot.clone(),
@@ -440,6 +443,7 @@ struct DeckGrid {
     track_id: u64,
     bpm: Option<f64>,
     first_beat: Option<f64>,
+    anchors: Vec<[f64; 2]>,
     grid_edited: bool,
 }
 
@@ -454,13 +458,14 @@ pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: 
         }
         slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?
     };
-    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid, auto_cue: None });
+    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue: None });
     cues::save_grid(&st.paths.data, Path::new(&path), if edited { grid } else { None });
     let _ = app.emit("deck-grid", DeckGrid {
         deck,
         track_id,
         bpm: grid.map(|g| g.bpm),
         first_beat: grid.map(|g| g.first_beat),
+        anchors: cues::anchor_pairs(grid),
         grid_edited: edited,
     });
 
@@ -473,10 +478,15 @@ pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: 
 
 /// Correct the beat grid of the track on `deck` by hand. Remembered for the
 /// track and used instead of the detected grid from then on.
+/// `anchors` (`[beat, seconds]`, two or more) make it a floating grid.
 #[tauri::command]
-pub fn set_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id: u64, bpm: f64, first_beat: f64) -> CmdResult<()> {
+pub fn set_grid(app: AppHandle, state: State<AppState>, deck: usize, track_id: u64, bpm: f64, first_beat: f64, anchors: Option<Vec<[f64; 2]>>) -> CmdResult<()> {
     check_deck(deck)?;
-    let grid = Beatgrid { bpm, first_beat };
+    let grid = match anchors.filter(|a| a.len() >= 2) {
+        Some(a) => Beatgrid::floating(bpm, &cues::pins(&a))
+            .ok_or(format!("Якоря сетки: не больше {}, по порядку долей и времени", dj_engine::track::MAX_ANCHORS))?,
+        None => Beatgrid::new(bpm, first_beat),
+    };
     if !cues::valid_grid(grid) {
         return Err(format!("BPM должен быть от {} до {}", cues::BPM_RANGE.start(), cues::BPM_RANGE.end()));
     }

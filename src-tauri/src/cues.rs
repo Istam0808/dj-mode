@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use dj_engine::{Beatgrid, CueSet, DeckSnapshot, HOT_CUES, SAVED_LOOPS};
+use dj_engine::{Beatgrid, CueSet, DeckSnapshot, Pin, HOT_CUES, SAVED_LOOPS};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::fnv1a;
@@ -29,6 +29,9 @@ struct Stored {
     /// Beat grid set by hand: BPM and first beat (seconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grid: Option<[f64; 2]>,
+    /// Its anchors, for a floating grid: beat number and seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grid_anchors: Option<Vec<[f64; 2]>>,
     /// Key set by hand, as the DJ wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
@@ -47,6 +50,7 @@ impl Stored {
             hot_cues: vec![None; HOT_CUES],
             saved_loops: vec![None; SAVED_LOOPS],
             grid: None,
+            grid_anchors: None,
             key: None,
             mix_in: None,
             mix_out: None,
@@ -138,8 +142,11 @@ fn write(data: &Path, path: &Path, stored: &Stored) {
     }
 }
 
+/// A usable grid: its tempo (everywhere, on a floating grid) in
+/// [`BPM_RANGE`].
 pub fn valid_grid(g: Beatgrid) -> bool {
-    BPM_RANGE.contains(&g.bpm) && g.first_beat.is_finite() && g.first_beat.abs() < 1e6
+    let (lo, hi) = g.tempo_range();
+    BPM_RANGE.contains(&lo) && BPM_RANGE.contains(&hi) && g.first_beat.is_finite() && g.first_beat.abs() < 1e6
 }
 
 pub fn load(data: &Path, path: &Path) -> Option<CueSet> {
@@ -156,8 +163,23 @@ pub fn load(data: &Path, path: &Path) -> Option<CueSet> {
 
 /// The grid set by hand for this track, if any.
 pub fn load_grid(data: &Path, path: &Path) -> Option<Beatgrid> {
-    let [bpm, first_beat] = read(data, path)?.grid?;
-    Some(Beatgrid { bpm, first_beat }).filter(|g| valid_grid(*g))
+    let s = read(data, path)?;
+    let [bpm, first_beat] = s.grid?;
+    let grid = match s.grid_anchors {
+        Some(a) => Beatgrid::floating(bpm, &pins(&a))?,
+        None => Beatgrid::new(bpm, first_beat),
+    };
+    Some(grid).filter(|g| valid_grid(*g))
+}
+
+/// Anchors as stored and sent: `[beat, seconds]` pairs.
+pub fn pins(raw: &[[f64; 2]]) -> Vec<Pin> {
+    raw.iter().map(|&[beat, time]| Pin { beat, time }).collect()
+}
+
+/// A grid's anchors as `[beat, seconds]` pairs (none for a constant grid).
+pub fn anchor_pairs(g: Option<Beatgrid>) -> Vec<[f64; 2]> {
+    g.map(|g| g.anchors.as_slice().iter().map(|p| [p.beat, p.time]).collect()).unwrap_or_default()
 }
 
 pub fn save(data: &Path, path: &Path, cues: &CueSet) {
@@ -170,7 +192,10 @@ pub fn save(data: &Path, path: &Path, cues: &CueSet) {
 
 /// Store a grid set by hand, or forget it (`None`), keeping the cue points.
 pub fn save_grid(data: &Path, path: &Path, grid: Option<Beatgrid>) {
-    update(data, path, |s| s.grid = grid.map(|g| [g.bpm, g.first_beat]));
+    update(data, path, |s| {
+        s.grid = grid.map(|g| [g.bpm, g.first_beat]);
+        s.grid_anchors = grid.filter(|g| g.is_floating()).map(|g| anchor_pairs(Some(g)));
+    });
 }
 
 /// The key the DJ set for this track, if any.
@@ -244,7 +269,7 @@ mod tests {
     fn grid_and_cues_share_the_file() {
         let dir = std::env::temp_dir().join(format!("djmode-grid-test-{}", std::process::id()));
         let track = Path::new("/music/grid.flac");
-        let g = Beatgrid { bpm: 123.5, first_beat: -0.25 };
+        let g = Beatgrid::new(123.5, -0.25);
         save_grid(&dir, track, None);
         assert!(read(&dir, track).is_none(), "forgetting a grid creates no file");
         save_grid(&dir, track, Some(g));
@@ -260,9 +285,17 @@ mod tests {
         assert_eq!(load_grid(&dir, track), Some(g), "saving cues keeps the grid");
         save_grid(&dir, track, None);
         assert_eq!(load_grid(&dir, track), None);
+        let floating = Beatgrid::floating(124.0, &pins(&[[0.0, 0.2], [32.0, 16.0], [64.0, 31.4]])).unwrap();
+        save_grid(&dir, track, Some(floating));
+        assert_eq!(load_grid(&dir, track), Some(floating), "anchors are kept");
+        save_grid(&dir, track, Some(g));
+        assert_eq!(load_grid(&dir, track), Some(g), "and dropped with a constant grid");
+        let wild = Beatgrid::floating(124.0, &pins(&[[0.0, 0.0], [32.0, 1.0]])).unwrap();
+        assert!(!valid_grid(wild), "1920 BPM between the anchors");
+        save_grid(&dir, track, None);
         assert_eq!(load(&dir, track), Some(c), "forgetting the grid keeps the cues");
 
-        save_grid(&dir, track, Some(Beatgrid { bpm: 1000.0, first_beat: 0.0 }));
+        save_grid(&dir, track, Some(Beatgrid::new(1000.0, 0.0)));
         assert_eq!(load_grid(&dir, track), None, "out of range grids are ignored");
         let _ = fs::remove_dir_all(&dir);
     }

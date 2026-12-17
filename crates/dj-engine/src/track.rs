@@ -483,34 +483,201 @@ impl Drop for Chunks {
     }
 }
 
-/// A constant-tempo beat grid: beat `n` sits at `first_beat + n * 60 / bpm`
-/// seconds. `n` may be negative, so `first_beat` is simply any beat's time.
+/// Most anchors a floating grid holds.
+pub const MAX_ANCHORS: usize = 32;
+
+/// A beat grid. At constant tempo, beat `n` sits at `first_beat + n * 60 /
+/// bpm` seconds (`n` may be negative, so `first_beat` is simply any beat's
+/// time). A floating grid, for music with a live tempo, also has anchors:
+/// beats pinned to moments. Between two anchors the beats spread evenly;
+/// before the first and after the last they run on at `bpm`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Beatgrid {
     pub bpm: f64,
+    /// Time of beat 0 (on a floating grid, worked out from the anchors).
     pub first_beat: f64,
+    #[serde(default, skip_serializing_if = "Anchors::is_empty")]
+    pub anchors: Anchors,
+}
+
+/// A beat pinned to a moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pin {
+    /// Beat number (on the grid's count, so 0 is `first_beat`).
+    pub beat: f64,
+    /// Seconds into the track.
+    pub time: f64,
+}
+
+/// A floating grid's anchors: none, or two to [`MAX_ANCHORS`], in order of
+/// both beat and time. Held inline, so a grid copies without allocating
+/// (the audio thread keeps one per deck).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Anchors {
+    n: u8,
+    at: [Pin; MAX_ANCHORS],
+}
+
+impl Default for Anchors {
+    fn default() -> Self {
+        Anchors { n: 0, at: [Pin::default(); MAX_ANCHORS] }
+    }
+}
+
+impl Anchors {
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    pub fn as_slice(&self) -> &[Pin] {
+        &self.at[..self.n as usize]
+    }
+
+    /// Anchors from `pins` in any order. A single pin is no anchor (it only
+    /// places a constant grid); `None` if they cross (a later beat at an
+    /// earlier time), repeat a beat, or are too many.
+    pub fn from_pins(pins: &[Pin]) -> Option<Anchors> {
+        let mut v: Vec<Pin> = pins.iter().copied().filter(|p| p.beat.is_finite() && p.time.is_finite()).collect();
+        if v.len() != pins.len() || v.len() > MAX_ANCHORS {
+            return None;
+        }
+        v.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        if v.windows(2).any(|w| w[1].beat <= w[0].beat || w[1].time <= w[0].time) {
+            return None;
+        }
+        let mut a = Anchors::default();
+        if v.len() >= 2 {
+            a.at[..v.len()].copy_from_slice(&v);
+            a.n = v.len() as u8;
+        }
+        Some(a)
+    }
+}
+
+impl std::fmt::Debug for Anchors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice().iter().map(|p| (p.beat, p.time))).finish()
+    }
+}
+
+impl Serialize for Anchors {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.n as usize))?;
+        for p in self.as_slice() {
+            seq.serialize_element(&[p.beat, p.time])?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Anchors {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Vec::<[f64; 2]>::deserialize(d)?;
+        let pins: Vec<Pin> = raw.iter().map(|&[beat, time]| Pin { beat, time }).collect();
+        Anchors::from_pins(&pins).ok_or_else(|| serde::de::Error::custom("anchors out of order"))
+    }
 }
 
 impl Beatgrid {
-    /// Seconds per beat.
+    /// A constant-tempo grid.
+    pub fn new(bpm: f64, first_beat: f64) -> Beatgrid {
+        Beatgrid { bpm, first_beat, anchors: Anchors::default() }
+    }
+
+    /// A floating grid through `pins`, running on at `bpm` outside them (a
+    /// constant grid if fewer than two). `None` if the pins cross.
+    pub fn floating(bpm: f64, pins: &[Pin]) -> Option<Beatgrid> {
+        let anchors = Anchors::from_pins(pins)?;
+        let first_beat = match pins {
+            [p] => p.time - p.beat * 60.0 / bpm,
+            _ => 0.0,
+        };
+        let mut g = Beatgrid { bpm, first_beat, anchors };
+        if !anchors.is_empty() {
+            g.first_beat = g.time_of(0.0);
+        }
+        Some(g)
+    }
+
+    /// Has anchors: the tempo changes along the track.
+    pub fn is_floating(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    /// Seconds per beat at `bpm` (outside any anchors).
     pub fn beat_len(&self) -> f64 {
         60.0 / self.bpm
     }
 
+    /// Tempo at time `t` (seconds).
+    pub fn bpm_at(&self, t: f64) -> f64 {
+        let p = self.anchors.as_slice();
+        match p.iter().rposition(|a| a.time <= t) {
+            Some(k) if k + 1 < p.len() => (p[k + 1].beat - p[k].beat) / (p[k + 1].time - p[k].time) * 60.0,
+            _ => self.bpm,
+        }
+    }
+
+    /// Seconds per beat at time `t`.
+    pub fn beat_len_at(&self, t: f64) -> f64 {
+        60.0 / self.bpm_at(t)
+    }
+
     /// Fractional beat index at time `t` (seconds).
     pub fn beat_at(&self, t: f64) -> f64 {
-        (t - self.first_beat) / self.beat_len()
+        let p = self.anchors.as_slice();
+        let Some(first) = p.first() else {
+            return (t - self.first_beat) / self.beat_len();
+        };
+        match p.iter().rposition(|a| a.time <= t) {
+            None => first.beat + (t - first.time) / self.beat_len(),
+            Some(k) if k + 1 == p.len() => p[k].beat + (t - p[k].time) / self.beat_len(),
+            Some(k) => p[k].beat + (t - p[k].time) * (p[k + 1].beat - p[k].beat) / (p[k + 1].time - p[k].time),
+        }
     }
 
     /// Time (seconds) of fractional beat index `beat`.
     pub fn time_of(&self, beat: f64) -> f64 {
-        self.first_beat + beat * self.beat_len()
+        let p = self.anchors.as_slice();
+        let Some(first) = p.first() else {
+            return self.first_beat + beat * self.beat_len();
+        };
+        match p.iter().rposition(|a| a.beat <= beat) {
+            None => first.time + (beat - first.beat) * self.beat_len(),
+            Some(k) if k + 1 == p.len() => p[k].time + (beat - p[k].beat) * self.beat_len(),
+            Some(k) => p[k].time + (beat - p[k].beat) * (p[k + 1].time - p[k].time) / (p[k + 1].beat - p[k].beat),
+        }
     }
 
     /// Time of the beat closest to `t`.
     pub fn nearest_beat(&self, t: f64) -> f64 {
         self.time_of(self.beat_at(t).round())
+    }
+
+    /// Seconds from `t` to `beats` beats later (earlier if negative), along
+    /// the grid.
+    pub fn span(&self, t: f64, beats: f64) -> f64 {
+        self.time_of(self.beat_at(t) + beats) - t
+    }
+
+    /// The constant grid that matches this one at time `t`: same beat
+    /// numbers and tempo there.
+    pub fn local(&self, t: f64) -> Beatgrid {
+        if !self.is_floating() {
+            return *self;
+        }
+        let bpm = self.bpm_at(t);
+        Beatgrid::new(bpm, t - self.beat_at(t) * 60.0 / bpm)
+    }
+
+    /// Slowest and fastest tempo anywhere on the grid.
+    pub fn tempo_range(&self) -> (f64, f64) {
+        let p = self.anchors.as_slice();
+        p.windows(2)
+            .map(|w| (w[1].beat - w[0].beat) / (w[1].time - w[0].time) * 60.0)
+            .fold((self.bpm, self.bpm), |(lo, hi), b| (lo.min(b), hi.max(b)))
     }
 }
 
@@ -634,11 +801,61 @@ mod tests {
 
     #[test]
     fn beatgrid_math() {
-        let g = Beatgrid { bpm: 120.0, first_beat: 0.25 };
+        let g = Beatgrid::new(120.0, 0.25);
         assert_eq!(g.beat_len(), 0.5);
         assert_eq!(g.beat_at(1.25), 2.0);
         assert_eq!(g.time_of(-1.0), -0.25);
         assert_eq!(g.nearest_beat(1.3), 1.25);
+        assert_eq!(g.span(1.0, 4.0), 2.0);
+        assert_eq!((g.bpm_at(100.0), g.local(3.0)), (120.0, g));
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn floating_grid_follows_its_anchors() {
+        // 120 BPM, then the band slows: beat 8 comes at 4.5 s instead of 4 s.
+        let pins = [Pin { beat: 0.0, time: 0.0 }, Pin { beat: 8.0, time: 4.5 }, Pin { beat: 16.0, time: 8.5 }];
+        let g = Beatgrid::floating(120.0, &pins).unwrap();
+        assert!(g.is_floating() && close(g.first_beat, 0.0));
+        assert!(close(g.beat_at(4.5), 8.0) && close(g.time_of(8.0), 4.5));
+        assert!(close(g.bpm_at(1.0), 8.0 / 4.5 * 60.0), "{}", g.bpm_at(1.0));
+        assert!(close(g.bpm_at(5.0), 120.0));
+        // Past the last anchor and before the first: on at `bpm`.
+        assert!(close(g.time_of(20.0), 10.5) && close(g.beat_at(-1.0), -2.0));
+        // Beat and time map back and forth.
+        for t in [-3.0, 0.3, 2.0, 4.5, 6.1, 8.5, 12.0] {
+            assert!(close(g.time_of(g.beat_at(t)), t), "{t}");
+        }
+        // Spans are counted on the grid: 4 beats before beat 8 are slower.
+        assert!(close(g.span(g.time_of(4.0), 4.0), 2.25));
+        assert!(close(g.span(4.5, 4.0), 2.0));
+        assert!(close(g.nearest_beat(4.4), 4.5));
+        // The constant grid that matches at a moment.
+        let l = g.local(1.0);
+        assert!(close(l.beat_at(1.0), g.beat_at(1.0)) && close(l.bpm, g.bpm_at(1.0)));
+        let (lo, hi) = g.tempo_range();
+        assert!(close(lo, 8.0 / 4.5 * 60.0) && close(hi, 120.0));
+    }
+
+    #[test]
+    fn anchors_keep_order_and_travel_as_json() {
+        let cross = [Pin { beat: 0.0, time: 1.0 }, Pin { beat: 4.0, time: 0.5 }];
+        assert!(Beatgrid::floating(120.0, &cross).is_none());
+        let one = Beatgrid::floating(120.0, &[Pin { beat: 2.0, time: 1.5 }]).unwrap();
+        assert_eq!(one, Beatgrid::new(120.0, 0.5), "one pin just places the grid");
+
+        let g = Beatgrid::floating(100.0, &[Pin { beat: -4.0, time: 1.0 }, Pin { beat: 4.0, time: 6.0 }]).unwrap();
+        assert!(close(g.first_beat, 3.5));
+        let json = serde_json::to_string(&g).unwrap();
+        assert_eq!(json, r#"{"bpm":100.0,"firstBeat":3.5,"anchors":[[-4.0,1.0],[4.0,6.0]]}"#);
+        assert_eq!(serde_json::from_str::<Beatgrid>(&json).unwrap(), g);
+        // Grids saved before anchors existed still read.
+        let old: Beatgrid = serde_json::from_str(r#"{"bpm":128.0,"firstBeat":0.1}"#).unwrap();
+        assert_eq!(old, Beatgrid::new(128.0, 0.1));
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"bpm":128.0,"firstBeat":0.1}"#);
     }
 
     fn ramp(frames: usize) -> Vec<f32> {

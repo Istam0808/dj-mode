@@ -110,7 +110,7 @@ fn write_one(
             .map(|g| g.first_beat)
             .or_else(|| cache::load_analysis(&st.paths.cache, p).and_then(|a| a.grid).map(|g| g.first_beat))
             .unwrap_or(0.0);
-        let grid = Beatgrid { bpm, first_beat };
+        let grid = Beatgrid::new(bpm, first_beat);
         if cues::valid_grid(grid) {
             grid_bpm = Some(bpm);
             let on_deck = {

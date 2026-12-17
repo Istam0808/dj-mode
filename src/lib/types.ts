@@ -36,6 +36,8 @@ export interface DeckSnapshot {
   hotCues: (number | null)[];
   savedLoops: ({ start: number; end: number } | null)[];
   loop: LoopSnapshot | null;
+  /** On a floating grid: its tempo where the playhead is, and the constant
+   *  grid that matches there. */
   bpm: number | null;
   firstBeat: number;
   pfl: boolean;
@@ -366,6 +368,8 @@ export interface DeckAnalyzedEvent {
   trackId: number;
   bpm: number | null;
   firstBeat: number | null;
+  /** A floating grid's anchors: [beat, seconds]. */
+  anchors: [number, number][];
   gridEdited: boolean;
   key: string | null;
   camelot: string | null;
@@ -379,6 +383,7 @@ export interface DeckGridEvent {
   trackId: number;
   bpm: number | null;
   firstBeat: number | null;
+  anchors: [number, number][];
   gridEdited: boolean;
 }
 

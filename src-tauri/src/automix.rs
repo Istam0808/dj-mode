@@ -675,7 +675,7 @@ pub fn transition_get(state: State<AppState>, from: String, to: String) -> Trans
     // The incoming track starts where its deck would park: the first
     // audible beat.
     let auto_in = b_analysis
-        .map(|an| match an.grid.or(b.bpm.map(|bpm| dj_engine::Beatgrid { bpm, first_beat: b.first_beat })) {
+        .map(|an| match an.grid.or(b.bpm.map(|bpm| dj_engine::Beatgrid::new(bpm, b.first_beat))) {
             Some(g) => {
                 let t = g.nearest_beat(an.first_sound);
                 if t < 0.0 { t + g.beat_len() } else { t }

@@ -18,6 +18,7 @@ use crate::MAX_DECKS;
 pub(crate) enum Garbage {
     Track(#[allow(dead_code)] Arc<Track>),
     Stems(#[allow(dead_code)] Arc<Stems>),
+    Grid(#[allow(dead_code)] Box<crate::track::Beatgrid>),
 }
 
 /// Internal processing block, in frames.
@@ -206,6 +207,12 @@ impl Core {
     fn drain_commands(&mut self) {
         while let Ok(cmd) = self.cmds.pop() {
             match cmd {
+                Command::Deck(i, DeckCmd::SetBeatgrid { track_id, grid, auto_cue }) if i < self.decks.len() => {
+                    self.decks[i].set_beatgrid(track_id, grid.as_deref().copied(), auto_cue);
+                    if let Some(b) = grid {
+                        let _ = self.garbage.push(Garbage::Grid(b));
+                    }
+                }
                 Command::Deck(i, c) if i < self.decks.len() => {
                     let engage_sync = matches!(c, DeckCmd::SetSync(true));
                     let starts = matches!(c, DeckCmd::Play | DeckCmd::TogglePlay | DeckCmd::CueDown);
@@ -351,11 +358,13 @@ impl Core {
     /// Match deck `i`'s tempo to its leader, and optionally its beat phase.
     fn sync_deck(&mut self, i: usize, align: bool) {
         let Some(l) = self.leader_for(i) else { return };
-        let (Some(lbpm), Some(fg)) = (self.decks[l].effective_bpm(), self.decks[i].grid) else {
+        // On a floating grid the tempo of the moment: kept matched block by
+        // block, so the beats stay together as either track's tempo moves.
+        let (Some(lbpm), Some(fbpm), Some(fg)) = (self.decks[l].effective_bpm(), self.decks[i].local_bpm(), self.decks[i].grid) else {
             return;
         };
-        let m = Self::multiplier(fg.bpm, lbpm);
-        self.decks[i].tempo = lbpm * m / fg.bpm - 1.0;
+        let m = Self::multiplier(fbpm, lbpm);
+        self.decks[i].tempo = lbpm * m / fbpm - 1.0;
         if align && self.decks[l].playing {
             let lg = self.decks[l].grid.expect("leader has a grid");
             let lb = lg.beat_at(self.decks[l].pos_secs()) * m;
@@ -366,7 +375,8 @@ impl Core {
             } else if d < -0.5 {
                 d += 1.0;
             }
-            self.decks[i].shift_secs(d * fg.beat_len());
+            let len = fg.beat_len_at(self.decks[i].pos_secs());
+            self.decks[i].shift_secs(d * len);
         }
     }
 
@@ -688,8 +698,8 @@ mod tests {
         let t = Arc::new(Track::new(sr, samples));
         let id = t.id;
         tx.push(Command::Deck(deck, DeckCmd::Load(t))).ok();
-        let grid = Some(Beatgrid { bpm, first_beat: 0.0 });
-        tx.push(Command::Deck(deck, DeckCmd::SetBeatgrid { track_id: id, grid, auto_cue: None }))
+        let grid = Some(Beatgrid::new(bpm, 0.0));
+        tx.push(Command::Deck(deck, DeckCmd::SetBeatgrid { track_id: id, grid: grid.map(Box::new), auto_cue: None }))
             .ok();
     }
 
@@ -715,6 +725,38 @@ mod tests {
         let pb = c.decks[1].grid.unwrap().beat_at(c.decks[1].pos_secs()).rem_euclid(1.0);
         let d = (pa - pb).abs();
         assert!(d < 0.01 || d > 0.99, "phase {pa} vs {pb}");
+    }
+
+    #[test]
+    fn sync_follows_a_floating_grid() {
+        use crate::track::Pin;
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        // Deck B: 16 beats over the first 9 s (≈106.7 BPM), then 100 BPM.
+        let t = Arc::new(Track::new(48000, vec![0.1f32; 48000 * 2 * 20]));
+        let id = t.id;
+        tx.push(Command::Deck(1, DeckCmd::Load(t))).ok();
+        let mut out = vec![0.0; 1024];
+        let grid = Beatgrid::floating(100.0, &[Pin { beat: 0.0, time: 0.0 }, Pin { beat: 16.0, time: 9.0 }]);
+        tx.push(Command::Deck(1, DeckCmd::SetBeatgrid { track_id: id, grid: grid.map(Box::new), auto_cue: None })).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        for _ in 0..50 {
+            c.process(&mut out);
+        }
+        tx.push(Command::Deck(1, DeckCmd::SetSync(true))).ok();
+        tx.push(Command::Deck(1, DeckCmd::Play)).ok();
+        let phase = |c: &Core, i: usize| c.decks[i].grid.unwrap().beat_at(c.decks[i].pos_secs()).rem_euclid(1.0);
+        let mut checked = [false; 2];
+        for _ in 0..1200 {
+            c.process(&mut out);
+            let pos = c.decks[1].pos_secs();
+            let part = if (4.0..8.5).contains(&pos) { 0 } else if pos > 9.5 { 1 } else { continue };
+            assert!((c.decks[1].effective_bpm().unwrap() - 120.0).abs() < 1e-9, "at {pos} s");
+            let d = (phase(&c, 0) - phase(&c, 1)).abs();
+            assert!(d < 0.01 || d > 0.99, "phase at {pos} s: {d}");
+            checked[part] = true;
+        }
+        assert_eq!(checked, [true, true], "both sides of the anchor");
     }
 
     #[test]
