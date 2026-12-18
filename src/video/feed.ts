@@ -11,6 +11,8 @@ export interface VideoFeed {
   ready: boolean;
   settings: VideoSettings;
   open: boolean;
+  /** The singer's screen is open. */
+  singerOpen: boolean;
   manual: number;
   media: (DeckMedia | null)[];
   transitions: string[];
@@ -24,6 +26,7 @@ export const useVideo = create<VideoFeed>(() => ({
   ready: false,
   settings: { mix: "audio", transition: "fade", fx: [], source: "visuals", visual: "rings", lyrics: true, titles: true, singers: true },
   open: false,
+  singerOpen: false,
   manual: 0,
   media: Array.from({ length: DECKS }, () => null),
   transitions: [],
@@ -61,6 +64,7 @@ export function startVideoFeed(): Promise<void> {
     });
     await listen<VideoSettings>("video-settings", (e) => useVideo.setState({ settings: e.payload }));
     await listen<boolean>("video-window", (e) => useVideo.setState({ open: e.payload }));
+    await listen<boolean>("singer-window", (e) => useVideo.setState({ singerOpen: e.payload }));
     await listen<number>("video-mix", (e) => useVideo.setState({ manual: e.payload }));
     await listen<KaraokeState>("karaoke", (e) => useVideo.setState({ karaoke: e.payload }));
     api.karaokeGet().then((karaoke) => useVideo.setState({ karaoke }), console.warn);
@@ -69,6 +73,7 @@ export function startVideoFeed(): Promise<void> {
       ready: true,
       settings: v.settings,
       open: v.open,
+      singerOpen: v.singer,
       manual: v.manual,
       media: v.media.map((m) => (m.path ? m : null)),
       transitions: v.transitions,

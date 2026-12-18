@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window and the video output window",
+  "description": "Permissions for the main window, the video output window and the singer's screen",
   "windows": [
     "main",
-    "video"
+    "video",
+    "singer"
   ],
   "permissions": [
     "core:default",

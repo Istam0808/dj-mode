@@ -4995,6 +4995,240 @@ html.video-window #root {
   color: var(--muted);
 }
 
+/* The singer's screen: the lyrics alone, big, for a monitor in front of the singer. */
+.singer-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2vh;
+  padding: 3vh 4vw 2.5vh;
+  color: #fff;
+  font-family: var(--font-ui);
+}
+
+.sg-top {
+  display: flex;
+  align-items: baseline;
+  gap: 2vw;
+  font-size: min(3.6vh, 2.6vw);
+}
+
+.sg-who {
+  color: #ff7ab8;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.sg-song {
+  flex: 1;
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.7);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sg-left {
+  color: rgba(255, 255, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+
+.sg-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sg-cdg,
+.sg-lyrics,
+.sg-none,
+.sg-idle {
+  display: none;
+}
+
+.singer-screen[data-mode="cdg"] .sg-cdg {
+  display: block;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.singer-screen[data-mode="lyrics"] .sg-lyrics {
+  display: block;
+  width: 100%;
+  text-align: center;
+}
+
+.sg-prev {
+  min-height: 1.3em;
+  margin-bottom: 2.5vh;
+  font-size: min(5vh, 3.6vw);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.sg-cur {
+  font-size: min(10vh, 6.6vw);
+  font-weight: 800;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.sg-cur:empty {
+  display: none;
+}
+
+.sg-cur span {
+  --w: 0%;
+  background: linear-gradient(90deg, #ffd84a var(--w), #ffffff var(--w));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.sg-cur.ahead {
+  opacity: 0.85;
+}
+
+.sg-pause {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2vh;
+}
+
+.sg-pause.on {
+  display: flex;
+}
+
+.sg-pause-label {
+  font-size: min(5.5vh, 4vw);
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.sg-count {
+  font-size: min(16vh, 11vw);
+  font-weight: 800;
+  line-height: 1;
+  color: #ffd84a;
+}
+
+.sg-pause-label:empty,
+.sg-count:empty,
+.sg-who:empty,
+.sg-idle-name:empty,
+.sg-idle-more:empty {
+  display: none;
+}
+
+.sg-bar {
+  width: min(40vw, 60vh);
+  height: 0.8vh;
+  border-radius: 1vh;
+  background: rgba(255, 255, 255, 0.15);
+  overflow: hidden;
+}
+
+.sg-bar-fill {
+  height: 100%;
+  background: #ff7ab8;
+}
+
+.sg-next {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5vh;
+  margin-top: 3.5vh;
+}
+
+.sg-next-line {
+  font-size: min(6.5vh, 4.6vw);
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.75);
+  text-wrap: balance;
+}
+
+.sg-next-line + .sg-next-line {
+  font-size: min(5.5vh, 4vw);
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.singer-screen[data-mode="none"] .sg-none {
+  display: block;
+  font-size: min(5vh, 3.6vw);
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.sg-progress {
+  height: 0.6vh;
+  border-radius: 1vh;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.sg-progress-fill {
+  width: 0;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.sg-bottom {
+  min-height: 1.3em;
+  font-size: min(3.6vh, 2.6vw);
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.singer-screen[data-mode="idle"] .sg-top,
+.singer-screen[data-mode="idle"] .sg-main,
+.singer-screen[data-mode="idle"] .sg-progress,
+.singer-screen[data-mode="idle"] .sg-bottom {
+  display: none;
+}
+
+.singer-screen[data-mode="idle"] .sg-idle {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2vh;
+  text-align: center;
+}
+
+.sg-idle-head {
+  font-size: min(4.5vh, 3.2vw);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ff7ab8;
+}
+
+.sg-idle-name {
+  font-size: min(13vh, 9vw);
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.sg-idle-song {
+  font-size: min(6vh, 4.2vw);
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.sg-idle-more {
+  margin-top: 3vh;
+  font-size: min(4.5vh, 3.2vw);
+  color: rgba(255, 255, 255, 0.5);
+}
+
 /* ---------------------------------------------------------- karaoke -- */
 
 .list-item.karaoke .folder-icon {

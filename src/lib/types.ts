@@ -99,6 +99,8 @@ export interface DeckMedia {
 export interface VideoView {
   settings: VideoSettings;
   open: boolean;
+  /** The singer's screen is open. */
+  singer: boolean;
   manual: number;
   media: DeckMedia[];
   transitions: string[];

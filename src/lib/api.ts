@@ -363,12 +363,12 @@ export const api = {
   videoSet(settings: VideoSettings) {
     invoke("video_set", { settings }).catch(report);
   },
-  videoWindow(open?: boolean) {
-    return invoke<void>("video_window", { open: open ?? null });
+  videoWindow(open?: boolean, screen: "video" | "singer" = "video") {
+    return invoke<void>("video_window", { open: open ?? null, screen });
   },
   /** The output window full screen (`on`), or the other way round. */
-  videoFullscreen(on?: boolean) {
-    invoke("video_fullscreen", { on: on ?? null }).catch(report);
+  videoFullscreen(on?: boolean, screen: "video" | "singer" = "video") {
+    invoke("video_fullscreen", { on: on ?? null, screen }).catch(report);
   },
   videoMix(x: number) {
     invoke("video_mix", { x }).catch(report);

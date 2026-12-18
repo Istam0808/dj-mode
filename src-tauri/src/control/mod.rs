@@ -381,7 +381,8 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
             Effect::Shown(s) => shown.push(s),
             Effect::Clock(start) => st.clock.request(start),
             Effect::Video(v) => match v {
-                run::VideoAction::Window(on) => crate::video::window(app, Some(on)),
+                run::VideoAction::Window(on) => crate::video::window(app, crate::video::Screen::Video, Some(on)),
+                run::VideoAction::Singer(on) => crate::video::window(app, crate::video::Screen::Singer, Some(on)),
                 run::VideoAction::Fx { name, on } => crate::video::set_fx(app, &name, Some(on)),
                 run::VideoAction::Transition => crate::video::transition(app),
                 run::VideoAction::Crossfader(x) => crate::video::set_manual(app, x as f32),

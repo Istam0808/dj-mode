@@ -68,6 +68,7 @@ function VideoPanel() {
     };
   }, []);
   const toggleWindow = () => api.videoWindow(!v.open).catch((e) => notify(String(e)));
+  const toggleSinger = () => api.videoWindow(!v.singerOpen, "singer").catch((e) => notify(String(e)));
   const fx = (name: string) => setVideo({ fx: s.fx.includes(name) ? s.fx.filter((f) => f !== name) : [...s.fx, name] });
   return (
     <div className="video-panel">
@@ -79,6 +80,9 @@ function VideoPanel() {
             ⛶ Весь экран
           </button>
         )}
+        <button className={`small ${v.singerOpen ? "on" : ""}`} onClick={toggleSinger} title="Второе окно только с текстом песни — для монитора перед певцом">
+          🎤 Экран певца
+        </button>
         <button className={`small ${v.open ? "" : "primary"}`} onClick={toggleWindow}>
           {v.open ? "Закрыть окно" : "Открыть окно"}
         </button>

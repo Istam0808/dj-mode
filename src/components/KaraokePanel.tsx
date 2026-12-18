@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { DECK_NAMES, useStore } from "../lib/store";
 import { findSongs, keyLabel, songOf } from "../lib/karaoke";
 import type { KaraokeEntry, LibraryTrack } from "../lib/types";
+import { useVideo } from "../video/feed";
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
 
@@ -19,6 +20,7 @@ export function KaraokePanel() {
   const k = useStore((s) => s.karaoke);
   const library = useStore((s) => s.library);
   const [showSung, setShowSung] = useState(false);
+  const singerOpen = useVideo((s) => s.singerOpen);
   const byPath = useMemo(() => new Map(library.tracks.map((t) => [t.path, t])), [library]);
   const sungBy = useMemo(() => {
     const m = new Map<string, number>();
@@ -52,6 +54,13 @@ export function KaraokePanel() {
           <input type="checkbox" checked={settings.background} onChange={(e) => api.karaokeSettings({ ...settings, background: e.target.checked }).catch(fail)} />
           Фоновая музыка из Automix
         </label>
+        <button
+          className={`small ${singerOpen ? "on" : ""}`}
+          onClick={() => api.videoWindow(!singerOpen, "singer").catch(fail)}
+          title="Второе окно только с текстом песни — для монитора перед певцом; между песнями в нём видно, кто поёт следующим"
+        >
+          🎤 Экран певца
+        </button>
         <span className={`automix-status ${now ? "on" : ""}`}>
           {now && nowSong
             ? `${now.starting ? "Начинается" : "Поёт"}: ${now.entry.singer || "без имени"} — ${nowSong.title}${now.deck != null ? ` · дека ${DECK_NAMES[now.deck]}` : ""}${now.entry.key ? ` · тон ${keyLabel(now.entry.key)}` : ""}`

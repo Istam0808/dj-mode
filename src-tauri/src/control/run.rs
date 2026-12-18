@@ -170,6 +170,8 @@ pub struct World {
 #[derive(Clone, Debug, Default)]
 pub struct VideoView {
     pub open: bool,
+    /// The singer's screen is open.
+    pub singer: bool,
     pub fx: Vec<String>,
     /// The video crossfader, 0…1.
     pub manual: f64,
@@ -198,6 +200,8 @@ pub enum KaraokeAction {
 pub enum VideoAction {
     /// Open or close the window.
     Window(bool),
+    /// Open or close the singer's screen.
+    Singer(bool),
     Fx { name: String, on: bool },
     /// The video crossfader to the other side.
     Transition,
@@ -753,6 +757,11 @@ impl Run<'_> {
                 self.emit(Effect::Video(VideoAction::Fx { name: name.to_string(), on }));
             }
             "video_transition" if press => self.emit(Effect::Video(VideoAction::Transition)),
+            "singer_screen" if press => {
+                let on = switch(args, self.w.video.singer);
+                self.w.video.singer = on;
+                self.emit(Effect::Video(VideoAction::Singer(on)));
+            }
             "karaoke_next" if press => self.emit(Effect::Karaoke(KaraokeAction::Next)),
             "karaoke_skip" if press => self.emit(Effect::Karaoke(KaraokeAction::Skip)),
             "video_crossfader" => {
@@ -845,6 +854,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "video" => b(w.video.open),
         "karaoke" => b(w.karaoke.singing),
         "karaoke_waiting" => b(w.karaoke.waiting > 0),
+        "singer_screen" => b(w.video.singer),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
         "hotcue" => b(view.hot_cues.get(slot).copied().unwrap_or(false)),
@@ -916,6 +926,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "video_fx" => w.video.fx.iter().any(|f| f == word),
                 "karaoke_next" => w.karaoke.waiting > 0,
                 "karaoke_skip" => w.karaoke.singing,
+                "singer_screen" => w.video.singer,
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
                 "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),
@@ -1031,6 +1042,11 @@ mod tests {
         let (e, _) = run(&mut w, "if karaoke then karaoke_skip else karaoke_next", 0, Input::Press);
         assert_eq!(e, [Effect::Karaoke(KaraokeAction::Skip)]);
         assert!(parse("karaoke_next 2").is_err());
+        let (e, _) = run(&mut w, "singer_screen", 0, Input::Press);
+        assert_eq!(e, [Effect::Video(VideoAction::Singer(true))]);
+        assert_eq!(lit(&w, "singer_screen"), Some(true));
+        let (e, _) = run(&mut w, "if singer_screen then singer_screen off", 0, Input::Press);
+        assert_eq!(e, [Effect::Video(VideoAction::Singer(false))]);
     }
 
     #[test]

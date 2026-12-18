@@ -1,6 +1,7 @@
 //! Video: what each deck's file shows besides its sound (a film, CD+G
 //! karaoke graphics, lyrics, a cover), the output window for a screen or
-//! projector, and how the picture is mixed.
+//! projector, the singer's screen (the lyrics alone), and how the picture
+//! is mixed.
 //!
 //! The sound of a video file plays through the engine like any track. The
 //! picture is played by the system's own video player in the window (the
@@ -25,6 +26,7 @@ pub const EFFECTS: &[&str] = &["negative", "mono", "blur", "strobe", "shake", "b
 pub const VISUALS: &[&str] = &["rings", "tunnel", "bars"];
 pub const SOURCES: &[&str] = &["cover", "visuals", "black"];
 const WINDOW: &str = "video";
+const SINGER_WINDOW: &str = "singer";
 /// How long the transition button takes.
 const FADE_SECS: f64 = 2.0;
 
@@ -105,6 +107,53 @@ pub struct DeckMedia {
     pub singer: Option<String>,
 }
 
+/// The two windows: the picture for the audience, and the lyrics for the
+/// singer (a monitor in front of them).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    Video,
+    Singer,
+}
+
+impl Screen {
+    fn label(self) -> &'static str {
+        match self {
+            Screen::Video => WINDOW,
+            Screen::Singer => SINGER_WINDOW,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Screen::Video => "DJ Mode — видео",
+            Screen::Singer => "DJ Mode — экран певца",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Screen::Video => "Окно видео",
+            Screen::Singer => "Экран певца",
+        }
+    }
+
+    fn not_open(self) -> &'static str {
+        match self {
+            Screen::Video => "Окно видео не открыто",
+            Screen::Singer => "Экран певца не открыт",
+        }
+    }
+
+    /// The event that tells the windows it opened or closed.
+    fn event(self) -> &'static str {
+        match self {
+            Screen::Video => "video-window",
+            Screen::Singer => "singer-window",
+        }
+    }
+}
+
 struct Fade {
     from: f32,
     to: f32,
@@ -129,6 +178,8 @@ impl Default for Video {
 pub struct VideoView {
     pub settings: VideoSettings,
     pub open: bool,
+    /// The singer's screen is open.
+    pub singer: bool,
     pub manual: f32,
     pub media: Vec<DeckMedia>,
     pub transitions: &'static [&'static str],
@@ -207,16 +258,16 @@ pub fn settings(app: &AppHandle) -> VideoSettings {
     app.state::<AppState>().settings.lock().unwrap().video.clone()
 }
 
-pub fn is_open(app: &AppHandle) -> bool {
-    app.get_webview_window(WINDOW).is_some()
+pub fn is_open(app: &AppHandle, screen: Screen) -> bool {
+    app.get_webview_window(screen.label()).is_some()
 }
 
-/// For the scripts: the window, the effects on, the crossfader.
+/// For the scripts: the windows, the effects on, the crossfader.
 pub fn script_view(app: &AppHandle) -> crate::control::run::VideoView {
     let st = app.state::<AppState>();
     let fx = st.settings.lock().unwrap().video.fx.clone();
     let manual = *st.video.manual.lock().unwrap() as f64;
-    crate::control::run::VideoView { open: is_open(app), fx, manual }
+    crate::control::run::VideoView { open: is_open(app, Screen::Video), singer: is_open(app, Screen::Singer), fx, manual }
 }
 
 fn view(app: &AppHandle) -> VideoView {
@@ -225,7 +276,8 @@ fn view(app: &AppHandle) -> VideoView {
     let media = st.video.media.lock().unwrap().clone();
     VideoView {
         settings: settings(app),
-        open: is_open(app),
+        open: is_open(app, Screen::Video),
+        singer: is_open(app, Screen::Singer),
         manual,
         media,
         transitions: TRANSITIONS,
@@ -245,13 +297,13 @@ fn store(app: &AppHandle, s: VideoSettings) {
     let _ = app.emit("video-settings", s);
 }
 
-/// Open or close the output window (`None`: the other way round). On a
-/// thread of its own: building a window from the main thread (a command, a
-/// key) would deadlock on Windows.
-pub fn window(app: &AppHandle, open: Option<bool>) {
+/// Open or close a window (`None`: the other way round). On a thread of its
+/// own: building a window from the main thread (a command, a key) would
+/// deadlock on Windows.
+pub fn window(app: &AppHandle, screen: Screen, open: Option<bool>) {
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("video-window".into()).spawn(move || {
-        if let Err(e) = window_now(&app, open) {
+        if let Err(e) = window_now(&app, screen, open) {
             log::warn!("{e}");
             let _ = app.emit("video-note", e);
         }
@@ -261,29 +313,29 @@ pub fn window(app: &AppHandle, open: Option<bool>) {
     }
 }
 
-fn window_now(app: &AppHandle, open: Option<bool>) -> CmdResult<()> {
-    let now = app.get_webview_window(WINDOW);
+fn window_now(app: &AppHandle, screen: Screen, open: Option<bool>) -> CmdResult<()> {
+    let now = app.get_webview_window(screen.label());
     match (now, open) {
         (Some(w), Some(false) | None) => {
             w.close().map_err(|e| e.to_string())?;
         }
         (None, Some(true) | None) => {
-            let w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
-                .title("DJ Mode — видео")
+            let w = WebviewWindowBuilder::new(app, screen.label(), WebviewUrl::App("index.html".into()))
+                .title(screen.title())
                 .inner_size(960.0, 540.0)
                 .min_inner_size(320.0, 180.0)
                 .background_color(tauri::window::Color(0, 0, 0, 255))
                 .build()
-                .map_err(|e| format!("Не удалось открыть окно видео: {e}"))?;
+                .map_err(|e| format!("{}: не удалось открыть ({e})", screen.name()))?;
             let handle = app.clone();
             w.on_window_event(move |e| {
                 if let WindowEvent::Destroyed = e {
-                    log::info!("video window closed");
-                    let _ = handle.emit("video-window", false);
+                    log::info!("{} window closed", screen.label());
+                    let _ = handle.emit(screen.event(), false);
                 }
             });
-            log::info!("video window opened");
-            let _ = app.emit("video-window", true);
+            log::info!("{} window opened", screen.label());
+            let _ = app.emit(screen.event(), true);
         }
         _ => {}
     }
@@ -339,10 +391,12 @@ pub fn tick(app: &AppHandle, _snap: &EngineSnapshot) {
     let _ = app.emit("video-mix", x);
 }
 
-/// The main window is going: the output window goes with it.
+/// The main window is going: the other windows go with it.
 pub fn main_closed(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        let _ = w.close();
+    for label in [WINDOW, SINGER_WINDOW] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.close();
+        }
     }
 }
 
@@ -359,13 +413,14 @@ pub fn video_set(app: AppHandle, settings: VideoSettings) {
 }
 
 #[tauri::command]
-pub fn video_window(app: AppHandle, open: Option<bool>) {
-    window(&app, open);
+pub fn video_window(app: AppHandle, open: Option<bool>, screen: Option<Screen>) {
+    window(&app, screen.unwrap_or(Screen::Video), open);
 }
 
 #[tauri::command]
-pub fn video_fullscreen(app: AppHandle, on: Option<bool>) -> CmdResult<()> {
-    let w = app.get_webview_window(WINDOW).ok_or("Окно видео не открыто")?;
+pub fn video_fullscreen(app: AppHandle, on: Option<bool>, screen: Option<Screen>) -> CmdResult<()> {
+    let screen = screen.unwrap_or(Screen::Video);
+    let w = app.get_webview_window(screen.label()).ok_or(screen.not_open())?;
     let full = w.is_fullscreen().unwrap_or(false);
     let want = on.unwrap_or(!full);
     if want != full {
