@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { watchDownloads } from "./downloads";
+import { watchUpdates } from "./update";
 import { colorFxDef, DEFAULT_MASTER_FX, defaultSlots, sendFx, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
@@ -735,6 +736,7 @@ export async function startBridge() {
   });
 
   await watchDownloads((msg) => useStore.getState().notify(msg));
+  await watchUpdates();
 
   await listen<ListView[]>("lists-changed", (e) => {
     const s = useStore.getState();

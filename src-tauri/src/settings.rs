@@ -18,6 +18,7 @@ pub struct Settings {
     pub karaoke: crate::karaoke::Settings,
     pub online: crate::online::Settings,
     pub censor: crate::censor::Settings,
+    pub update: crate::update::Settings,
     pub timecode: dj_engine::TimecodeConfig,
 }
 

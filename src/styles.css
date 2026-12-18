@@ -5959,3 +5959,81 @@ html.video-window #root {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* -------------------------------------------------------- updates -- */
+
+.update-banner {
+  position: fixed;
+  top: 52px;
+  right: 14px;
+  width: 340px;
+  z-index: 55;
+  background: var(--raised);
+  border: 1px solid #3ee08f;
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.6);
+  font-size: 12px;
+}
+
+.update-banner .update-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.update-banner .update-head .icon-btn {
+  margin-left: auto;
+}
+
+.update-banner p {
+  margin: 6px 0;
+}
+
+.update-notes {
+  margin: 4px 0 6px;
+  padding-left: 16px;
+  color: var(--muted);
+  max-height: 110px;
+  overflow: auto;
+}
+
+.update-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 6px 0;
+}
+
+.update-progress span {
+  display: block;
+  height: 100%;
+  background: #3ee08f;
+  transition: width 0.3s;
+}
+
+.update-progress span.busy {
+  animation: update-busy 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes update-busy {
+  from {
+    margin-left: 0;
+  }
+  to {
+    margin-left: 70%;
+  }
+}
+
+.update-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.update-chip {
+  border-color: #3ee08f;
+  color: #3ee08f;
+}

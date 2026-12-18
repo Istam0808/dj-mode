@@ -14,6 +14,7 @@ import { Sampler } from "./components/Sampler";
 import { Controllers } from "./components/Controllers";
 import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { WaveformStrip } from "./components/WaveformStrip";
 
 /** Files a deck plays: audio, video clips, karaoke ZIPs. */
@@ -102,6 +103,7 @@ export default function App() {
       <Settings />
       <Help />
       <Controllers />
+      <UpdateBanner />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

@@ -243,6 +243,33 @@ export interface KaraokeSettings {
   background: boolean;
 }
 
+/** Where an update from GitHub stands. */
+export type UpdatePhase = "idle" | "off" | "checking" | "latest" | "downloading" | "ready" | "installing" | "error";
+
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  /** This app's version. */
+  current: string;
+  /** The newer one found. */
+  version: string | null;
+  /** What is new in it. */
+  notes: string | null;
+  /** Bytes downloaded, of how many. */
+  done: number;
+  total: number | null;
+  message: string | null;
+  /** Why it did not install when asked (music playing…). */
+  wait: string | null;
+  settings: UpdateSettings;
+}
+
+export interface UpdateSettings {
+  /** Look for an update at start. */
+  check: boolean;
+  /** Install it at start by itself while the decks are empty. */
+  auto: boolean;
+}
+
 /** How a listed word matches a sung one: whole word, its start, anywhere in it. */
 export type CensorMatching = "word" | "start" | "part";
 /** What censoring does to the sound: nothing, the voice goes (with stems), all of it goes. */

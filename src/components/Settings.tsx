@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store";
+import { UpdateSection } from "./UpdateBanner";
 import type {
   AudioConfig,
   CastFormat,
@@ -172,6 +173,8 @@ export function Settings() {
         <RecordSection />
 
         <BroadcastSection />
+
+        <UpdateSection />
 
         <footer>
           <button className="small" onClick={close}>

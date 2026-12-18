@@ -25,6 +25,7 @@ mod settings;
 mod stems;
 mod suggest;
 mod tags;
+mod update;
 mod timecode;
 mod video;
 
@@ -100,6 +101,7 @@ pub struct AppState {
     pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
     pub remote: remote::Remote,
     pub video: video::Video,
+    pub updates: update::Updates,
     pub paths: Paths,
 }
 
@@ -134,6 +136,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             let cache = app.path().app_cache_dir()?.join("analysis");
@@ -185,6 +188,7 @@ pub fn run() {
                 broadcast: Mutex::new(None),
                 remote: remote::Remote::default(),
                 video: video::Video::default(),
+                updates: update::Updates::default(),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -198,6 +202,8 @@ pub fn run() {
             commands::scan_in_background(app.handle().clone(), folders);
             // The sound of tracks analysed before transition picks.
             suggest::fill(app.handle().clone());
+            // A newer version on GitHub.
+            update::start(app.handle());
 
             // Publish engine state to the UI ~60 times a second.
             let handle = app.handle().clone();
@@ -335,6 +341,10 @@ pub fn run() {
             suggest::suggest_tracks,
             censor::censor_get,
             censor::censor_set,
+            update::update_get,
+            update::update_check,
+            update::update_install,
+            update::update_settings,
             online::suggest_online,
             online::open_link,
             online::download_tools,

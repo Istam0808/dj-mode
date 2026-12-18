@@ -19,6 +19,8 @@ import type {
   ImportSource,
   KaraokeSettings,
   CensorSettings,
+  UpdateSettings,
+  UpdateStatus,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -253,6 +255,20 @@ export const api = {
   },
   karaokeSettings(settings: KaraokeSettings) {
     return invoke<void>("karaoke_settings", { settings });
+  },
+  updateGet() {
+    return invoke<UpdateStatus>("update_get");
+  },
+  /** Look on GitHub for a newer version now (the answer comes as `update-status`). */
+  updateCheck() {
+    return invoke<void>("update_check");
+  },
+  /** Install the downloaded update; the app starts again. */
+  updateInstall() {
+    return invoke<void>("update_install");
+  },
+  updateSettings(settings: UpdateSettings) {
+    return invoke<void>("update_settings", { settings });
   },
   censorGet() {
     return invoke<CensorSettings>("censor_get");

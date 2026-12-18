@@ -1,0 +1,171 @@
+# Publishes a release after every green CI run on main: the macOS app
+# (Apple Silicon and Intel in one) and the Windows installer, signed for the
+# app's updater, with the latest.json it reads at start. The version is the
+# one in tauri.conf.json with the patch number set to this workflow's run
+# number, so each release is newer than the last.
+#
+# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key has one); without it the
+# workflow does nothing.
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One at a time; one waiting at most (an older waiting run is dropped).
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  prepare:
+    name: Draft release
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.key.outputs.ok }}
+      version: ${{ steps.draft.outputs.version }}
+      id: ${{ steps.draft.outputs.id }}
+      sha: ${{ steps.draft.outputs.sha }}
+    steps:
+      - name: Signing key present
+        id: key
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          echo "ok=$HAS_KEY" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_KEY" != true ]; then echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: no release."; fi
+
+      - uses: actions/checkout@v7
+        if: steps.key.outputs.ok == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Draft
+        id: draft
+        if: steps.key.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          base=$(node -p "require('./src-tauri/tauri.conf.json').version.split('.').slice(0, 2).join('.')")
+          version="$base.${{ github.run_number }}"
+          # What changed since the last release (commit subjects).
+          last=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$last" ] && git rev-parse -q --verify "refs/tags/$last" >/dev/null; then
+            git log --no-merges --format='- %s' "$last..$sha" > notes.md
+          else
+            git log --no-merges --format='- %s' -n 10 "$sha" > notes.md
+          fi
+          [ -s notes.md ] || echo "- $(git log -1 --format=%s "$sha")" > notes.md
+          gh release create "v$version" --draft --target "$sha" --title "DJ Mode $version" --notes-file notes.md
+          id=$(gh api "repos/${{ github.repository }}/releases?per_page=20" --jq ".[] | select(.tag_name == \"v$version\") | .id" | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: prepare
+    if: needs.prepare.outputs.ok == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app,dmg
+          - name: Windows
+            os: windows-latest
+            targets: ""
+            args: --bundles nsis
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ -n "${{ matrix.targets }}" ]; then rustup target add $(echo "${{ matrix.targets }}" | tr ',' ' '); fi
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: npm packages
+        run: npm ci
+
+      # The release's version; updater files signed; the Mac app signed
+      # ad hoc so it opens on Apple Silicon.
+      - name: Version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const f = 'src-tauri/tauri.conf.json';
+            const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+            c.version = process.env.VERSION;
+            c.bundle.createUpdaterArtifacts = true;
+            c.bundle.macOS = { ...(c.bundle.macOS || {}), signingIdentity: '-' };
+            fs.writeFileSync(f, JSON.stringify(c, null, 2));
+          "
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.prepare.outputs.id }}
+          tauriScript: npx tauri
+          args: ${{ matrix.args }}
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+  publish:
+    name: Publish
+    needs: [prepare, build]
+    if: needs.prepare.outputs.ok == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v${{ needs.prepare.outputs.version }}" --repo "${{ github.repository }}" --draft=false --latest
+
+  # A failed build leaves no half-filled draft behind.
+  clean:
+    name: Remove the draft
+    needs: [prepare, build]
+    if: failure() && needs.prepare.outputs.id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "v${{ needs.prepare.outputs.version }}" --repo "${{ github.repository }}" --yes

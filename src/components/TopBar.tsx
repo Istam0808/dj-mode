@@ -3,6 +3,7 @@ import { api } from "../lib/api";
 import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import { VideoButton } from "../video/VideoPanel";
+import { UpdateButton } from "./UpdateBanner";
 
 function RecButton() {
   const r = useStore((s) => s.record);
@@ -218,6 +219,7 @@ export function TopBar() {
             <span style={{ width: `${pct}%`, background: pct > 70 ? "#ff4d5e" : pct > 40 ? "#ffc23d" : "#3ee08f" }} />
           </span>
         </span>
+        <UpdateButton />
         <RecButton />
         <CastButton />
         <VideoButton />
