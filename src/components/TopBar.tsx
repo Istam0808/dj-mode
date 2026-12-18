@@ -4,6 +4,7 @@ import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/forma
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import { VideoButton } from "../video/VideoPanel";
 import { UpdateButton } from "./UpdateBanner";
+import { ScheduleButton } from "./SchedulePanel";
 
 function RecButton() {
   const r = useStore((s) => s.record);
@@ -222,6 +223,7 @@ export function TopBar() {
         <UpdateButton />
         <RecButton />
         <CastButton />
+        <ScheduleButton />
         <VideoButton />
         <DecksSwitch />
         <Clock />

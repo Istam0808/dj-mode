@@ -63,6 +63,7 @@ export class Stage {
   private nextEl: HTMLDivElement;
   private titleEl: HTMLDivElement;
   private singersEl: HTMLDivElement;
+  private messageEl: HTMLDivElement;
   private karaoke: KaraokeState | null = null;
   private singersKey = "";
   private shownLine = "";
@@ -82,6 +83,7 @@ export class Stage {
     this.nextEl = div(this.lyricsEl, "vo-next");
     this.titleEl = div(overlay, "vo-title");
     this.singersEl = div(overlay, "vo-singers");
+    this.messageEl = div(overlay, "vo-message");
     canvas.addEventListener("webglcontextlost", this.lost);
     canvas.addEventListener("webglcontextrestored", this.restored);
     this.resize = new ResizeObserver(() => this.fitCanvas());
@@ -117,6 +119,12 @@ export class Stage {
 
   setKaraoke(k: KaraokeState | null) {
     this.karaoke = k;
+  }
+
+  /** Words from the event scheduler, or none. */
+  setMessage(text: string | null) {
+    if (text) this.messageEl.textContent = text;
+    this.messageEl.classList.toggle("on", !!text);
   }
 
   setMedia(media: (DeckMedia | null)[]) {

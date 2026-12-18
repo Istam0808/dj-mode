@@ -20,6 +20,8 @@ export interface VideoFeed {
   visuals: string[];
   /** The singers' queue, for the list between songs. */
   karaoke: KaraokeState | null;
+  /** Words the event scheduler shows on the screen. */
+  message: string | null;
 }
 
 export const useVideo = create<VideoFeed>(() => ({
@@ -33,6 +35,7 @@ export const useVideo = create<VideoFeed>(() => ({
   effects: [],
   visuals: [],
   karaoke: null,
+  message: null,
 }));
 
 /** The latest engine status, for the picture (not React state). */
@@ -67,6 +70,7 @@ export function startVideoFeed(): Promise<void> {
     await listen<boolean>("singer-window", (e) => useVideo.setState({ singerOpen: e.payload }));
     await listen<number>("video-mix", (e) => useVideo.setState({ manual: e.payload }));
     await listen<KaraokeState>("karaoke", (e) => useVideo.setState({ karaoke: e.payload }));
+    await listen<string | null>("video-message", (e) => useVideo.setState({ message: e.payload }));
     api.karaokeGet().then((karaoke) => useVideo.setState({ karaoke }), console.warn);
     const v = await api.videoGet();
     useVideo.setState({
@@ -79,6 +83,7 @@ export function startVideoFeed(): Promise<void> {
       transitions: v.transitions,
       effects: v.effects,
       visuals: v.visuals,
+      message: v.message ?? null,
     });
   })();
   return started;

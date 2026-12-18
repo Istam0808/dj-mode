@@ -106,6 +106,8 @@ export interface VideoView {
   transitions: string[];
   effects: string[];
   visuals: string[];
+  /** Words the event scheduler shows on the screen. */
+  message?: string | null;
 }
 
 export interface EngineSnapshot {
@@ -863,4 +865,53 @@ export interface DownloadEvent {
   progress: number;
   path: string | null;
   message: string | null;
+}
+
+/** What a scheduled event does. */
+export type ScheduleAct = { kind: "track"; path: string } | { kind: "text"; text: string } | { kind: "script"; script: string; end: string };
+
+/** When it starts: seconds after the schedule starts, or a time of day (minutes after midnight). */
+export type ScheduleWhen = { kind: "after"; secs: number } | { kind: "at"; minute: number };
+
+export type ScheduleStop = { kind: "never" } | { kind: "for"; secs: number } | { kind: "until"; minute: number };
+
+export interface ScheduleRepeat {
+  /** Seconds from one start to the next; 0: once. */
+  every: number;
+  /** How many times in all; 0: as long as the schedule runs. */
+  times: number;
+}
+
+export interface ScheduleEvent {
+  id: number;
+  name: string;
+  act: ScheduleAct;
+  when: ScheduleWhen;
+  stop: ScheduleStop;
+  repeat: ScheduleRepeat;
+  on: boolean;
+}
+
+export interface Schedule {
+  name: string;
+  events: ScheduleEvent[];
+}
+
+export interface ScheduleUpcoming {
+  id: number;
+  /** Unix seconds. */
+  at: number;
+  until: number | null;
+}
+
+export interface ScheduleView {
+  schedule: Schedule;
+  /** Names of the kept schedules. */
+  saved: string[];
+  /** Unix seconds it started, while it runs. */
+  since: number | null;
+  /** Events going on. */
+  active: number[];
+  /** Starts in the next hours, soonest first. */
+  upcoming: ScheduleUpcoming[];
 }

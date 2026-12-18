@@ -5098,6 +5098,34 @@ button.media-tag:hover {
   text-overflow: ellipsis;
 }
 
+.vo-message {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 50%;
+  padding: 0.5em 0.8em;
+  text-align: center;
+  font-size: 1.6em;
+  font-weight: 800;
+  line-height: 1.25;
+  color: #fff;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-shadow: 0 0.06em 0.16em rgba(0, 0, 0, 0.95);
+  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.55) 15%, rgba(0, 0, 0, 0.55) 85%, transparent);
+  opacity: 0;
+  transform: translateY(-50%) scale(0.96);
+  transition:
+    opacity 0.5s,
+    transform 0.5s;
+  pointer-events: none;
+}
+
+.vo-message.on {
+  opacity: 1;
+  transform: translateY(-50%);
+}
+
 .vo-singers-more {
   margin-top: 0.4em;
   font-size: 0.55em;
@@ -6036,4 +6064,334 @@ html.video-window #root {
 .update-chip {
   border-color: #3ee08f;
   color: #3ee08f;
+}
+
+/* The event scheduler. */
+.sched-btn.on {
+  border-color: color-mix(in srgb, var(--yellow) 60%, var(--line));
+  color: var(--yellow);
+  background: rgba(255, 194, 61, 0.1);
+}
+
+.modal.wide.schedule {
+  width: min(920px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+}
+
+.sched-name {
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sched-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sched-run {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 16px;
+  border: 1px solid var(--green);
+  background: rgba(62, 224, 143, 0.14);
+  color: var(--green);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.sched-run.on {
+  border-color: var(--red);
+  background: rgba(255, 77, 94, 0.14);
+  color: var(--red);
+}
+
+.sched-run:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sched-state {
+  flex: 1;
+  min-width: 180px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-kept {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sched-kept select {
+  height: 26px;
+  max-width: 180px;
+}
+
+.sched-kept .text-input {
+  width: 200px;
+  height: 26px;
+}
+
+.sched-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.sched-ticks {
+  position: relative;
+  height: 14px;
+}
+
+.sched-lane.head {
+  height: 16px;
+}
+
+.sched-lane-name.now {
+  text-align: right;
+  font-size: 10px;
+  color: var(--yellow);
+}
+
+.sched-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-family: var(--font-num);
+  font-size: 10px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.sched-lane {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  align-items: center;
+  height: 18px;
+}
+
+.sched-lane-name {
+  padding-right: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sched-lane-bar {
+  position: relative;
+  height: 10px;
+  border-left: 2px solid var(--yellow);
+  border-radius: 0 3px 3px 0;
+  background: var(--bg);
+}
+
+.sched-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+
+.sched-mark {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  min-width: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--kind);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--kind) 50%, transparent);
+}
+
+.sched-kind.track,
+.sched-mark.track {
+  --kind: var(--green);
+}
+
+.sched-kind.text,
+.sched-mark.text {
+  --kind: #9b7bff;
+}
+
+.sched-kind.script,
+.sched-mark.script {
+  --kind: var(--yellow);
+}
+
+.sched-empty {
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 60px;
+}
+
+.sched-row {
+  display: grid;
+  grid-template-columns: 18px 10px minmax(0, 1fr) 150px auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.sched-row.active {
+  border-color: color-mix(in srgb, var(--green) 50%, var(--line));
+}
+
+.sched-row.off .sched-what,
+.sched-row.off .sched-kind {
+  opacity: 0.45;
+}
+
+.sched-kind {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--kind);
+}
+
+.sched-what {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sched-what b,
+.sched-what small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sched-what small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.sched-when {
+  font-family: var(--font-num);
+  font-size: 12px;
+  text-align: right;
+}
+
+.sched-when small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.sched-when em {
+  font-style: normal;
+  font-weight: 700;
+  color: var(--green);
+}
+
+.sched-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.sched-field {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.sched-field > span:first-child {
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sched-field small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.sched-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sched-inline small {
+  margin-top: 0;
+}
+
+.sched-seg {
+  display: flex;
+  gap: 4px;
+}
+
+.sched-len {
+  display: flex;
+  gap: 4px;
+}
+
+.sched-len .text-input.num,
+.sched-inline > .text-input.num {
+  width: 70px;
+}
+
+.sched-len select {
+  height: 30px;
+}
+
+.sched-time {
+  width: 110px;
+}
+
+.sched-text {
+  width: 100%;
+  height: auto;
+  padding: 8px;
+  resize: vertical;
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.sched-sep {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sched-editor footer {
+  align-items: center;
+}
+
+.sched-editor footer .hint {
+  flex: 1;
 }

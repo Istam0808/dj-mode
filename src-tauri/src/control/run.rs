@@ -160,6 +160,8 @@ pub struct World {
     pub broadcast: bool,
     pub video: VideoView,
     pub karaoke: KaraokeView,
+    /// The event schedule is running.
+    pub schedule: bool,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
     /// Seconds (any steady clock), for the jog.
@@ -267,6 +269,8 @@ pub enum Effect {
     Clock(bool),
     Video(VideoAction),
     Karaoke(KaraokeAction),
+    /// The event schedule started or stopped.
+    Schedule(bool),
 }
 
 /// What to do when the button that ran a script is let go.
@@ -773,6 +777,11 @@ impl Run<'_> {
                 self.w.karaoke.censor = on;
                 self.emit(Effect::Karaoke(KaraokeAction::Censor(on)));
             }
+            "schedule" if press => {
+                let on = switch(args, self.w.schedule);
+                self.w.schedule = on;
+                self.emit(Effect::Schedule(on));
+            }
             "video_crossfader" => {
                 if let Some(v) = self.level(c.verb, args, self.w.video.manual * 100.0) {
                     self.w.video.manual = v / 100.0;
@@ -864,6 +873,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "karaoke" => b(w.karaoke.singing),
         "karaoke_waiting" => b(w.karaoke.waiting > 0),
         "censor" => b(w.karaoke.censor),
+        "schedule" => b(w.schedule),
         "singer_screen" => b(w.video.singer),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
@@ -937,6 +947,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "karaoke_next" => w.karaoke.waiting > 0,
                 "karaoke_skip" => w.karaoke.singing,
                 "censor" => w.karaoke.censor,
+                "schedule" => w.schedule,
                 "singer_screen" => w.video.singer,
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
@@ -1065,6 +1076,13 @@ mod tests {
         assert_eq!(lit(&w, "censor"), Some(true));
         let (e, _) = run(&mut w, "if censor then censor off else censor on", 0, Input::Press);
         assert_eq!(e, [Effect::Karaoke(KaraokeAction::Censor(false))]);
+        // The event schedule: the same kind of switch.
+        assert_eq!(lit(&w, "schedule"), Some(false));
+        let (e, _) = run(&mut w, "schedule", 0, Input::Press);
+        assert_eq!(e, [Effect::Schedule(true)]);
+        assert_eq!(lit(&w, "schedule"), Some(true));
+        let (e, _) = run(&mut w, "if schedule then schedule off else schedule on", 0, Input::Press);
+        assert_eq!(e, [Effect::Schedule(false)]);
     }
 
     #[test]

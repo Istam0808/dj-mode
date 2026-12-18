@@ -21,6 +21,8 @@ import type {
   CensorSettings,
   UpdateSettings,
   UpdateStatus,
+  Schedule,
+  ScheduleView,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -269,6 +271,30 @@ export const api = {
   },
   updateSettings(settings: UpdateSettings) {
     return invoke<void>("update_settings", { settings });
+  },
+  scheduleGet() {
+    return invoke<ScheduleView>("schedule_get");
+  },
+  scheduleSet(schedule: Schedule) {
+    return invoke<ScheduleView>("schedule_set", { schedule });
+  },
+  scheduleRun(on: boolean) {
+    return invoke<void>("schedule_run", { on });
+  },
+  scheduleFire(id: number, on: boolean) {
+    return invoke<void>("schedule_fire", { id, on });
+  },
+  scheduleSave(name: string) {
+    return invoke<ScheduleView>("schedule_save", { name });
+  },
+  scheduleOpen(name: string) {
+    return invoke<ScheduleView>("schedule_open", { name });
+  },
+  scheduleDelete(name: string) {
+    return invoke<ScheduleView>("schedule_delete", { name });
+  },
+  scheduleClear() {
+    return invoke<ScheduleView>("schedule_clear");
   },
   censorGet() {
     return invoke<CensorSettings>("censor_get");

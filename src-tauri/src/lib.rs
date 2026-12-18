@@ -21,6 +21,7 @@ mod presets;
 mod recorder;
 mod sampler;
 mod sandbox;
+mod schedule;
 mod settings;
 mod stems;
 mod suggest;
@@ -102,6 +103,7 @@ pub struct AppState {
     pub remote: remote::Remote,
     pub video: video::Video,
     pub updates: update::Updates,
+    pub schedule: schedule::Scheduler,
     pub paths: Paths,
 }
 
@@ -189,6 +191,7 @@ pub fn run() {
                 remote: remote::Remote::default(),
                 video: video::Video::default(),
                 updates: update::Updates::default(),
+                schedule: schedule::Scheduler::load(&data),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -218,6 +221,7 @@ pub fn run() {
                 lists::tick(&handle, &snapshot);
                 automix::tick(&handle, &snapshot);
                 karaoke::tick(&handle, &snapshot);
+                schedule::tick(&handle, &snapshot);
                 video::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
@@ -345,6 +349,14 @@ pub fn run() {
             update::update_check,
             update::update_install,
             update::update_settings,
+            schedule::schedule_get,
+            schedule::schedule_set,
+            schedule::schedule_run,
+            schedule::schedule_fire,
+            schedule::schedule_save,
+            schedule::schedule_open,
+            schedule::schedule_delete,
+            schedule::schedule_clear,
             online::suggest_online,
             online::open_link,
             online::download_tools,

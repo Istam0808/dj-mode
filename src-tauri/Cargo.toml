@@ -37,6 +37,8 @@ rosc = "0.11"
 getrandom = "0.3"
 # Asking the open music catalogue for similar tracks, over the system's TLS (MIT/Apache).
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "gzip"] }
+# The time of day for the event scheduler, with the system's time zone (Unlicense/MIT).
+jiff = "1.1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The MIDI thread's run loop, where CoreMIDI reports devices coming and going (MIT/Apache).

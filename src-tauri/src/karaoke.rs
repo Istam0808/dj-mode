@@ -285,27 +285,30 @@ fn put_back(st: &AppState, e: &KaraokeEntry) {
     }
 }
 
+/// Decks A and B as the planning sees them.
+pub fn deck_views(st: &AppState, snap: &EngineSnapshot) -> [DeckView; 2] {
+    let slots = st.decks.lock().unwrap();
+    std::array::from_fn(|i| {
+        let (Some(d), Some(slot)) = (snap.decks.get(i), slots.get(i)) else {
+            return DeckView::default();
+        };
+        DeckView {
+            path: slot.meta.as_ref().filter(|_| d.loaded && d.track_id == slot.track_id).map(|m| m.path.clone()),
+            failed: slot.failed.clone(),
+            playing: d.playing,
+            position: d.position,
+            duration: d.duration,
+            key_shift: d.key_shift,
+        }
+    })
+}
+
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
     if st.karaoke.lock().unwrap().karaoke.now().is_none() {
         return;
     }
-    let views: [DeckView; 2] = {
-        let slots = st.decks.lock().unwrap();
-        std::array::from_fn(|i| {
-            let (Some(d), Some(slot)) = (snap.decks.get(i), slots.get(i)) else {
-                return DeckView::default();
-            };
-            DeckView {
-                path: slot.meta.as_ref().filter(|_| d.loaded && d.track_id == slot.track_id).map(|m| m.path.clone()),
-                failed: slot.failed.clone(),
-                playing: d.playing,
-                position: d.position,
-                duration: d.duration,
-                key_shift: d.key_shift,
-            }
-        })
-    };
+    let views = deck_views(&st, snap);
     let automix = {
         let a = st.automix.lock().unwrap();
         a.automix.current().filter(|_| a.automix.on)

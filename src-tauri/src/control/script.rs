@@ -177,6 +177,7 @@ const SYNC: &str = "Синхронизация";
 const STEMS: &str = "Стемы";
 const VIDEO: &str = "Видео";
 const KARAOKE: &str = "Караоке";
+const AUTO: &str = "Расписание";
 
 /// Video effects, as the window has them.
 pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
@@ -254,6 +255,7 @@ pub static VERBS: &[Verb] = &[
     g("karaoke_skip", Sig::Bare, KARAOKE, "Закончить песню певца сейчас (горит, пока поют)"),
     g("censor", Sig::Switch, KARAOKE, "Цензура караоке — запретные слова звёздочками на экранах и тишина вместо них: вкл / выкл (censor on / off)"),
     g("singer_screen", Sig::Switch, KARAOKE, "Экран певца — окно только с текстом песни: открыть / закрыть (singer_screen on / off)"),
+    g("schedule", Sig::Switch, AUTO, "Расписание событий: запустить / остановить (schedule on / off)"),
     Verb { name: "video_crossfader", sig: Sig::Level, range: (0.0, 100.0), per: 100.0, global: true, group: VIDEO, help: "Видеокроссфейдер 0 (левая сторона)…100 (правая), в режиме «вручную»" },
     g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
     g("shift", Sig::Bare, VARS, "Shift, пока держишь (условие: if shift then …)"),
@@ -296,6 +298,7 @@ pub static QUERIES: &[QueryDef] = &[
     q("karaoke_waiting", false, "в очереди караоке есть певцы"),
     q("singer_screen", false, "открыт экран певца"),
     q("censor", false, "включена цензура караоке"),
+    q("schedule", false, "идёт расписание событий"),
     q("shift", false, "зажат Shift"),
     q("held", true, "кнопку держали дольше (held 500ms, по умолчанию 0,5 с) — решается при отпускании"),
     q("hotcue", true, "хот-кью N стоит"),

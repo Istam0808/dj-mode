@@ -396,6 +396,7 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::KaraokeAction::Skip => st.karaoke.lock().unwrap().karaoke.skip(),
                 run::KaraokeAction::Censor(on) => crate::censor::set_on(app, on),
             },
+            Effect::Schedule(on) => crate::schedule::set_running(app, on),
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);
             }
@@ -481,6 +482,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         w.broadcast = st.broadcast.lock().unwrap().is_some();
         w.video = crate::video::script_view(app);
         w.karaoke = crate::karaoke::script_view(&st);
+        w.schedule = st.schedule.running();
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();

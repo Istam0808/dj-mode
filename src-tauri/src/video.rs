@@ -197,6 +197,8 @@ pub struct VideoView {
     pub transitions: &'static [&'static str],
     pub effects: &'static [&'static str],
     pub visuals: &'static [&'static str],
+    /// Words the event scheduler shows on the screen.
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -321,6 +323,7 @@ fn view(app: &AppHandle) -> VideoView {
         transitions: TRANSITIONS,
         effects: EFFECTS,
         visuals: VISUALS,
+        message: st.schedule.message(),
     }
 }
 
