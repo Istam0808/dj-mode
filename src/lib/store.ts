@@ -259,6 +259,7 @@ interface State {
     | { kind: "tags"; paths: string[] }
     | { kind: "poi"; path: string }
     | { kind: "lyrics"; path: string }
+    | { kind: "clean"; path: string }
     | { kind: "transition"; from: string; to: string }
     | null;
   automix: AutomixState | null;

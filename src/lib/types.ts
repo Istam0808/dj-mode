@@ -915,3 +915,19 @@ export interface ScheduleView {
   /** Starts in the next hours, soonest first. */
   upcoming: ScheduleUpcoming[];
 }
+
+/** The track cleaner for one track. */
+export interface CleanInfo {
+  edits: import("./clean").Edit[];
+  /** Why this track cannot be edited, if it cannot. */
+  whyNot: string | null;
+  /** Where new tracks go. */
+  folder: string;
+}
+
+export interface CleanExported {
+  path: string;
+  title: string;
+  /** Seconds. */
+  length: number;
+}

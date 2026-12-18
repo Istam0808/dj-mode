@@ -1,5 +1,6 @@
 // Typed wrappers around the Tauri commands.
 import { invoke } from "@tauri-apps/api/core";
+import type { Edit } from "./clean";
 import type { FxPreset } from "./fx";
 import type {
   AudioConfig,
@@ -23,6 +24,8 @@ import type {
   UpdateStatus,
   Schedule,
   ScheduleView,
+  CleanInfo,
+  CleanExported,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -271,6 +274,15 @@ export const api = {
   },
   updateSettings(settings: UpdateSettings) {
     return invoke<void>("update_settings", { settings });
+  },
+  cleanGet(path: string) {
+    return invoke<CleanInfo>("clean_get", { path });
+  },
+  cleanSave(path: string, edits: Edit[]) {
+    return invoke<Edit[]>("clean_save", { path, edits });
+  },
+  cleanExport(path: string, edits: Edit[], label: string) {
+    return invoke<CleanExported>("clean_export", { path, edits, label });
   },
   scheduleGet() {
     return invoke<ScheduleView>("schedule_get");

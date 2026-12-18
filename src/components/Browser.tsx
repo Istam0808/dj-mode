@@ -9,6 +9,7 @@ import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../li
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
 import { LyricsEditor } from "./LyricsEditor";
+import { TrackCleaner } from "./TrackCleaner";
 import { TagEditor } from "./TagEditor";
 import { TransitionEditor } from "./TransitionEditor";
 import { KaraokePanel } from "./KaraokePanel";
@@ -474,6 +475,7 @@ export function Browser() {
       {editing?.kind === "tags" && <TagEditor paths={editing.paths} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "poi" && <PoiEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "lyrics" && <LyricsEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
+      {editing?.kind === "clean" && <TrackCleaner path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "transition" && (
         <TransitionEditor from={editing.from} to={editing.to} onClose={() => useStore.setState({ editing: null })} />
       )}
@@ -710,6 +712,11 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
       label: "Текст песни…",
       disabled: !one,
       onClick: () => one && useStore.setState({ editing: { kind: "lyrics", path: one } }),
+    },
+    {
+      label: "Очистка трека…",
+      disabled: !one,
+      onClick: () => one && useStore.setState({ editing: { kind: "clean", path: one } }),
     },
     {
       label: "Анализировать",

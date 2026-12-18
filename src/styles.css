@@ -6395,3 +6395,211 @@ html.video-window #root {
 .sched-editor footer .hint {
   flex: 1;
 }
+
+/* ---------------------------------------------------- track cleaner -- */
+
+.modal.wide.cleaner {
+  width: min(960px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  outline: none;
+}
+
+.cl-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cl-tools .spacer {
+  flex: 1;
+}
+
+.cl-seg {
+  display: flex;
+  gap: 4px;
+}
+
+.cl-seg button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cl-seg button i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+.cl-seg button.on {
+  border-color: var(--c);
+  color: var(--text);
+  background: color-mix(in srgb, var(--c) 22%, var(--panel-2));
+}
+
+.cl-seg.small button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.cl-overview,
+.cl-wave {
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+}
+
+.cl-overview {
+  height: 34px;
+  cursor: pointer;
+}
+
+.cl-wave {
+  height: 150px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.cl-cols {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 16px;
+}
+
+.cl-cols h3 {
+  margin: 0 0 6px;
+}
+
+.cl-list {
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.cl-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: default;
+}
+
+.cl-row.on {
+  border-color: var(--dim);
+  background: var(--raised);
+}
+
+.cl-at {
+  width: 64px;
+  font-family: var(--font-num);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cl-what {
+  flex: 1;
+  font-size: 12px;
+}
+
+.cl-sel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.cl-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cl-line > span {
+  width: 76px;
+  color: var(--muted);
+}
+
+.cl-line > b {
+  min-width: 70px;
+  font-family: var(--font-num);
+  font-weight: 600;
+}
+
+.cl-hides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+}
+
+.cl-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.cl-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.cl-sum b {
+  font-family: var(--font-num);
+}
+
+.cl-label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cl-label .text-input {
+  width: 90px;
+  height: 24px;
+  font-size: 12px;
+}
+
+.cl-note {
+  color: var(--muted);
+}
+
+.cl-done {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #3ee08f 14%, var(--panel-2));
+  font-size: 12px;
+}
+
+.cl-done > span {
+  flex: 1;
+  min-width: 260px;
+}
+
+.cl-blocked {
+  margin: 8px 0;
+  color: var(--muted);
+}

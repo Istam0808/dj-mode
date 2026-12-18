@@ -231,6 +231,19 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
     tagged.save_to_path(path, lofty::config::WriteOptions::default()).map_err(|e| e.to_string())
 }
 
+/// Give `to` the tags of `from` (cover included) with `title`; the lyrics
+/// stay behind (their times are the original's).
+pub fn copy_tags(from: &Path, to: &Path, title: &str) -> Result<(), String> {
+    let mut dest = Probe::open(to).and_then(|p| p.read()).map_err(|e| e.to_string())?;
+    let kind = dest.primary_tag_type();
+    let mut tag = tagged(from).and_then(|t| t.primary_tag().or(t.first_tag()).cloned()).unwrap_or_else(|| lofty::tag::Tag::new(kind));
+    tag.re_map(kind);
+    tag.remove_key(ItemKey::Lyrics);
+    tag.set_title(title.to_string());
+    dest.insert_tag(tag);
+    dest.save_to_path(to, lofty::config::WriteOptions::default()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -44,6 +44,9 @@ struct Stored {
     mix_in: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mix_out: Option<f64>,
+    /// The track cleaner's edits (the file itself is not changed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    edits: Vec<dj_engine::edit::Edit>,
 }
 
 impl Stored {
@@ -59,6 +62,7 @@ impl Stored {
             key: None,
             mix_in: None,
             mix_out: None,
+            edits: Vec::new(),
         }
     }
 
@@ -67,6 +71,7 @@ impl Stored {
             && self.key.is_none()
             && self.mix_in.is_none()
             && self.mix_out.is_none()
+            && self.edits.is_empty()
             && self.cue.is_none()
             && self.hot_cues.iter().all(Option::is_none)
             && self.saved_loops.iter().all(Option::is_none)
@@ -258,6 +263,15 @@ pub fn save_grid(data: &Path, path: &Path, grid: Option<Beatgrid>) {
         s.grid = grid.map(|g| [g.bpm, g.first_beat]);
         s.grid_anchors = grid.filter(|g| g.is_floating()).map(|g| anchor_pairs(Some(g)));
     });
+}
+
+/// The track cleaner's edits for this track.
+pub fn load_edits(data: &Path, path: &Path) -> Vec<dj_engine::edit::Edit> {
+    read(data, path).map(|s| s.edits).unwrap_or_default()
+}
+
+pub fn save_edits(data: &Path, path: &Path, edits: &[dj_engine::edit::Edit]) {
+    update(data, path, |s| s.edits = edits.to_vec());
 }
 
 /// The key the DJ set for this track, if any.

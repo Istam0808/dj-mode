@@ -19,6 +19,7 @@ mod core;
 mod deck;
 pub mod decode;
 pub mod dsp;
+pub mod edit;
 pub mod encode;
 mod engine;
 pub mod fx;

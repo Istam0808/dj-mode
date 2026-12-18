@@ -367,7 +367,7 @@ pub fn record_region(d: &DeckSnapshot, beats: f64) -> CmdResult<(f64, f64, Optio
 }
 
 /// 16-bit stereo WAV.
-fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) -> std::io::Result<()> {
+pub(crate) fn write_wav(path: &Path, sample_rate: u32, samples: &[f32]) -> std::io::Result<()> {
     let data = (samples.len() * 2) as u32;
     let mut b = Vec::with_capacity(44 + data as usize);
     b.extend_from_slice(b"RIFF");

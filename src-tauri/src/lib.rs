@@ -5,6 +5,7 @@ mod automix;
 mod broadcast;
 mod cache;
 mod censor;
+mod clean;
 mod commands;
 mod cues;
 mod control;
@@ -357,6 +358,9 @@ pub fn run() {
             schedule::schedule_open,
             schedule::schedule_delete,
             schedule::schedule_clear,
+            clean::clean_get,
+            clean::clean_save,
+            clean::clean_export,
             online::suggest_online,
             online::open_link,
             online::download_tools,
