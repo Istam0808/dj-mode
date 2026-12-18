@@ -12,6 +12,7 @@ mod import;
 mod karaoke;
 mod library;
 mod lists;
+mod lyrics;
 mod net;
 mod remote;
 mod presets;
@@ -324,6 +325,8 @@ pub fn run() {
             video::video_get,
             video::video_set,
             video::video_window,
+            lyrics::lyrics_get,
+            lyrics::lyrics_save,
             video::video_fullscreen,
             video::video_mix,
             video::video_transition,

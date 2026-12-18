@@ -249,10 +249,11 @@ interface State {
   lists: ListView[];
   historyDays: HistoryDay[];
   quick: QuickFilters;
-  /** The tag or point editor, when open. */
+  /** The tag, point or lyrics editor, when open. */
   editing:
     | { kind: "tags"; paths: string[] }
     | { kind: "poi"; path: string }
+    | { kind: "lyrics"; path: string }
     | { kind: "transition"; from: string; to: string }
     | null;
   automix: AutomixState | null;

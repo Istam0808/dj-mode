@@ -19,6 +19,7 @@ import type {
   ImportSource,
   KaraokeSettings,
   KaraokeState,
+  LyricsInfo,
   KeyBinding,
   Library,
   ListView,
@@ -386,6 +387,13 @@ export const api = {
   /** The CD+G graphics of the deck's track (next to it or in its ZIP). */
   deckCdg(deck: number, trackId: number) {
     return invoke<ArrayBuffer>("deck_cdg", { deck, trackId });
+  },
+  lyricsGet(path: string) {
+    return invoke<LyricsInfo>("lyrics_get", { path });
+  },
+  /** Gives the name of the .lrc file written. */
+  lyricsSave(path: string, text: string) {
+    return invoke<string>("lyrics_save", { path, text });
   },
   stemsGet() {
     return invoke<StemsInfo>("stems_get");

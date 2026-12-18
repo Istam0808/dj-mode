@@ -4804,6 +4804,151 @@ button.danger {
   vertical-align: 1px;
 }
 
+button.media-tag {
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.media-tag:hover {
+  background: rgba(155, 123, 255, 0.18);
+}
+
+.media-tag.untimed {
+  border-style: dashed;
+  color: #9a8fc0;
+}
+
+/* The lyrics editor. */
+.ly-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ly-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ly-text {
+  min-height: 46vh;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 var(--font-ui);
+}
+
+.ly-transport {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.ly-transport .spacer {
+  flex: 1;
+}
+
+.ly-deck {
+  font-weight: 700;
+}
+
+.ly-clock {
+  min-width: 44px;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 12px;
+}
+
+.ly-deck-none {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ly-rows {
+  height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.ly-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 8px;
+  border-left: 3px solid transparent;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ly-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ly-row.target {
+  border-left-color: #ff7ab8;
+  background: rgba(255, 122, 184, 0.08);
+}
+
+.ly-row.sung .ly-line {
+  color: #ffd84a;
+}
+
+.ly-time {
+  width: 76px;
+  flex: none;
+  padding: 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font: 12px var(--font-num);
+  cursor: pointer;
+}
+
+.ly-time:disabled {
+  border-color: transparent;
+  color: var(--dim);
+  cursor: default;
+}
+
+.ly-row.wrong .ly-time {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.ly-line {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ly-line i {
+  color: var(--dim);
+}
+
+.ly-nudge {
+  display: flex;
+  gap: 2px;
+  visibility: hidden;
+}
+
+.ly-row:hover .ly-nudge,
+.ly-row.target .ly-nudge {
+  visibility: visible;
+}
+
+.ly-nudge button {
+  width: 24px;
+  padding: 0;
+}
+
 /* The picture: canvas, lyrics and titles over it. */
 .video-stage {
   position: relative;

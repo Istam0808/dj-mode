@@ -173,6 +173,13 @@ impl Default for Video {
     }
 }
 
+impl Video {
+    /// A deck holds the file at `path`.
+    pub fn has_path(&self, path: &str) -> bool {
+        self.media.lock().unwrap().iter().any(|m| !m.path.is_empty() && m.path == path)
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoView {
@@ -214,8 +221,7 @@ pub fn sidecar(path: &Path, ext: &str) -> Option<PathBuf> {
 /// What the file at `path` offers besides its sound.
 pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMedia {
     let zip = zipped::is_zip(path);
-    let lrc = if zip { zipped::read_extra(path, "lrc").map(|b| String::from_utf8_lossy(&b).into_owned()) } else { sidecar(path, "lrc").and_then(|p| std::fs::read_to_string(p).ok()) };
-    let lyrics = lrc.filter(|s| !s.trim().is_empty()).or_else(|| dj_engine::meta::read_lyrics(path));
+    let (lyrics, _) = crate::lyrics::find(path);
     let cdg = if zip { zipped::extra_name(path, "cdg").map(|n| format!("{}#{n}", path.display())) } else { sidecar(path, "cdg").map(|p| p.to_string_lossy().into_owned()) };
     DeckMedia {
         track_id,
@@ -243,6 +249,26 @@ pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, ti
         *slot = m.clone();
     }
     let _ = app.emit("deck-media", MediaEvent { deck, media: Some(m) });
+}
+
+/// New lyrics for the file at `path` (the lyrics editor saved them): the
+/// decks holding it show them at once.
+pub fn lyrics_changed(app: &AppHandle, path: &str) {
+    let st = app.state::<AppState>();
+    let changed: Vec<(usize, DeckMedia)> = {
+        let mut media = st.video.media.lock().unwrap();
+        let mut out = Vec::new();
+        for (deck, m) in media.iter_mut().enumerate() {
+            if !m.path.is_empty() && m.path == path {
+                m.lyrics = crate::lyrics::find(Path::new(path)).0;
+                out.push((deck, m.clone()));
+            }
+        }
+        out
+    };
+    for (deck, m) in changed {
+        let _ = app.emit("deck-media", MediaEvent { deck, media: Some(m) });
+    }
 }
 
 /// The deck was emptied.

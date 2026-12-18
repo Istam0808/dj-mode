@@ -179,6 +179,7 @@ export function MediaTags({ deck, trackId }: { deck: number; trackId: number | n
   const m = useVideo((s) => s.media[deck]);
   if (!m || trackId == null || m.trackId !== trackId) return null;
   const timed = !!m.lyrics && /\[\d{1,3}:\d{1,2}/.test(m.lyrics);
+  const editLyrics = () => useStore.setState({ editing: { kind: "lyrics", path: m.path } });
   return (
     <>
       {m.video && (
@@ -191,10 +192,10 @@ export function MediaTags({ deck, trackId }: { deck: number; trackId: number | n
           CD+G
         </span>
       )}
-      {timed && (
-        <span className="media-tag" title="Текст песни с таймингом: идёт в окно видео">
+      {m.lyrics && (
+        <button className={`media-tag ${timed ? "" : "untimed"}`} onClick={editLyrics} title={timed ? "Текст песни с таймингом: идёт в окно видео и на экран певца. Щелчок — редактор текста" : "Текст песни без времени строк: щёлкните, чтобы расставить время"}>
           ТЕКСТ
-        </span>
+        </button>
       )}
     </>
   );

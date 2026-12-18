@@ -243,6 +243,14 @@ export interface KaraokeSettings {
   background: boolean;
 }
 
+/** A track's lyrics for the editor, and where they come from. */
+export interface LyricsInfo {
+  text: string;
+  origin: "file" | "zip" | "tag" | "none";
+  /** The .lrc file saving writes. */
+  file: string;
+}
+
 export interface KaraokeState {
   settings: KaraokeSettings;
   queue: KaraokeEntry[];
