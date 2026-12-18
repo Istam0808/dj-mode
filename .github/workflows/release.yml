@@ -70,8 +70,10 @@ jobs:
             git log --no-merges --format='- %s' -n 10 "$sha" > notes.md
           fi
           [ -s notes.md ] || echo "- $(git log -1 --format=%s "$sha")" > notes.md
-          gh release create "v$version" --draft --target "$sha" --title "DJ Mode $version" --notes-file notes.md
-          id=$(gh api "repos/${{ github.repository }}/releases?per_page=20" --jq ".[] | select(.tag_name == \"v$version\") | .id" | head -1)
+          # (A draft has no tag yet: keep its id from the answer.)
+          id=$(gh api -X POST "repos/${{ github.repository }}/releases" -f tag_name="v$version" -f target_commitish="$sha" \
+            -f name="DJ Mode $version" -F draft=true -F body=@notes.md --jq .id)
+          [ -n "$id" ] || { echo "::error::no release id"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -154,18 +156,31 @@ jobs:
     if: needs.prepare.outputs.ok == 'true'
     runs-on: ubuntu-latest
     steps:
+      # Only a release the updater can read: the app for both systems and
+      # latest.json with both in it.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "v${{ needs.prepare.outputs.version }}" --repo "${{ github.repository }}" --draft=false --latest
+          RELEASE: repos/${{ github.repository }}/releases/${{ needs.prepare.outputs.id }}
+        run: |
+          names=$(gh api "$RELEASE" --jq '.assets[].name')
+          echo "$names"
+          echo "$names" | grep -qx latest.json || { echo "::error::latest.json is missing"; exit 1; }
+          asset=$(gh api "$RELEASE" --jq '.assets[] | select(.name == "latest.json") | .id')
+          platforms=$(gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/$asset" | jq -r '.platforms | keys[]')
+          echo "$platforms"
+          for p in darwin-aarch64 darwin-x86_64 windows-x86_64; do
+            echo "$platforms" | grep -qx "$p" || { echo "::error::latest.json has no $p"; exit 1; }
+          done
+          gh api -X PATCH "$RELEASE" -F draft=false -f make_latest=true --jq .html_url
 
   # A failed build leaves no half-filled draft behind.
   clean:
     name: Remove the draft
-    needs: [prepare, build]
+    needs: [prepare, build, publish]
     if: failure() && needs.prepare.outputs.id != ''
     runs-on: ubuntu-latest
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release delete "v${{ needs.prepare.outputs.version }}" --repo "${{ github.repository }}" --yes
+        run: gh api -X DELETE "repos/${{ github.repository }}/releases/${{ needs.prepare.outputs.id }}"
