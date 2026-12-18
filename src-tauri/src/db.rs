@@ -3,7 +3,7 @@
 //! from any thread behind a mutex; every change is its own small write, so
 //! analysing a track does not rewrite the whole library.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::Serialize;
 
 use crate::library::{self, Library, LibraryTrack};
+use crate::suggest::Sound;
 
 pub const FILE: &str = "library.db";
 
@@ -83,6 +84,15 @@ const MIGRATIONS: &[&str] = &[
         at     INTEGER NOT NULL
     );
     CREATE INDEX karaoke_sung_at ON karaoke_sung(at);",
+    // 5: how each track sounds, for transition picks.
+    "CREATE TABLE sound (
+        path    TEXT PRIMARY KEY,
+        energy  REAL NOT NULL,
+        low     REAL NOT NULL,
+        mid     REAL NOT NULL,
+        high    REAL NOT NULL,
+        density REAL NOT NULL
+    );",
 ];
 
 /// The longest singer's name kept.
@@ -646,6 +656,59 @@ impl Db {
         })
         .unwrap_or_default()
     }
+
+    /// What came in after `path` in past sets (within half an hour), and
+    /// how many times.
+    pub fn mixed_after(&self, path: &str) -> HashMap<String, u32> {
+        self.run("mixed after", |c| {
+            c.prepare(
+                "SELECT next, COUNT(*) FROM (
+                    SELECT path, played,
+                           LEAD(path) OVER (ORDER BY played, id) AS next,
+                           LEAD(played) OVER (ORDER BY played, id) AS at
+                    FROM history)
+                 WHERE path = ?1 AND next IS NOT NULL AND next != path AND at - played <= 1800
+                 GROUP BY next",
+            )?
+            .query_map([path], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+        .unwrap_or_default()
+    }
+}
+
+/// How tracks sound (for transition picks).
+impl Db {
+    pub fn set_sound(&self, path: &str, s: &Sound) {
+        self.run("sound", |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO sound (path, energy, low, mid, high, density) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![path, s.energy, s.low, s.mid, s.high, s.density],
+            )
+        });
+    }
+
+    pub fn sounds(&self) -> HashMap<String, Sound> {
+        self.run("sounds", |c| {
+            c.prepare("SELECT path, energy, low, mid, high, density FROM sound")?
+                .query_map([], |r| {
+                    let s = Sound { energy: r.get(1)?, low: r.get(2)?, mid: r.get(3)?, high: r.get(4)?, density: r.get(5)? };
+                    Ok((r.get(0)?, s))
+                })?
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Analysed tracks whose sound is not known yet.
+    pub fn without_sound(&self) -> Vec<String> {
+        self.run("without sound", |c| {
+            c.prepare("SELECT path FROM tracks WHERE analyzed = 1 AND path NOT IN (SELECT path FROM sound)")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap_or_default()
+    }
 }
 
 /// The karaoke queue.
@@ -965,6 +1028,28 @@ pub(crate) mod tests {
         let day = &db.history_days(10)[0].day;
         assert_eq!(db.history_day(day).len(), 2);
         assert_eq!(db.played_since(when + 1).len(), 1);
+    }
+
+    #[test]
+    fn past_sets_say_what_came_in_next_and_sounds_are_kept() {
+        let db = memory();
+        let t = 1_800_000_000;
+        for (path, at) in [("/a", 0), ("/b", 400), ("/a", 5000), ("/b", 5300), ("/a", 9000), ("/c", 9100), ("/a", 20000), ("/d", 30000)] {
+            db.log_play(path, t + at, 0);
+        }
+        let next = db.mixed_after("/a");
+        assert_eq!(next.get("/b"), Some(&2));
+        assert_eq!(next.get("/c"), Some(&1));
+        assert_eq!(next.get("/d"), None, "too long after: not a mix");
+        assert_eq!(next.len(), 2);
+
+        db.merge_folder("/m", &[track("/m/a.mp3", "/m"), track("/m/b.mp3", "/m")]);
+        db.set_analysis("/m/a.mp3", Some(124.0), None, None);
+        db.set_analysis("/m/b.mp3", Some(126.0), None, None);
+        let s = Sound { energy: 6.5, low: 0.5, mid: 0.3, high: 0.2, density: 0.25 };
+        db.set_sound("/m/a.mp3", &s);
+        assert_eq!(db.sounds().get("/m/a.mp3"), Some(&s));
+        assert_eq!(db.without_sound(), ["/m/b.mp3"]);
     }
 
     #[test]

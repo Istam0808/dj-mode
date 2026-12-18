@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { watchDownloads } from "./downloads";
 import { colorFxDef, DEFAULT_MASTER_FX, defaultSlots, sendFx, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import type {
@@ -192,7 +193,9 @@ export type Source =
   /** A smart folder the DJ made (a list of kind "filter"). */
   | { kind: "filter"; id: number }
   /** The karaoke singers' queue. */
-  | { kind: "karaoke" };
+  | { kind: "karaoke" }
+  /** Tracks to mix into from a deck's track. */
+  | { kind: "suggest"; deck: number };
 
 /** Quick filters above the track list. */
 export interface QuickFilters {
@@ -730,6 +733,8 @@ export async function startBridge() {
   await listen("library-changed", async () => {
     useStore.setState({ library: await api.library() });
   });
+
+  await watchDownloads((msg) => useStore.getState().notify(msg));
 
   await listen<ListView[]>("lists-changed", (e) => {
     const s = useStore.getState();

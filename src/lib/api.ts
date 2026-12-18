@@ -20,6 +20,10 @@ import type {
   KaraokeSettings,
   KaraokeState,
   LyricsInfo,
+  DownloadTools,
+  Mood,
+  OnlineTracks,
+  Picks,
   KeyBinding,
   Library,
   ListView,
@@ -394,6 +398,31 @@ export const api = {
   /** Gives the name of the .lrc file written. */
   lyricsSave(path: string, text: string) {
     return invoke<string>("lyrics_save", { path, text });
+  },
+  /** Library tracks that go well after `reference` (the deck as heard). */
+  suggestTracks(reference: { path: string; bpm: number | null; camelot: string | null }, exclude: string[], mood: Mood) {
+    return invoke<Picks>("suggest_tracks", { reference, exclude, mood });
+  },
+  /** Similar tracks from the open catalogue. */
+  suggestOnline(artist: string, title: string, bpm: number | null) {
+    return invoke<OnlineTracks>("suggest_online", { artist, title, bpm });
+  },
+  /** Open a YouTube or catalogue page in the browser. */
+  openLink(url: string) {
+    return invoke<void>("open_link", { url });
+  },
+  downloadTools() {
+    return invoke<DownloadTools>("download_tools");
+  },
+  downloadFolder(path: string) {
+    return invoke<DownloadTools>("download_folder", { path });
+  },
+  /** Progress comes as "download-progress". */
+  downloadTrack(id: string, artist: string, title: string) {
+    return invoke<void>("download_track", { id, artist, title });
+  },
+  downloadCancel(id: string) {
+    return invoke<void>("download_cancel", { id });
   },
   stemsGet() {
     return invoke<StemsInfo>("stems_get");

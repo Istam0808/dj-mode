@@ -422,6 +422,7 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
     st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue });
 
     let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
+    crate::suggest::remember(&st, path, &analysis, &waveform);
     let event = DeckAnalyzed {
         deck,
         track_id,

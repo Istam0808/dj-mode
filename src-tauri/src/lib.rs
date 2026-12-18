@@ -14,6 +14,7 @@ mod library;
 mod lists;
 mod lyrics;
 mod net;
+mod online;
 mod remote;
 mod presets;
 mod recorder;
@@ -21,6 +22,7 @@ mod sampler;
 mod sandbox;
 mod settings;
 mod stems;
+mod suggest;
 mod tags;
 mod timecode;
 mod video;
@@ -193,6 +195,8 @@ pub fn run() {
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
+            // The sound of tracks analysed before transition picks.
+            suggest::fill(app.handle().clone());
 
             // Publish engine state to the UI ~60 times a second.
             let handle = app.handle().clone();
@@ -327,6 +331,13 @@ pub fn run() {
             video::video_window,
             lyrics::lyrics_get,
             lyrics::lyrics_save,
+            suggest::suggest_tracks,
+            online::suggest_online,
+            online::open_link,
+            online::download_tools,
+            online::download_folder,
+            online::download_track,
+            online::download_cancel,
             video::video_fullscreen,
             video::video_mix,
             video::video_transition,

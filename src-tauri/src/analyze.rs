@@ -111,6 +111,8 @@ fn run(app: &AppHandle, jobs: Vec<(String, f64)>, cancel: &AtomicBool) {
     });
 
     *st.analyzing.lock().unwrap() = None;
+    // Tracks analysed before (from the cache) get their sound too.
+    crate::suggest::fill(app.clone());
     let _ = app.emit(
         "library-analyze",
         Progress { done: done.load(Relaxed), total, failed: failed.load(Relaxed), running: false },
@@ -124,6 +126,7 @@ fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) 
         None => match analyze_file(p, &|| cancel.load(Relaxed)) {
             Ok((a, wf)) => {
                 cache::store(&st.paths.cache, p, &a, &wf);
+                crate::suggest::remember(st, path, &a, &wf);
                 a
             }
             // A file that cannot be decoded is not tried again; a missing

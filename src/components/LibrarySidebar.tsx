@@ -265,6 +265,15 @@ export function LibrarySidebar() {
       </div>
       {scanning && <div className="scanning">Сканирую {folderName(scanning)}…</div>}
 
+      <button
+        className={`folder list-item suggest ${source.kind === "suggest" ? "on" : ""}`}
+        onClick={() => openSource({ kind: "suggest", deck: source.kind === "suggest" ? source.deck : 0 })}
+        title="Что поставить следующим: подходящие треки из библиотеки и похожие из интернета"
+      >
+        <span className="folder-icon">⇄</span>
+        <span className="list-name">Подбор переходов</span>
+      </button>
+
       <div className="side-head">
         <span>Плейлисты</span>
         <button className="side-add" title="Новый плейлист" onClick={newList}>

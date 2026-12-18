@@ -757,3 +757,68 @@ export interface TimecodeStatus {
   info: TimecodeInfo | null;
   error: string | null;
 }
+
+/** How the next track's key sits against the one playing (Camelot wheel). */
+export type KeyMatch = "same" | "adjacent" | "relative" | "boost" | "drop" | "diagonal" | "semitone";
+
+/** Which way the DJ wants the energy to go. */
+export type Mood = "keep" | "up" | "down";
+
+/** A library track that would go well next, and why. */
+export interface Pick {
+  track: LibraryTrack;
+  /** 0–100. */
+  score: number;
+  /** The tempo change that matches it to the deck, percent. */
+  shift: number | null;
+  key: KeyMatch | null;
+  /** 1–10. */
+  energy: number | null;
+  why: string[];
+  warn: string[];
+}
+
+export interface Picks {
+  /** The playing track's energy, 1–10. */
+  energy: number | null;
+  picks: Pick[];
+}
+
+/** A track of the open catalogue (Deezer). */
+export interface WebTrack {
+  id: number;
+  artist: string;
+  title: string;
+  album: string;
+  cover: string;
+  duration: number;
+  bpm: number | null;
+  shift: number | null;
+  link: string;
+  /** A YouTube search for it. */
+  youtube: string;
+  /** The library's copy, when there is one. */
+  have: string | null;
+}
+
+export interface OnlineTracks {
+  /** The artist as the catalogue knows them. */
+  artist: string;
+  tracks: WebTrack[];
+}
+
+export interface DownloadTools {
+  ytdlp: string | null;
+  ffmpeg: string | null;
+  /** Where downloads go. */
+  folder: string;
+}
+
+export interface DownloadEvent {
+  id: string;
+  state: "running" | "done" | "error" | "cancelled";
+  /** 0–100. */
+  progress: number;
+  path: string | null;
+  message: string | null;
+}

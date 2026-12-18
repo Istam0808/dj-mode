@@ -12,6 +12,7 @@ import { LyricsEditor } from "./LyricsEditor";
 import { TagEditor } from "./TagEditor";
 import { TransitionEditor } from "./TransitionEditor";
 import { KaraokePanel } from "./KaraokePanel";
+import { SuggestPanel } from "./SuggestPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -330,6 +331,8 @@ export function Browser() {
 
       {source.kind === "karaoke" ? (
         <KaraokePanel />
+      ) : source.kind === "suggest" ? (
+        <SuggestPanel deck={source.deck} />
       ) : (
         <div className={`tracks ${ordered ? "numbered" : ""}`}>
           <div className="tracks-bar">
