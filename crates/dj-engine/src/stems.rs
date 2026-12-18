@@ -75,6 +75,8 @@ impl Stems {
 
 /// How loud each part plays, 0…1, in [`NAMES`] order.
 pub type Gains = [f32; STEMS];
+/// The voice's place in [`Gains`].
+pub const VOCAL: usize = 0;
 pub const ALL_ON: Gains = [1.0; STEMS];
 
 /// A track as a deck reads it: the track itself, or its parts mixed.

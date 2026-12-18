@@ -184,6 +184,8 @@ pub struct KaraokeView {
     pub singing: bool,
     /// Singers waiting in the queue.
     pub waiting: usize,
+    /// Censoring is on.
+    pub censor: bool,
 }
 
 /// What a script asks of the karaoke queue.
@@ -193,6 +195,8 @@ pub enum KaraokeAction {
     Next,
     /// End the song.
     Skip,
+    /// Censoring on or off.
+    Censor(bool),
 }
 
 /// What a script asks of the video output.
@@ -764,6 +768,11 @@ impl Run<'_> {
             }
             "karaoke_next" if press => self.emit(Effect::Karaoke(KaraokeAction::Next)),
             "karaoke_skip" if press => self.emit(Effect::Karaoke(KaraokeAction::Skip)),
+            "censor" if press => {
+                let on = switch(args, self.w.karaoke.censor);
+                self.w.karaoke.censor = on;
+                self.emit(Effect::Karaoke(KaraokeAction::Censor(on)));
+            }
             "video_crossfader" => {
                 if let Some(v) = self.level(c.verb, args, self.w.video.manual * 100.0) {
                     self.w.video.manual = v / 100.0;
@@ -854,6 +863,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "video" => b(w.video.open),
         "karaoke" => b(w.karaoke.singing),
         "karaoke_waiting" => b(w.karaoke.waiting > 0),
+        "censor" => b(w.karaoke.censor),
         "singer_screen" => b(w.video.singer),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
@@ -926,6 +936,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "video_fx" => w.video.fx.iter().any(|f| f == word),
                 "karaoke_next" => w.karaoke.waiting > 0,
                 "karaoke_skip" => w.karaoke.singing,
+                "censor" => w.karaoke.censor,
                 "singer_screen" => w.video.singer,
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
@@ -1047,6 +1058,13 @@ mod tests {
         assert_eq!(lit(&w, "singer_screen"), Some(true));
         let (e, _) = run(&mut w, "if singer_screen then singer_screen off", 0, Input::Press);
         assert_eq!(e, [Effect::Video(VideoAction::Singer(false))]);
+        // Censoring: a switch that lights while on.
+        assert_eq!(lit(&w, "censor"), Some(false));
+        let (e, _) = run(&mut w, "censor", 0, Input::Press);
+        assert_eq!(e, [Effect::Karaoke(KaraokeAction::Censor(true))]);
+        assert_eq!(lit(&w, "censor"), Some(true));
+        let (e, _) = run(&mut w, "if censor then censor off else censor on", 0, Input::Press);
+        assert_eq!(e, [Effect::Karaoke(KaraokeAction::Censor(false))]);
     }
 
     #[test]

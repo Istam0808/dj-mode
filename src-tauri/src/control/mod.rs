@@ -394,6 +394,7 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                     }
                 }
                 run::KaraokeAction::Skip => st.karaoke.lock().unwrap().karaoke.skip(),
+                run::KaraokeAction::Censor(on) => crate::censor::set_on(app, on),
             },
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);

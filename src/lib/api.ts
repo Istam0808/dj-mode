@@ -18,6 +18,7 @@ import type {
   ImportReport,
   ImportSource,
   KaraokeSettings,
+  CensorSettings,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -252,6 +253,13 @@ export const api = {
   },
   karaokeSettings(settings: KaraokeSettings) {
     return invoke<void>("karaoke_settings", { settings });
+  },
+  censorGet() {
+    return invoke<CensorSettings>("censor_get");
+  },
+  /** Saves the settings; returns them as kept (the word list cleaned). */
+  censorSet(settings: CensorSettings) {
+    return invoke<CensorSettings>("censor_set", { settings });
   },
   transitionGet(from: string, to: string) {
     return invoke<TransitionInfo>("transition_get", { from, to });

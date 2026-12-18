@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
-use crate::command::{DeckCmd, XfAssign};
+use crate::command::{Censor, DeckCmd, XfAssign};
 use crate::color::{roll_size, Color, ColorFx};
 use crate::dsp::{db_to_gain, eq_knob_gain, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
@@ -129,6 +129,11 @@ pub(crate) struct Deck {
     stem_to: Gains,
     /// Parts let go of, to be freed off the audio thread.
     stems_out: Option<Arc<Stems>>,
+    /// Karaoke censoring of the track, the one let go of (to be freed off
+    /// the audio thread), and how loud the deck is for it now.
+    censor: Option<Arc<Censor>>,
+    censor_out: Option<Arc<Censor>>,
+    censor_gain: f32,
 
     /// Slip mode: scratching, held hot cues and loops are temporary.
     slip: bool,
@@ -209,6 +214,9 @@ impl Deck {
             stem_gains: stems::ALL_ON,
             stem_to: stems::ALL_ON,
             stems_out: None,
+            censor: None,
+            censor_out: None,
+            censor_gain: 1.0,
             slip: false,
             slip_ghost: None,
             slip_scratch: false,
@@ -756,6 +764,7 @@ impl Deck {
                 }
             }
             DeckCmd::SetStemGains(g) => self.stem_to = g.map(|x| x.clamp(0.0, 1.0)),
+            DeckCmd::SetCensor(c) => self.censor_out = std::mem::replace(&mut self.censor, c),
             DeckCmd::Unload => {
                 self.drop_temporary();
                 self.let_go_of_stems();
@@ -1037,7 +1046,10 @@ impl Deck {
         let beat = match &self.track {
             Some(t) => {
                 let t = Arc::clone(t);
-                self.render_source(&t, out)
+                let at = self.pos / t.sample_rate as f64;
+                let beat = self.render_source(&t, out);
+                self.censor_all(t.id, at, out);
+                beat
             }
             None if extra.is_some() => {
                 out.fill(0.0);
@@ -1104,6 +1116,12 @@ impl Deck {
         let old = std::mem::replace(&mut self.track, o.track.clone());
         self.stems_out = std::mem::replace(&mut self.stems, o.stems.clone());
         (self.stem_gains, self.stem_to) = (o.stem_gains, o.stem_to);
+        // The same censoring (the one held till now goes out to be freed,
+        // unless one is already on its way: then it stays, harmless).
+        if self.censor_out.is_none() {
+            self.censor_out = std::mem::replace(&mut self.censor, o.censor.clone());
+        }
+        self.censor_gain = o.censor_gain;
         self.grid = o.grid;
         self.pos = o.pos;
         self.playing = o.playing;
@@ -1167,6 +1185,8 @@ impl Deck {
             self.stems = r.stems.clone();
         }
         self.stem_to = r.stem_to;
+        // Censoring sent during the rehearsal (nothing is freed here).
+        std::mem::swap(&mut self.censor, &mut r.censor);
     }
 
     /// The stand-in is done with: hand back its track, to be freed off the
@@ -1174,6 +1194,9 @@ impl Deck {
     pub fn drop_copy(&mut self) -> Option<Arc<Track>> {
         self.playing = false;
         self.let_go_of_stems();
+        if self.censor_out.is_none() {
+            self.censor_out = self.censor.take();
+        }
         self.track.take()
     }
 
@@ -1189,18 +1212,62 @@ impl Deck {
         self.stems_out.take()
     }
 
+    /// Censoring let go of, to be freed off the audio thread.
+    pub fn take_censor_out(&mut self) -> Option<Arc<Censor>> {
+        self.censor_out.take()
+    }
+
+    fn stems_ready(&self, id: u64) -> bool {
+        self.stems.as_ref().is_some_and(|p| p.track_id == id)
+    }
+
+    /// Censoring of track `id` holds at `at` (seconds): whether it takes the
+    /// voice alone, or everything.
+    fn censored(&self, id: u64, at: f64) -> Option<bool> {
+        let c = self.censor.as_ref().filter(|c| c.track_id == id && c.covers(at))?;
+        Some(c.voice && self.stems_ready(id))
+    }
+
+    /// The parts' levels to play: as asked, without the voice in a
+    /// censored stretch.
+    fn stem_levels(&self, id: u64, at: f64) -> stems::Gains {
+        let mut g = self.stem_to;
+        if self.censored(id, at) == Some(true) {
+            g[stems::VOCAL] = 0.0;
+        }
+        g
+    }
+
+    /// In a censored stretch (where the voice alone cannot go), everything
+    /// goes quiet, over one block each way.
+    fn censor_all(&mut self, id: u64, at: f64, out: &mut [f32]) {
+        let to = if self.censored(id, at) == Some(false) { 0.0 } else { 1.0 };
+        let from = self.censor_gain;
+        if from == 1.0 && to == 1.0 {
+            return;
+        }
+        let n = (out.len() / 2).max(1) as f32;
+        for (i, f) in out.chunks_exact_mut(2).enumerate() {
+            let g = from + (to - from) * (i + 1) as f32 / n;
+            f[0] *= g;
+            f[1] *= g;
+        }
+        self.censor_gain = to;
+    }
+
     /// The track, played: speed, loops, key lock, scratching.
     fn render_source(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
         let track = Arc::clone(track);
         let parts = self.stems.clone();
-        if self.stem_to != self.stem_gains {
+        let want = self.stem_levels(track.id, self.pos / track.sample_rate as f64);
+        if want != self.stem_gains {
             // Fade from the old mix of parts. Under key lock the stretcher's
             // overlapping windows already smooth the change.
             if !self.kl.active && self.prev_v != 0.0 {
                 let old = Source::new(&track, parts.as_deref(), self.stem_gains);
                 self.capture_from(&old, self.pos, self.prev_v, self.xf_len);
             }
-            self.stem_gains = self.stem_to;
+            self.stem_gains = want;
         }
         if track.is_streamed() {
             self.keep_near(&track);
@@ -1731,6 +1798,74 @@ mod tests {
         // Parts of a track no longer here are not taken up.
         d.handle(DeckCmd::SetStems(parts.clone()));
         assert!(d.stems.is_none() && d.take_stems_out().is_some());
+    }
+
+    #[test]
+    fn censored_words_go_quiet() {
+        use std::f64::consts::TAU;
+        let rms = |x: &[f32], from: f64, to: f64, start: f64| {
+            let part = &x[((from - start) * SR) as usize..((to - start) * SR) as usize];
+            (part.iter().map(|v| (v * v) as f64).sum::<f64>() / part.len() as f64).sqrt()
+        };
+        // Not split into stems: all of it goes quiet, without a click.
+        let mut d = deck_with(4.0, sine(440.0));
+        let id = d.track.as_ref().unwrap().id;
+        let censor = Arc::new(Censor { track_id: id, zones: vec![(1.0, 1.5), (2.0, 2.2)], voice: true });
+        d.handle(DeckCmd::SetCensor(Some(censor.clone())));
+        d.handle(DeckCmd::Seek(0.5));
+        d.handle(DeckCmd::Play);
+        let x = capture(&mut d, 2.0);
+        assert!(rms(&x, 0.6, 0.95, 0.5) > 0.3);
+        assert!(rms(&x, 1.02, 1.48, 0.5) < 1e-4, "{}", rms(&x, 1.02, 1.48, 0.5));
+        assert!(rms(&x, 1.6, 1.95, 0.5) > 0.3);
+        assert!(rms(&x, 2.02, 2.18, 0.5) < 1e-4);
+        let jump = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.05, "a click: {jump}");
+        // Taken off: heard again; the old one goes out to be freed.
+        d.handle(DeckCmd::SetCensor(None));
+        assert!(d.take_censor_out().is_some_and(|c| Arc::ptr_eq(&c, &censor)));
+        d.handle(DeckCmd::Seek(1.1));
+        let x = capture(&mut d, 0.3);
+        assert!(rms(&x, 1.15, 1.35, 1.1) > 0.3);
+        // Another track's censoring does nothing here.
+        d.handle(DeckCmd::SetCensor(Some(Arc::new(Censor { track_id: id + 1000, zones: vec![(0.0, 9.0)], voice: false }))));
+        d.handle(DeckCmd::Seek(1.1));
+        assert!(rms(&capture(&mut d, 0.3), 1.15, 1.35, 1.1) > 0.3);
+
+        // Split into stems: only the voice goes, the bass plays on.
+        let tune = |t: f64| (0.2 * (TAU * 440.0 * t).sin() + 0.3 * (TAU * 55.0 * t).sin()) as f32;
+        let mut d = deck_with(6.0, tune);
+        let track = d.track.clone().unwrap();
+        d.handle(DeckCmd::SetStems(Arc::new(stems::separate(&track, 2, &stems::Job::default()).unwrap())));
+        d.handle(DeckCmd::SetCensor(Some(Arc::new(Censor { track_id: track.id, zones: vec![(3.0, 4.5)], voice: true }))));
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        let mut before = vec![0.0f32; 32768];
+        d.render(&mut before);
+        d.handle(DeckCmd::Seek(3.2));
+        let mut warm = vec![0.0f32; 2048];
+        d.render(&mut warm);
+        let mut inside = vec![0.0f32; 32768];
+        d.render(&mut inside);
+        assert!(level_at(&inside, 440.0) < level_at(&before, 440.0) * 0.1);
+        assert!((level_at(&inside, 55.0) / level_at(&before, 55.0) - 1.0).abs() < 0.12);
+        // The levels the window asked for are left as they were.
+        assert_eq!(d.stem_to, stems::ALL_ON);
+
+        // A sandbox rehearsal: the stand-in censors the same, and what was
+        // sent meanwhile stays with the deck after it.
+        let first = d.censor.clone().unwrap();
+        let mut stand_in = Deck::new(SR, XfAssign::Thru);
+        stand_in.stand_in_for(&mut d);
+        assert!(stand_in.censor.as_ref().is_some_and(|c| Arc::ptr_eq(c, &first)));
+        let newer = Arc::new(Censor { track_id: track.id, zones: vec![(1.0, 2.0)], voice: false });
+        stand_in.handle(DeckCmd::SetCensor(Some(newer.clone())));
+        // (The core collects what is let go of after each batch of commands.)
+        assert!(stand_in.take_censor_out().is_some_and(|c| Arc::ptr_eq(&c, &first)));
+        d.take_back_from(&mut stand_in);
+        assert!(d.censor.as_ref().is_some_and(|c| Arc::ptr_eq(c, &newer)));
+        stand_in.drop_copy();
+        assert!(stand_in.censor.is_none() && stand_in.take_censor_out().is_some());
     }
 
     fn deck_with(secs: f64, f: impl Fn(f64) -> f32) -> Deck {

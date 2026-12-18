@@ -438,8 +438,9 @@ pub fn sing(app: &AppHandle, state: &AppState, id: Option<i64>) -> CmdResult<()>
 
 /// For the scripts: someone singing, someone waiting.
 pub fn script_view(st: &AppState) -> crate::control::run::KaraokeView {
+    let censor = crate::censor::is_on(st);
     let rt = st.karaoke.lock().unwrap();
-    crate::control::run::KaraokeView { singing: rt.karaoke.now().is_some(), waiting: rt.queue.len() }
+    crate::control::run::KaraokeView { singing: rt.karaoke.now().is_some(), waiting: rt.queue.len(), censor }
 }
 
 /// End the song now (or stop it starting).

@@ -10,6 +10,27 @@ use crate::sampler::SamplerCmd;
 use crate::track::{Beatgrid, Track};
 use crate::{HOT_CUES, SAVED_LOOPS};
 
+/// Stretches of a track to keep quiet: the words a karaoke must not let
+/// the audience hear.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Censor {
+    /// The track they are in.
+    pub track_id: u64,
+    /// Seconds of the track, in order and apart.
+    pub zones: Vec<(f64, f64)>,
+    /// Only the voice goes quiet when the track is split into stems (else
+    /// all of it).
+    pub voice: bool,
+}
+
+impl Censor {
+    /// `at` (seconds) is in a stretch.
+    pub fn covers(&self, at: f64) -> bool {
+        let i = self.zones.partition_point(|z| z.1 < at);
+        self.zones.get(i).is_some_and(|z| z.0 <= at)
+    }
+}
+
 pub enum Command {
     Deck(usize, DeckCmd),
     Mixer(MixerCmd),
@@ -62,6 +83,9 @@ pub enum DeckCmd {
     SetStems(Arc<crate::stems::Stems>),
     /// How loud each part plays, 0…1: vocal, melody, bass, kick, hi-hat.
     SetStemGains(crate::stems::Gains),
+    /// Karaoke censoring: stretches of the track to keep quiet (none: off).
+    /// The old one is freed off the audio thread.
+    SetCensor(Option<Arc<Censor>>),
     /// Set the beat grid, but only if the deck still holds track `track_id`.
     /// `auto_cue` (seconds) becomes the cue point if the deck is still
     /// parked at the start.

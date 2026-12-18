@@ -178,6 +178,11 @@ impl Video {
     pub fn has_path(&self, path: &str) -> bool {
         self.media.lock().unwrap().iter().any(|m| !m.path.is_empty() && m.path == path)
     }
+
+    /// What every deck offers (the lyrics as written).
+    pub fn all_media(&self) -> Vec<DeckMedia> {
+        self.media.lock().unwrap().clone()
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -248,6 +253,12 @@ pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, ti
     if let Some(slot) = st.video.media.lock().unwrap().get_mut(deck) {
         *slot = m.clone();
     }
+    crate::censor::send(&st, deck, &m);
+    announce(app, deck, crate::censor::shown(&st, m));
+}
+
+/// Tell the windows what a deck offers now (censored as it should be).
+pub fn announce(app: &AppHandle, deck: usize, m: DeckMedia) {
     let _ = app.emit("deck-media", MediaEvent { deck, media: Some(m) });
 }
 
@@ -267,7 +278,8 @@ pub fn lyrics_changed(app: &AppHandle, path: &str) {
         out
     };
     for (deck, m) in changed {
-        let _ = app.emit("deck-media", MediaEvent { deck, media: Some(m) });
+        crate::censor::send(&st, deck, &m);
+        announce(app, deck, crate::censor::shown(&st, m));
     }
 }
 
@@ -299,7 +311,7 @@ pub fn script_view(app: &AppHandle) -> crate::control::run::VideoView {
 fn view(app: &AppHandle) -> VideoView {
     let st = app.state::<AppState>();
     let manual = *st.video.manual.lock().unwrap();
-    let media = st.video.media.lock().unwrap().clone();
+    let media = st.video.all_media().into_iter().map(|m| crate::censor::shown(&st, m)).collect();
     VideoView {
         settings: settings(app),
         open: is_open(app, Screen::Video),

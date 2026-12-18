@@ -39,7 +39,7 @@ pub mod timecode;
 pub mod track;
 pub mod zipped;
 
-pub use command::{Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
+pub use command::{Censor, Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};
 pub use input::{record_input, LiveInput};
 pub use timecode::{input_devices, TimecodeConfig, TimecodeDeck, TimecodeInfo, TimecodeInput};

@@ -243,6 +243,21 @@ export interface KaraokeSettings {
   background: boolean;
 }
 
+/** How a listed word matches a sung one: whole word, its start, anywhere in it. */
+export type CensorMatching = "word" | "start" | "part";
+/** What censoring does to the sound: nothing, the voice goes (with stems), all of it goes. */
+export type CensorSound = "off" | "voice" | "mute";
+
+/** Karaoke censoring: words in stars on the screens, quiet in the sound. */
+export interface CensorSettings {
+  on: boolean;
+  words: string[];
+  matching: CensorMatching;
+  /** Stars instead of the words on the screens. */
+  screen: boolean;
+  sound: CensorSound;
+}
+
 /** A track's lyrics for the editor, and where they come from. */
 export interface LyricsInfo {
   text: string;

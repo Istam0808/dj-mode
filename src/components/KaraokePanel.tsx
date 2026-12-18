@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { DECK_NAMES, useStore } from "../lib/store";
 import { findSongs, keyLabel, songOf } from "../lib/karaoke";
-import type { KaraokeEntry, LibraryTrack } from "../lib/types";
+import type { CensorSettings, KaraokeEntry, LibraryTrack } from "../lib/types";
 import { useVideo } from "../video/feed";
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
@@ -20,6 +21,8 @@ export function KaraokePanel() {
   const k = useStore((s) => s.karaoke);
   const library = useStore((s) => s.library);
   const [showSung, setShowSung] = useState(false);
+  const [showCensor, setShowCensor] = useState(false);
+  const censor = useCensor();
   const singerOpen = useVideo((s) => s.singerOpen);
   const byPath = useMemo(() => new Map(library.tracks.map((t) => [t.path, t])), [library]);
   const sungBy = useMemo(() => {
@@ -61,12 +64,20 @@ export function KaraokePanel() {
         >
           🎤 Экран певца
         </button>
+        <button
+          className={`small ${censor?.on && censor.words.length ? "on" : ""} ${showCensor ? "open" : ""}`}
+          onClick={() => setShowCensor(!showCensor)}
+          title="Запретные слова: звёздочками на экранах и тишина вместо них в звуке"
+        >
+          ✱ Цензура{censor?.on && censor.words.length ? ` · ${censor.words.length}` : ""}
+        </button>
         <span className={`automix-status ${now ? "on" : ""}`}>
           {now && nowSong
             ? `${now.starting ? "Начинается" : "Поёт"}: ${now.entry.singer || "без имени"} — ${nowSong.title}${now.deck != null ? ` · дека ${DECK_NAMES[now.deck]}` : ""}${now.entry.key ? ` · тон ${keyLabel(now.entry.key)}` : ""}`
             : "Сейчас никто не поёт"}
         </span>
       </div>
+      {showCensor && censor && <CensorBox settings={censor} />}
       <AddSong tracks={library.tracks} byPath={byPath} />
       <div className="karaoke-list">
         {queue.length === 0 ? (
@@ -99,6 +110,87 @@ export function KaraokePanel() {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The censoring settings, kept up to date (a controller may switch it). */
+function useCensor(): CensorSettings | null {
+  const [s, setS] = useState<CensorSettings | null>(null);
+  useEffect(() => {
+    api.censorGet().then(setS, fail);
+    const off = listen<CensorSettings>("censor-settings", (e) => setS(e.payload));
+    return () => {
+      off.then((f) => f());
+    };
+  }, []);
+  return s;
+}
+
+const MATCHING: { value: CensorSettings["matching"]; label: string; hint: string }[] = [
+  { value: "start", label: "Начало слова", hint: "слово и его формы: «блин» скроет и «блины»" },
+  { value: "word", label: "Слово целиком", hint: "только точно такое слово" },
+  { value: "part", label: "Часть слова", hint: "где угодно внутри слова" },
+];
+
+const SOUND: { value: CensorSettings["sound"]; label: string; hint: string }[] = [
+  { value: "voice", label: "Убрать голос", hint: "Без голоса только эти слова; если трек не разделён на стемы — тишина" },
+  { value: "mute", label: "Тишина", hint: "Весь трек замолкает на эти слова" },
+  { value: "off", label: "Не трогать", hint: "Звук как есть, только звёздочки" },
+];
+
+/** Which words, how they match, and what happens on screen and in the sound. */
+function CensorBox({ settings }: { settings: CensorSettings }) {
+  const [text, setText] = useState(settings.words.join(", "));
+  const saved = settings.words.join(", ");
+  useEffect(() => setText(saved), [saved]);
+  // Every save takes the words as typed: a click on a switch right after
+  // typing must not bring back the old list.
+  const save = (s: CensorSettings) => api.censorSet({ ...s, words: text.split(/[,;\n]/) }).catch(fail);
+  const saveWords = () => {
+    if (text !== saved) save(settings);
+  };
+  const sound = SOUND.find((o) => o.value === settings.sound);
+  return (
+    <div className="karaoke-censor">
+      <label className="check">
+        <input type="checkbox" checked={settings.on} onChange={(e) => save({ ...settings, on: e.target.checked })} />
+        Цензура включена
+      </label>
+      <textarea
+        value={text}
+        rows={2}
+        placeholder="Запретные слова через запятую"
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={saveWords}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveWords();
+        }}
+      />
+      <div className="censor-row">
+        <span className="dim">Совпадение</span>
+        {MATCHING.map((o) => (
+          <button key={o.value} className={`chip ${settings.matching === o.value ? "on" : ""}`} title={o.hint} onClick={() => save({ ...settings, matching: o.value })}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <div className="censor-row">
+        <label className="check" title="В тексте на экране видео и на экране певца — звёздочки вместо слова">
+          <input type="checkbox" checked={settings.screen} onChange={(e) => save({ ...settings, screen: e.target.checked })} />
+          Звёздочки на экранах
+        </label>
+        <span className="dim">Звук</span>
+        {SOUND.map((o) => (
+          <button key={o.value} className={`chip ${settings.sound === o.value ? "on" : ""}`} title={o.hint} onClick={() => save({ ...settings, sound: o.value })}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <p className="hint">
+        {sound?.hint}. Время слова берётся из текста песни: точное, если у слов есть свои метки времени (редактор текста их ставит), иначе — примерное по строке, с запасом.
+      </p>
     </div>
   );
 }

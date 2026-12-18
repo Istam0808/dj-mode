@@ -19,6 +19,7 @@ pub(crate) enum Garbage {
     Track(#[allow(dead_code)] Arc<Track>),
     Stems(#[allow(dead_code)] Arc<Stems>),
     Grid(#[allow(dead_code)] Box<crate::track::Beatgrid>),
+    Censor(#[allow(dead_code)] Arc<crate::command::Censor>),
 }
 
 /// Internal processing block, in frames.
@@ -200,6 +201,9 @@ impl Core {
         for d in self.decks.iter_mut().chain(std::iter::once(&mut *self.shadow)) {
             if let Some(s) = d.take_stems_out() {
                 let _ = self.garbage.push(Garbage::Stems(s));
+            }
+            if let Some(c) = d.take_censor_out() {
+                let _ = self.garbage.push(Garbage::Censor(c));
             }
         }
     }

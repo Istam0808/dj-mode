@@ -4,6 +4,7 @@ mod analyze;
 mod automix;
 mod broadcast;
 mod cache;
+mod censor;
 mod commands;
 mod cues;
 mod control;
@@ -332,6 +333,8 @@ pub fn run() {
             lyrics::lyrics_get,
             lyrics::lyrics_save,
             suggest::suggest_tracks,
+            censor::censor_get,
+            censor::censor_set,
             online::suggest_online,
             online::open_link,
             online::download_tools,

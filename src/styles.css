@@ -5397,6 +5397,53 @@ html.video-window #root {
   color: #ff7ab8;
 }
 
+.karaoke-bar button.open {
+  border-color: #ff7ab8;
+}
+
+.karaoke-censor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 122, 184, 0.04);
+}
+
+.karaoke-censor textarea {
+  resize: vertical;
+  min-height: 36px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 5px 7px;
+}
+
+.karaoke-censor .censor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.karaoke-censor label.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 8px;
+}
+
+.karaoke-censor .hint {
+  margin: 0;
+  font-size: 11px;
+}
+
 .karaoke-add {
   display: flex;
   gap: 8px;
