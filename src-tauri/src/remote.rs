@@ -859,7 +859,11 @@ mod tests {
         assert_eq!(phone.read().unwrap()["t"], "hello");
         server.stop();
         assert!(phone.read().is_none(), "closed");
-        thread::sleep(Duration::from_millis(150));
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is free again");
+        // The listening thread looks every 50 ms; a busy machine is slower.
+        let free = (0..40).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            TcpListener::bind(("127.0.0.1", port)).is_ok()
+        });
+        assert!(free, "the port is free again");
     }
 }

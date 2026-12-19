@@ -787,7 +787,7 @@ struct Hooks<'a> {
 
 /// Read yt-dlp's output to the end, reporting progress (every percent) as
 /// it comes.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn follow(out: impl Read + Send, err: impl Read + Send, progress: &(dyn Fn(f64) + Sync)) -> Run {
     follow_with(out, err, &Hooks { progress, phase: &|_| {}, meta: &|_| {} })
 }
