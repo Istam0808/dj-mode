@@ -11,10 +11,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dj_engine::decode::decode_file;
 use dj_engine::sampler::loop_bpm;
-use dj_engine::{record_input, DeckSnapshot, EngineSnapshot, PadSettings, SampleMode, SamplerCmd, Track, Trigger, MAX_DECKS, SAMPLER_PADS};
+use dj_engine::{record_input, DeckSnapshot, EngineSnapshot, Follow, PadSettings, SampleMode, SamplerCmd, Track, Trigger, MAX_DECKS, SAMPLER_PADS};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::sampler_prep::{self, KeyMatch, Prepared};
 use crate::AppState;
 
 type CmdResult<T> = Result<T, String>;
@@ -33,6 +34,27 @@ pub struct PadFile {
     pub name: String,
     #[serde(flatten)]
     pub settings: PadSettings,
+    /// The pad's colour ("#rrggbb"); none: the sampler's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Stems heard, a bit each (vocal, melody, bass, kick, hihat); 0: all.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stems: u8,
+    /// The sample's key ("Am"), found or set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub key_match: KeyMatch,
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
+impl PadFile {
+    pub fn new(path: String, name: String, settings: PadSettings) -> Self {
+        PadFile { path, name, settings, color: None, stems: 0, key: None, key_match: KeyMatch::Off }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +111,8 @@ pub struct SamplerState {
     generation: u64,
     /// A recording from the master or the microphone is under way.
     recording: Option<Recording>,
+    /// The active bank's pads as the engine has them (stems, key).
+    prepared: Vec<Option<Prepared>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -111,7 +135,47 @@ impl SamplerState {
             banks.active = 0;
         }
         banks.route = banks.route.filter(|&d| d < MAX_DECKS);
-        SamplerState { banks, generation: 0, recording: None }
+        SamplerState { banks, generation: 0, recording: None, prepared: (0..SAMPLER_PADS).map(|_| None).collect() }
+    }
+
+    /// The active bank's file on `pad`, if it is a user bank.
+    fn active_file(&self, pad: usize) -> Option<&PadFile> {
+        self.banks.banks.get(self.banks.active.checked_sub(1)?)?.pads.get(pad)?.as_ref()
+    }
+
+    /// Some pad of the active bank follows the deck's key.
+    pub fn follows_key(&self) -> bool {
+        self.prepared.iter().flatten().any(|p| p.base.is_some())
+    }
+
+    /// Pads whose key is off from what is heard now.
+    pub fn rekey_jobs(&self, heard: sampler_prep::Heard) -> Vec<sampler_prep::Rekey> {
+        (0..SAMPLER_PADS)
+            .filter_map(|pad| {
+                let p = self.prepared[pad].as_ref()?;
+                let base = p.base.clone()?;
+                let file = self.active_file(pad).filter(|f| f.path == p.path && f.stems == p.stems)?;
+                let key = file.key.as_deref().and_then(dj_engine::analysis::Key::parse)?;
+                let want = sampler_prep::shift_for(key, &file.settings, file.key_match, heard);
+                sampler_prep::needs(p.shift, want).then(|| sampler_prep::Rekey { pad, generation: self.generation, path: p.path.clone(), base, shift: want })
+            })
+            .collect()
+    }
+
+    /// A pad moved into another key is still the one it was made for
+    /// (same file, same stems): remember its new key (true: hand it to the
+    /// engine).
+    pub fn rekeyed(&mut self, job: &sampler_prep::Rekey, shift: f64) -> bool {
+        if self.generation != job.generation {
+            return false;
+        }
+        match self.prepared.get_mut(job.pad).and_then(Option::as_mut) {
+            Some(p) if p.path == job.path && p.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, &job.base)) => {
+                p.shift = shift;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -152,6 +216,12 @@ pub struct PadView {
     pub settings: PadSettings,
     /// The file is gone (moved or deleted).
     pub missing: bool,
+    pub color: Option<String>,
+    pub stems: u8,
+    pub key: Option<String>,
+    pub key_match: KeyMatch,
+    /// Semitones the sound playing now is moved by (active bank).
+    pub shift: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,21 +260,41 @@ fn view(s: &SamplerState) -> SamplerView {
         track: None,
         pads: built_in()
             .iter()
-            .map(|s| Some(PadView { name: s.name.into(), settings: s.settings, missing: false }))
+            .map(|s| {
+                Some(PadView {
+                    name: s.name.into(),
+                    settings: s.settings,
+                    missing: false,
+                    color: None,
+                    stems: 0,
+                    key: None,
+                    key_match: KeyMatch::Off,
+                    shift: 0.0,
+                })
+            })
             .collect(),
     };
-    let user = banks.banks.iter().map(|b| BankView {
+    let user = banks.banks.iter().enumerate().map(|(i, b)| BankView {
         name: b.name.clone(),
         built_in: false,
         track: b.track.as_deref().map(|p| file_name(Path::new(p))),
         pads: b
             .pads
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(pad, p)| {
                 p.as_ref().map(|p| PadView {
                     name: p.name.clone(),
                     settings: p.settings,
                     missing: !Path::new(&p.path).exists(),
+                    color: p.color.clone(),
+                    stems: p.stems,
+                    key: p.key.clone(),
+                    key_match: p.key_match,
+                    shift: match &s.prepared[pad] {
+                        Some(pr) if banks.active == i + 1 && pr.path == p.path => pr.shift,
+                        _ => 0.0,
+                    },
                 })
             })
             .collect(),
@@ -212,7 +302,7 @@ fn view(s: &SamplerState) -> SamplerView {
     SamplerView { banks: std::iter::once(built).chain(user).collect(), active: banks.active, route: banks.route, recording: s.recording }
 }
 
-fn changed(app: &AppHandle, s: &SamplerState) -> SamplerView {
+pub(crate) fn changed(app: &AppHandle, s: &SamplerState) -> SamplerView {
     let v = view(s);
     let _ = app.emit("sampler-changed", &v);
     v
@@ -244,6 +334,7 @@ pub fn activate(app: &AppHandle) {
             0 => None,
             b => Some(s.banks.banks[b - 1].pads.clone()),
         };
+        s.prepared.iter_mut().for_each(|p| *p = None);
         (s.generation, s.banks.active, pads)
     };
     let app = app.clone();
@@ -272,6 +363,7 @@ pub fn activate(app: &AppHandle) {
                 for pad in 0..SAMPLER_PADS {
                     st.engine.sampler(SamplerCmd::Load { pad, sample: None, settings: PadSettings::default() });
                 }
+                let heard = sampler_prep::heard(&st, &st.engine.snapshot());
                 for (pad, p) in pads.into_iter().enumerate() {
                     let Some(p) = p else { continue };
                     if !current() {
@@ -279,7 +371,12 @@ pub fn activate(app: &AppHandle) {
                     }
                     match decode_sample(Path::new(&p.path)) {
                         Ok(t) if still(pad, &p.path) => {
-                            st.engine.sampler(SamplerCmd::Load { pad, sample: Some(Arc::new(t)), settings: p.settings });
+                            let (sample, prepared) = sampler_prep::make(t, &p, heard);
+                            let mut s = st.sampler.lock().unwrap();
+                            if s.generation == generation {
+                                s.prepared[pad] = Some(prepared);
+                                st.engine.sampler(SamplerCmd::Load { pad, sample: Some(sample), settings: p.settings });
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => log::warn!("sampler pad {pad}: {}: {e}", p.path),
@@ -297,13 +394,16 @@ pub fn activate(app: &AppHandle) {
 /// bank is active.
 fn assign(app: &AppHandle, bank: usize, pad: usize, file: PadFile, track: Track) {
     let st = app.state::<AppState>();
+    let heard = sampler_prep::heard(&st, &st.engine.snapshot());
+    let (sample, prepared) = sampler_prep::make(track, &file, heard);
     let mut s = st.sampler.lock().unwrap();
     let old = match s.banks.user(bank) {
         Ok(b) => b.pads[pad].replace(file.clone()),
         Err(e) => return error(app, e),
     };
     if s.banks.active == bank {
-        st.engine.sampler(SamplerCmd::Load { pad, sample: Some(Arc::new(track)), settings: file.settings });
+        s.prepared[pad] = Some(prepared);
+        st.engine.sampler(SamplerCmd::Load { pad, sample: Some(sample), settings: file.settings });
     }
     if let Some(old) = old {
         forget_file(&st.paths.data, &s.banks, &old.path);
@@ -474,7 +574,7 @@ pub fn sampler_assign(app: AppHandle, state: State<AppState>, bank: usize, pad: 
             match decode_sample(&p) {
                 Ok(track) => {
                     let settings = PadSettings { bpm: loop_bpm(track.duration()), ..PadSettings::default() };
-                    let file = PadFile { name: short(&file_name(&p)), path, settings };
+                    let file = PadFile::new(path, short(&file_name(&p)), settings);
                     assign(&app, bank, pad, file, track);
                 }
                 Err(e) => error(&app, format!("{}: {e}", file_name(&p))),
@@ -519,6 +619,8 @@ pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: 
         let title = slot.meta.as_ref().map(|m| if m.title.is_empty() { file_name(Path::new(&m.path)) } else { m.title.clone() });
         (track, title.unwrap_or_default())
     };
+    // A piece of a track is in the track's key.
+    let key = sampler_prep::deck_key(&state, deck, snap.track_id).map(|k| k.name());
     let length = match bpm {
         Some(b) => format!("{}", ((end - start) * b / 60.0 * 100.0).round() / 100.0),
         None => format!("{:.1} с", end - start),
@@ -540,7 +642,7 @@ pub fn sampler_record(app: AppHandle, state: State<AppState>, bank: usize, pad: 
             }
             let settings = PadSettings { mode: SampleMode::Loop, trigger: Trigger::OnOff, bpm, ..PadSettings::default() };
             let name = short(&format!("{} · {length}", short(&title)));
-            let file = PadFile { path: path.to_string_lossy().into_owned(), name, settings };
+            let file = PadFile { key, ..PadFile::new(path.to_string_lossy().into_owned(), name, settings) };
             assign(&app, bank, pad, file, Track::new(sr as u32, samples));
         })
         .map_err(|e| e.to_string())?;
@@ -633,7 +735,7 @@ fn record_live(app: AppHandle, state: &AppState, bank: usize, pad: usize, source
                 (_, None) => (PadSettings::default(), format!("{secs:.1} с")),
             };
             let label = if matches!(source, RecordSource::Master) { "МАСТЕР" } else { "МИКРОФОН" };
-            let file = PadFile { path: path.to_string_lossy().into_owned(), name: short(&format!("{label} · {length}")), settings };
+            let file = PadFile::new(path.to_string_lossy().into_owned(), short(&format!("{label} · {length}")), settings);
             Ok((file, Track::new(sr, samples)))
         });
         finish_recording(&app);
@@ -747,6 +849,7 @@ pub fn sampler_clear(app: AppHandle, state: State<AppState>, bank: usize, pad: u
     let mut s = state.sampler.lock().unwrap();
     let old = s.banks.user(bank)?.pads[pad].take();
     if s.banks.active == bank {
+        s.prepared[pad] = None;
         state.engine.sampler(SamplerCmd::Load { pad, sample: None, settings: PadSettings::default() });
     }
     if let Some(old) = old {
@@ -756,17 +859,85 @@ pub fn sampler_clear(app: AppHandle, state: State<AppState>, bank: usize, pad: u
     Ok(changed(&app, &s))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// What the sample editor changes; what is left out stays.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PadChange {
-    pub mode: SampleMode,
-    pub trigger: Trigger,
-    pub volume: f32,
+    pub mode: Option<SampleMode>,
+    pub trigger: Option<Trigger>,
+    pub volume: Option<f32>,
     /// The trimmed part, as fractions of the sample.
-    #[serde(default)]
     pub start: Option<f32>,
-    #[serde(default)]
     pub end: Option<f32>,
+    pub follow: Option<Follow>,
+    pub gain_db: Option<f32>,
+    /// Its tempo; 0: none.
+    pub bpm: Option<f64>,
+    pub name: Option<String>,
+    /// "#rrggbb"; "": the sampler's own.
+    pub color: Option<String>,
+    pub stems: Option<u8>,
+    /// "Am", "8A"…; "": not known.
+    pub key: Option<String>,
+    pub key_match: Option<KeyMatch>,
+}
+
+fn is_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit())
+}
+
+/// `p` with `change` applied, or why not.
+fn changed_pad(p: &PadFile, change: PadChange) -> CmdResult<PadFile> {
+    let mut n = p.clone();
+    let fin = |v: Option<f32>, d: f32| v.filter(|v| v.is_finite()).map_or(d, |v| v.clamp(0.0, 1.0));
+    let (start, end) = (fin(change.start, p.settings.start), fin(change.end, p.settings.end));
+    if end - start < 0.005 {
+        return Err("Слишком короткий кусок".into());
+    }
+    let bpm = match change.bpm {
+        None => p.settings.bpm,
+        Some(b) if !b.is_finite() || b <= 0.0 => None,
+        Some(b) if (20.0..=400.0).contains(&b) => Some(b),
+        Some(_) => return Err("Темп сэмпла — от 20 до 400 BPM".into()),
+    };
+    n.settings = PadSettings {
+        mode: change.mode.unwrap_or(p.settings.mode),
+        trigger: change.trigger.unwrap_or(p.settings.trigger),
+        volume: change.volume.filter(|v| v.is_finite()).map_or(p.settings.volume, |v| v.clamp(0.0, 1.0)),
+        start,
+        end,
+        bpm,
+        follow: change.follow.unwrap_or(p.settings.follow),
+        gain_db: change.gain_db.filter(|g| g.is_finite()).map_or(p.settings.gain_db, |g| g.clamp(-24.0, 12.0)),
+    };
+    if let Some(name) = change.name {
+        let name: String = name.trim().chars().take(NAME_MAX).collect();
+        if name.is_empty() {
+            return Err("У сэмпла должно быть имя".into());
+        }
+        n.name = name;
+    }
+    if let Some(c) = change.color {
+        n.color = match c.trim() {
+            "" => None,
+            c if is_color(c) => Some(c.to_ascii_lowercase()),
+            c => return Err(format!("Не цвет: {c}")),
+        };
+    }
+    if let Some(m) = change.stems {
+        n.stems = match m & sampler_prep::ALL_STEMS {
+            sampler_prep::ALL_STEMS => 0,
+            m => m,
+        };
+    }
+    if let Some(k) = change.key {
+        n.key = match k.trim() {
+            "" => None,
+            k => Some(dj_engine::analysis::Key::parse(k).ok_or_else(|| format!("Не понимаю тональность «{k}»: например Am, F#, 8A"))?.name()),
+        };
+    }
+    n.key_match = change.key_match.unwrap_or(p.key_match);
+    Ok(n)
 }
 
 #[tauri::command]
@@ -774,19 +945,72 @@ pub fn sampler_pad_settings(app: AppHandle, state: State<AppState>, bank: usize,
     check_pad(pad)?;
     let mut s = state.sampler.lock().unwrap();
     let active = s.banks.active == bank;
-    let p = s.banks.user(bank)?.pads[pad].as_mut().ok_or("Пэд пустой")?;
-    let fin = |v: Option<f32>, d: f32| v.filter(|v| v.is_finite()).map_or(d, |v| v.clamp(0.0, 1.0));
-    let (start, end) = (fin(change.start, p.settings.start), fin(change.end, p.settings.end));
-    if end - start < 0.005 {
-        return Err("Слишком короткий кусок".into());
-    }
-    p.settings = PadSettings { mode: change.mode, trigger: change.trigger, volume: change.volume.clamp(0.0, 1.0), start, end, ..p.settings };
-    let settings = p.settings;
+    let slot = &mut s.banks.user(bank)?.pads[pad];
+    let old = slot.as_ref().ok_or("Пэд пустой")?;
+    let next = changed_pad(old, change)?;
+    // Other stems, or the key followed now or no longer: made again.
+    let remake = active && (next.stems != old.stems || (next.key_match == KeyMatch::Off) != (old.key_match == KeyMatch::Off));
+    *slot = Some(next.clone());
     if active {
-        state.engine.sampler(SamplerCmd::Settings { pad, settings });
+        state.engine.sampler(SamplerCmd::Settings { pad, settings: next.settings });
     }
     save(&state.paths.data, &s.banks);
+    if remake {
+        remake_pad(&app, s.generation, pad, next);
+    }
     Ok(changed(&app, &s))
+}
+
+/// Make a pad's sound again (its stems or key changed), on a thread; what
+/// plays carries on in the new one.
+fn remake_pad(app: &AppHandle, generation: u64, pad: usize, file: PadFile) {
+    let app = app.clone();
+    let spawned = thread::Builder::new().name("sampler-remake".into()).spawn(move || {
+        let st = app.state::<AppState>();
+        let track = match decode_sample(Path::new(&file.path)) {
+            Ok(t) => t,
+            Err(e) => return error(&app, format!("{}: {e}", file.name)),
+        };
+        let heard = sampler_prep::heard(&st, &st.engine.snapshot());
+        let (sample, prepared) = sampler_prep::make(track, &file, heard);
+        let mut s = st.sampler.lock().unwrap();
+        let same = s.active_file(pad).is_some_and(|f| f.path == file.path && f.stems == file.stems && f.key_match == file.key_match);
+        if s.generation == generation && same {
+            s.prepared[pad] = Some(prepared);
+            st.engine.sampler(SamplerCmd::Swap { pad, sample });
+            changed(&app, &s);
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("could not start the sampler: {e}");
+    }
+}
+
+/// Find the key of the part of a pad's sample that plays, and keep it.
+#[tauri::command]
+pub async fn sampler_detect_key(app: AppHandle, bank: usize, pad: usize) -> CmdResult<String> {
+    check_pad(pad)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app.state::<AppState>();
+        let (path, settings) = {
+            let mut s = st.sampler.lock().unwrap();
+            let p = s.banks.user(bank)?.pads[pad].as_ref().ok_or("Пэд пустой")?;
+            (p.path.clone(), p.settings)
+        };
+        let t = decode_sample(Path::new(&path))?;
+        let (lo, hi) = settings.span(t.frames());
+        let mono: Vec<f32> = t.copy(lo as usize, hi as usize).as_chunks::<2>().0.iter().map(|[l, r]| 0.5 * (l + r)).collect();
+        let key = dj_engine::analysis::key::detect(&mono, t.sample_rate).ok_or("Тональность не слышна: в сэмпле мало нот")?.name();
+        let mut s = st.sampler.lock().unwrap();
+        if let Some(p) = s.banks.user(bank)?.pads[pad].as_mut().filter(|p| p.path == path) {
+            p.key = Some(key.clone());
+        }
+        save(&st.paths.data, &s.banks);
+        changed(&app, &s);
+        Ok(key)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Playing the pads: goes straight to the audio thread.
@@ -874,15 +1098,39 @@ mod tests {
         let mut b = Banks::default();
         assert!(b.user(0).is_err());
         b.user(1).unwrap().pads[2] = Some(PadFile {
-            path: "/x/a.wav".into(),
-            name: "a".into(),
-            settings: PadSettings { mode: SampleMode::Loop, trigger: Trigger::Hold, volume: 0.5, bpm: Some(124.0), ..PadSettings::default() },
+            color: Some("#ff8800".into()),
+            stems: 0b11110,
+            key: Some("Am".into()),
+            key_match: KeyMatch::Compatible,
+            ..PadFile::new(
+                "/x/a.wav".into(),
+                "a".into(),
+                PadSettings { mode: SampleMode::Loop, trigger: Trigger::Hold, volume: 0.5, bpm: Some(124.0), ..PadSettings::default() },
+            )
         });
         let json = serde_json::to_string(&b).unwrap();
         assert!(json.contains(r#""trigger":"hold""#), "{json}");
         let back: Banks = serde_json::from_str(&json).unwrap();
         assert_eq!(back, b);
         assert!(back.referenced("/x/a.wav"));
+    }
+
+    #[test]
+    fn the_editor_changes_only_what_it_sends() {
+        let p = PadFile::new("/x/a.wav".into(), "a".into(), PadSettings { bpm: Some(120.0), ..PadSettings::default() });
+        let ch = |json: &str| changed_pad(&p, serde_json::from_str(json).unwrap());
+        let n = ch(r##"{"name":"  Труба  ","color":"#FF8800","key":"8a","stems":31,"keyMatch":"exact","follow":"pitched","gainDb":40}"##).unwrap();
+        assert_eq!((n.name.as_str(), n.color.as_deref(), n.key.as_deref()), ("Труба", Some("#ff8800"), Some("Am")));
+        assert_eq!((n.stems, n.key_match, n.settings.follow, n.settings.gain_db), (0, KeyMatch::Exact, Follow::Pitched, 12.0), "every stem is all of it");
+        assert_eq!((n.settings.bpm, n.settings.mode, n.settings.volume), (Some(120.0), SampleMode::Drop, 1.0), "the rest stays");
+        assert_eq!(ch(r#"{"bpm":0}"#).unwrap().settings.bpm, None);
+        assert_eq!(ch(r#"{"stems":1}"#).unwrap().stems, 1);
+        assert_eq!(ch(r#"{"color":""}"#).unwrap().color, None);
+        assert!(ch(r#"{"name":"   "}"#).is_err());
+        assert!(ch(r#"{"color":"red"}"#).is_err());
+        assert!(ch(r#"{"key":"H#"}"#).unwrap_err().contains("тональность"));
+        assert!(ch(r#"{"bpm":900}"#).is_err());
+        assert!(ch(r#"{"start":0.5,"end":0.5}"#).is_err());
     }
 
     #[test]

@@ -73,6 +73,30 @@ impl Stretcher {
     }
 }
 
+/// `input` (interleaved stereo) moved by `semitones`, same length and in
+/// the same place: for a sample put into another key, away from the audio
+/// thread.
+pub fn transpose(input: &[f32], sample_rate: u32, semitones: f64) -> Vec<f32> {
+    let frames = input.len() / CHANNELS;
+    if semitones.abs() < 1e-3 || frames == 0 {
+        return input.to_vec();
+    }
+    let mut s = Stretcher::new(sample_rate as f64);
+    s.set_transpose(2f64.powf(semitones / 12.0) as f32);
+    // What goes in comes out this much later: run past the end, then drop it.
+    let late = s.input_latency() + s.output_latency();
+    let mut padded = input.to_vec();
+    padded.resize((frames + late) * CHANNELS, 0.0);
+    let mut out = vec![0.0; padded.len()];
+    const BLOCK: usize = 1024 * CHANNELS;
+    for (i, o) in padded.chunks(BLOCK).zip(out.chunks_mut(BLOCK)) {
+        s.process(i, o);
+    }
+    out.drain(..late * CHANNELS);
+    out.truncate(frames * CHANNELS);
+    out
+}
+
 impl Drop for Stretcher {
     fn drop(&mut self) {
         unsafe { djs_destroy(self.raw.as_ptr()) }
@@ -122,5 +146,29 @@ mod tests {
         st.process(&input, &mut out);
         let f = frequency(&out[out.len() / 2..], sr);
         assert!((f - 659.3).abs() < 6.0, "{f} Hz");
+    }
+
+    #[test]
+    fn transpose_moves_the_pitch_not_the_time() {
+        let sr = 44100.0;
+        // Silence, then A4 from 0.5 s to 1.5 s, then silence.
+        let input: Vec<f32> = (0..(2.0 * sr) as usize)
+            .flat_map(|i| {
+                let t = i as f64 / sr;
+                let v = if (0.5..1.5).contains(&t) { (t * 440.0 * std::f64::consts::TAU).sin() as f32 * 0.5 } else { 0.0 };
+                [v, v]
+            })
+            .collect();
+        let out = transpose(&input, sr as u32, 12.0);
+        assert_eq!(out.len(), input.len());
+        // An octave up, and still where it was: quiet before and after.
+        let at = |a: f64, b: f64| &out[(a * sr) as usize * 2..(b * sr) as usize * 2];
+        let f = frequency(at(0.7, 1.3), sr);
+        assert!((f - 880.0).abs() < 8.0, "{f} Hz");
+        let level = |a: f64, b: f64| at(a, b).iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(level(0.0, 0.4) < 0.02, "{}", level(0.0, 0.4));
+        assert!(level(0.6, 1.4) > 0.3);
+        assert!(level(1.6, 2.0) < 0.02, "{}", level(1.6, 2.0));
+        assert_eq!(transpose(&input, sr as u32, 0.0), input);
     }
 }

@@ -526,7 +526,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
                 <h3>Выбранная</h3>
                 {z ? (
                   <>
-                    <div className="cl-seg small">
+                    <div className="cl-seg compact">
                       {TOOLS.map((t) => (
                         <button
                           key={t.tool}

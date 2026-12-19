@@ -389,9 +389,9 @@ impl Core {
         self.decks
             .iter()
             .zip(&self.deck_gain)
-            .filter_map(|(d, &g)| d.beat_clock().map(|c| (g, c)))
+            .filter_map(|(d, &g)| d.beat_clock().map(|c| (g, c, d.speed())))
             .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, (beat, per_sec))| Tempo { beat, step: per_sec / self.sr })
+            .map(|(_, (beat, per_sec), speed)| Tempo { beat, step: per_sec / self.sr, speed })
     }
 
     fn render_block(&mut self, n: usize) {

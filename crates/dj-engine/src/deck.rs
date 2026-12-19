@@ -321,6 +321,11 @@ impl Deck {
         Some((g.beat_at(t), g.bpm_at(t) / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
     }
 
+    /// Playback speed from the tempo fader and a pitch bend (1 = as recorded).
+    pub fn speed(&self) -> f64 {
+        (1.0 + self.tempo) * (1.0 + self.bend)
+    }
+
     fn moving(&self) -> bool {
         self.prev_v != 0.0
     }

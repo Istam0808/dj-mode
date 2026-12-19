@@ -26,6 +26,7 @@ import type {
   ScheduleView,
   CleanInfo,
   CleanExported,
+  PadChange,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -45,7 +46,6 @@ import type {
   RecordSettings,
   RemoteView,
   RecordSource,
-  SampleMode,
   SamplerAction,
   SamplerView,
   ScriptError,
@@ -61,7 +61,6 @@ import type {
   TimecodeInfo,
   TimecodeStatus,
   TransitionInfo,
-  Trigger,
   UserPad,
   VideoSettings,
   VideoView,
@@ -533,7 +532,10 @@ export const api = {
   samplerClear(bank: number, pad: number) {
     return invoke<SamplerView>("sampler_clear", { bank, pad });
   },
-  samplerPadSettings(bank: number, pad: number, change: { mode: SampleMode; trigger: Trigger; volume: number; start?: number; end?: number }) {
+  samplerPadSettings(bank: number, pad: number, change: PadChange) {
     return invoke<SamplerView>("sampler_pad_settings", { bank, pad, change });
+  },
+  samplerDetectKey(bank: number, pad: number) {
+    return invoke<string>("sampler_detect_key", { bank, pad });
   },
 };

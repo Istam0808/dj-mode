@@ -47,7 +47,7 @@ pub use timecode::{input_devices, TimecodeConfig, TimecodeDeck, TimecodeInfo, Ti
 pub use color::ColorFx;
 pub use stream::{CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
-pub use sampler::{PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
+pub use sampler::{Follow, PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop};
 pub use track::{Beatgrid, Pin, Track};
 

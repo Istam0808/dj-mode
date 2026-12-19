@@ -158,8 +158,40 @@ export interface PadView {
   /** The part that plays, as fractions of the sample. */
   start: number;
   end: number;
+  /** How it follows the deck heard. */
+  follow: import("./sampleEdit").Follow;
+  /** Level of the sample itself, dB. */
+  gainDb: number;
   /** The file is gone. */
   missing: boolean;
+  color: string | null;
+  /** Stems heard, a bit each (vocal, melody, bass, kick, hihat); 0: all. */
+  stems: number;
+  /** Its key ("Am"). */
+  key: string | null;
+  keyMatch: import("./sampleEdit").KeyMatch;
+  /** Semitones the sound playing now is moved by. */
+  shift: number;
+}
+
+/** What the sample editor changes; what is left out stays. */
+export interface PadChange {
+  mode?: SampleMode;
+  trigger?: Trigger;
+  volume?: number;
+  start?: number;
+  end?: number;
+  follow?: import("./sampleEdit").Follow;
+  gainDb?: number;
+  /** 0: none. */
+  bpm?: number;
+  name?: string;
+  /** "": the sampler's own. */
+  color?: string;
+  stems?: number;
+  /** "": not known. */
+  key?: string;
+  keyMatch?: import("./sampleEdit").KeyMatch;
 }
 
 export interface BankView {

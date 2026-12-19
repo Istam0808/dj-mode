@@ -10,12 +10,12 @@ import {
   SAMPLER_PADS,
   samplerPadDown,
   samplerPadUp,
-  TRIGGERS,
   triggerLabel,
 } from "../lib/sampler";
 import { DECK_NAMES, useStore } from "../lib/store";
-import type { BankView, PadView, SamplerSnapshot } from "../lib/types";
+import type { BankView, SamplerSnapshot } from "../lib/types";
 import { Knob } from "./Knob";
+import { SampleEditor } from "./SampleEditor";
 
 const SAMPLER_COLOR = "#b48cff";
 
@@ -88,7 +88,7 @@ export function Sampler() {
         ))}
       </div>
       {edit != null && bank.pads[edit] && !bank.builtIn && (
-        <PadEditor index={index} pad={edit} p={bank.pads[edit]!} onClose={() => setEdit(null)} />
+        <SampleEditor index={index} pad={edit} p={bank.pads[edit]!} onClose={() => setEdit(null)} />
       )}
     </section>
   );
@@ -200,6 +200,7 @@ function SamplerPad({
   return (
     <button
       className={cls}
+      style={p?.color ? ({ "--sampler": p.color } as React.CSSProperties) : undefined}
       data-sampler-pad={pad}
       title={help}
       onPointerDown={(e) => {
@@ -357,162 +358,6 @@ function BankPicker({ banks, active }: { banks: BankView[]; active: number }) {
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function PadEditor({ index, pad, p, onClose }: { index: number; pad: number; p: PadView; onClose(): void }) {
-  const notify = useStore((s) => s.notify);
-  const box = useRef<HTMLDivElement>(null);
-  const [volume, setVolume] = useState(p.volume);
-  useOutside(true, box, onClose);
-  const change = (patch: Partial<Pick<PadView, "mode" | "trigger" | "volume" | "start" | "end">>) => {
-    api.samplerPadSettings(index, pad, { mode: p.mode, trigger: p.trigger, volume, ...patch }).catch((e) => notify(String(e)));
-  };
-  return (
-    <div className="pad-editor" ref={box} role="dialog" aria-label={`Пэд ${pad + 1}`}>
-      <div className="pad-editor-head">
-        <span title={p.name}>
-          {pad + 1}. {p.name}
-        </span>
-        <button onClick={onClose} aria-label="Закрыть">
-          ✕
-        </button>
-      </div>
-      <div className="pad-editor-row">
-        <span>РЕЖИМ</span>
-        <div className="seg">
-          {MODES.map((m) => (
-            <button key={m.id} className={p.mode === m.id ? "on" : ""} onClick={() => change({ mode: m.id })} title={m.help}>
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="pad-editor-row">
-        <span>ЗАПУСК</span>
-        <div className="seg seg-2">
-          {TRIGGERS.map((t) => (
-            <button key={t.id} className={p.trigger === t.id ? "on" : ""} onClick={() => change({ trigger: t.id })} title={t.help}>
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="pad-editor-row">
-        <span>ГРОМК.</span>
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.01}
-          value={volume}
-          onChange={(e) => {
-            const v = Number(e.currentTarget.value);
-            setVolume(v);
-            change({ volume: v });
-          }}
-          aria-label="Громкость пэда"
-        />
-        <span className="pad-editor-num">{Math.round(volume * 100)}%</span>
-      </div>
-      <TrimEditor index={index} pad={pad} p={p} onTrim={(start, end) => change({ start, end })} />
-      <div className="pad-editor-foot">
-        <button
-          onClick={() => {
-            onClose();
-            void chooseFile(index, pad);
-          }}
-        >
-          ДРУГОЙ ФАЙЛ…
-        </button>
-        <button
-          className="danger"
-          onClick={() => {
-            onClose();
-            api.samplerClear(index, pad).catch((e) => notify(String(e)));
-          }}
-        >
-          ОЧИСТИТЬ
-        </button>
-      </div>
-    </div>
-  );
-}
-
-const TRIM_POINTS = 240;
-
-/** The sample's waveform with two handles: the part between them plays. */
-function TrimEditor({ index, pad, p, onTrim }: { index: number; pad: number; p: PadView; onTrim(start: number, end: number): void }) {
-  const [peaks, setPeaks] = useState<number[] | null>(null);
-  const [range, setRange] = useState<[number, number]>([p.start, p.end]);
-  const drag = useRef<0 | 1 | null>(null);
-  const area = useRef<HTMLDivElement>(null);
-  useEffect(() => setRange([p.start, p.end]), [p.start, p.end]);
-  useEffect(() => {
-    let live = true;
-    api.samplerPeaks(index, pad, TRIM_POINTS).then(
-      (v) => live && setPeaks(v),
-      () => live && setPeaks([]),
-    );
-    return () => {
-      live = false;
-    };
-  }, [index, pad, p.name]);
-
-  const at = (e: React.PointerEvent) => {
-    const r = area.current!.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-  };
-  const move = (e: React.PointerEvent) => {
-    if (drag.current == null) return;
-    const x = at(e);
-    const MIN = 0.01;
-    setRange(([a, b]) => (drag.current === 0 ? [Math.min(x, b - MIN), b] : [a, Math.max(x, a + MIN)]));
-  };
-  const done = () => {
-    if (drag.current == null) return;
-    drag.current = null;
-    if (range[0] !== p.start || range[1] !== p.end) onTrim(range[0], range[1]);
-  };
-  const [a, b] = range;
-  const max = Math.max(1e-3, ...(peaks ?? []));
-  return (
-    <div className="pad-editor-row pad-trim-row">
-      <span>ОБРЕЗКА</span>
-      <div
-        className="pad-trim"
-        ref={area}
-        onPointerDown={(e) => {
-          const x = at(e);
-          drag.current = Math.abs(x - a) <= Math.abs(x - b) ? 0 : 1;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          move(e);
-        }}
-        onPointerMove={move}
-        onPointerUp={done}
-        onPointerCancel={done}
-        onDoubleClick={() => {
-          setRange([0, 1]);
-          onTrim(0, 1);
-        }}
-        title="Тяните края: играет только кусок между ними. Двойной клик — весь сэмпл"
-        role="group"
-        aria-label="Обрезка сэмпла"
-      >
-        {peaks?.length ? (
-          <svg viewBox={`0 0 ${peaks.length} 2`} preserveAspectRatio="none" aria-hidden="true">
-            <path d={peaks.map((v, i) => `M${i + 0.5} ${1 - v / max} V${1 + v / max}`).join("")} />
-          </svg>
-        ) : (
-          <span className="pad-trim-empty">{peaks ? "нет волны" : "…"}</span>
-        )}
-        <div className="pad-trim-out" style={{ left: 0, width: `${a * 100}%` }} />
-        <div className="pad-trim-out" style={{ left: `${b * 100}%`, right: 0 }} />
-        <div className="pad-trim-handle" style={{ left: `${a * 100}%` }} />
-        <div className="pad-trim-handle" style={{ left: `${b * 100}%` }} />
-      </div>
-      <span className="pad-editor-num">{Math.round((b - a) * 100)}%</span>
     </div>
   );
 }

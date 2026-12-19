@@ -60,6 +60,28 @@ pub struct PadSettings {
     pub start: f32,
     #[serde(default = "whole")]
     pub end: f32,
+    /// How it follows the deck heard loudest.
+    #[serde(default)]
+    pub follow: Follow,
+    /// Level of the sample itself, dB (-24 … +12), on top of the volume.
+    #[serde(default)]
+    pub gain_db: f32,
+}
+
+/// How a sample follows the playing deck (the one heard loudest).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Follow {
+    /// At its own speed.
+    Flat,
+    /// At the deck's speed: faster and higher with its tempo fader.
+    Pitched,
+    /// A loop with a tempo: starts on the deck's beat at its tempo, then
+    /// runs free.
+    SyncStart,
+    /// A loop with a tempo: kept on the deck's beat all along.
+    #[default]
+    SyncLock,
 }
 
 fn whole() -> f32 {
@@ -68,11 +90,36 @@ fn whole() -> f32 {
 
 impl Default for PadSettings {
     fn default() -> Self {
-        PadSettings { mode: SampleMode::Drop, trigger: Trigger::Stutter, volume: 1.0, bpm: None, start: 0.0, end: 1.0 }
+        PadSettings {
+            mode: SampleMode::Drop,
+            trigger: Trigger::Stutter,
+            volume: 1.0,
+            bpm: None,
+            start: 0.0,
+            end: 1.0,
+            follow: Follow::default(),
+            gain_db: 0.0,
+        }
     }
 }
 
 impl PadSettings {
+    /// How it really follows the deck: a one-shot only at its own speed
+    /// or the deck's, and a loop locks to the beat only with a tempo.
+    pub fn following(&self) -> Follow {
+        match (self.mode, self.follow, self.bpm) {
+            (SampleMode::Drop, Follow::Pitched, _) => Follow::Pitched,
+            (SampleMode::Drop, _, _) => Follow::Flat,
+            (SampleMode::Loop, Follow::SyncStart | Follow::SyncLock, None) => Follow::Flat,
+            (SampleMode::Loop, f, _) => f,
+        }
+    }
+
+    /// Its loudness: volume (fader law) and gain.
+    pub fn level(&self) -> f32 {
+        gain(self.volume) * 10f32.powf(self.gain_db / 20.0)
+    }
+
     /// The trimmed part of a sample `frames` long, in frames.
     pub fn span(&self, frames: usize) -> (f64, f64) {
         let f = frames as f64;
@@ -87,6 +134,9 @@ pub enum SamplerCmd {
     /// fades out.
     Load { pad: usize, sample: Option<Arc<Track>>, settings: PadSettings },
     Settings { pad: usize, settings: PadSettings },
+    /// Give a pad another version of its sample, as long (stems or key
+    /// changed): what plays carries on in the new one from the same place.
+    Swap { pad: usize, sample: Arc<Track> },
     PadDown(usize),
     PadUp(usize),
     Stop(usize),
@@ -106,6 +156,8 @@ pub(crate) struct Tempo {
     pub beat: f64,
     /// Beats per output frame.
     pub step: f64,
+    /// Its playback speed (1 = as recorded).
+    pub speed: f64,
 }
 
 /// Tempo of a loop sample from its length alone: the number of beats (a
@@ -134,6 +186,7 @@ struct Voice {
     /// Stays alive while silent (an unmute sample between presses).
     keep: bool,
     looping: bool,
+    follow: Follow,
     /// Sample frames per beat, for a loop that follows the deck.
     beat_frames: f64,
     /// Speed when not following a deck, relative to the sample's own.
@@ -154,8 +207,8 @@ impl Voice {
         }
         let n = out.len() / 2;
         let own = self.sample.sample_rate as f64 / out_sr as f64;
-        let step = match tempo {
-            Some(t) if self.beat_frames > 0.0 => {
+        let step = match (self.follow, tempo) {
+            (Follow::SyncLock, Some(t)) if self.beat_frames > 0.0 => {
                 // Follow the deck, easing back onto its beat.
                 let mut err = (t.beat - (self.pos - lo) / self.beat_frames).rem_euclid(1.0);
                 if err > 0.5 {
@@ -167,6 +220,15 @@ impl Voice {
                 self.rate = s / own;
                 s
             }
+            (Follow::SyncStart, Some(t)) if self.beat_frames > 0.0 => {
+                self.rate = self.beat_frames * t.step / own;
+                own * self.rate
+            }
+            (Follow::Pitched, Some(t)) => {
+                self.rate = t.speed;
+                own * self.rate
+            }
+            // No deck to follow: on at the last speed.
             _ => own * self.rate,
         };
         let up = 1.0 / (FADE_IN_SECS * out_sr);
@@ -260,6 +322,10 @@ impl Sampler {
                 let s = sanitize(settings);
                 if let Some(v) = &mut p.voice {
                     v.looping = s.mode == SampleMode::Loop;
+                    v.follow = s.following();
+                    if v.follow == Follow::Flat {
+                        v.rate = 1.0;
+                    }
                     let (lo, hi) = s.span(v.sample.frames());
                     v.lo = lo;
                     v.hi = hi;
@@ -271,14 +337,17 @@ impl Sampler {
                         v.target = 1.0;
                     }
                 }
+                let synced = matches!(s.following(), Follow::SyncStart | Follow::SyncLock);
                 let relock = p.settings.mode != s.mode
                     || p.settings.bpm != s.bpm
+                    || (synced && p.settings.following() != s.following())
                     || (s.mode == SampleMode::Loop && (p.settings.start, p.settings.end) != (s.start, s.end));
                 p.settings = s;
                 if relock && p.voice.is_some() {
                     self.start(pad, tempo, trash);
                 }
             }
+            SamplerCmd::Swap { pad, sample } if pad < SAMPLER_PADS => self.swap(pad, sample, trash),
             SamplerCmd::PadDown(pad) if pad < SAMPLER_PADS => {
                 let p = &mut self.pads[pad];
                 match p.settings.trigger {
@@ -324,16 +393,21 @@ impl Sampler {
         let Some(sample) = &p.sample else { return };
         let s = p.settings;
         let looping = s.mode == SampleMode::Loop;
+        let follow = s.following();
         let (lo, hi) = s.span(sample.frames());
         let (mut beat_frames, mut pos) = (0.0, lo);
         if let (true, Some(bpm)) = (looping, s.bpm) {
             let secs = (hi - lo) / sample.sample_rate.max(1) as f64;
             let beats = (secs * bpm / 60.0).round().max(1.0);
             beat_frames = (hi - lo) / beats;
-            if let Some(t) = tempo {
+            if let (Follow::SyncStart | Follow::SyncLock, Some(t)) = (follow, tempo) {
                 pos = lo + t.beat.rem_euclid(beats) * beat_frames;
             }
         }
+        let rate = match (follow, tempo) {
+            (Follow::Pitched, Some(t)) => t.speed,
+            _ => 1.0,
+        };
         p.voice = Some(Voice {
             sample: sample.clone(),
             pos,
@@ -343,10 +417,41 @@ impl Sampler {
             target: 1.0,
             keep: s.trigger == Trigger::Unmute,
             looping,
+            follow,
             beat_frames,
-            rate: 1.0,
-            vol: gain(s.volume),
+            rate,
+            vol: s.level(),
         });
+    }
+
+    /// The pad's sample replaced by a version as long; a voice playing it
+    /// goes on in the new one from where it was, crossfading.
+    fn swap(&mut self, pad: usize, sample: Arc<Track>, trash: &mut impl FnMut(Arc<Track>)) {
+        let p = &mut self.pads[pad];
+        let Some(old) = p.sample.replace(sample.clone()) else {
+            p.sample = None;
+            return trash(sample);
+        };
+        trash(old);
+        let next = p.voice.as_ref().filter(|v| v.sample.frames() == sample.frames()).map(|v| Voice {
+            sample: sample.clone(),
+            pos: v.pos,
+            lo: v.lo,
+            hi: v.hi,
+            gain: 0.0,
+            target: v.target,
+            keep: v.keep,
+            looping: v.looping,
+            follow: v.follow,
+            beat_frames: v.beat_frames,
+            rate: v.rate,
+            vol: v.vol,
+        });
+        trash(sample);
+        if let Some(next) = next {
+            self.release(pad, trash);
+            self.pads[pad].voice = Some(next);
+        }
     }
 
     /// Fade out what pad `pad` is playing.
@@ -385,7 +490,7 @@ impl Sampler {
         for p in &mut self.pads {
             if let Some(v) = &mut p.voice {
                 any = true;
-                if !v.render(mix, self.sr, gain(p.settings.volume), tempo) {
+                if !v.render(mix, self.sr, p.settings.level(), tempo) {
                     if let Some(v) = p.voice.take() {
                         trash(v.sample);
                     }
@@ -467,6 +572,7 @@ impl Sampler {
 fn sanitize(mut s: PadSettings) -> PadSettings {
     s.volume = if s.volume.is_finite() { s.volume.clamp(0.0, 1.0) } else { 1.0 };
     s.bpm = s.bpm.filter(|b| b.is_finite() && (20.0..=400.0).contains(b));
+    s.gain_db = if s.gain_db.is_finite() { s.gain_db.clamp(-24.0, 12.0) } else { 0.0 };
     let fin = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
     s.start = fin(s.start, 0.0);
     s.end = fin(s.end, 1.0);
@@ -610,7 +716,7 @@ mod tests {
         let mut r = Rig::new();
         let s = PadSettings { bpm: Some(120.0), ..settings(SampleMode::Loop, Trigger::OnOff) };
         r.load(0, ramp(2.0), s);
-        let tempo = Tempo { beat: 2.5, step: 150.0 / 60.0 / SR };
+        let tempo = Tempo { beat: 2.5, step: 150.0 / 60.0 / SR, speed: 1.0 };
         r.cmd_at(SamplerCmd::PadDown(0), Some(tempo));
         let (l, _) = r.run(0.4, Some(tempo));
         // 0.4 s later the deck is at beat 3.5: 7/8 through the loop.
@@ -626,13 +732,60 @@ mod tests {
         let s = PadSettings { bpm: Some(120.0), ..settings(SampleMode::Loop, Trigger::OnOff) };
         r.load(0, ramp(2.0), s);
         let step = 120.0 / 60.0 / SR;
-        r.cmd_at(SamplerCmd::PadDown(0), Some(Tempo { beat: 0.0, step }));
-        let (l, _) = r.run(3.0, Some(Tempo { beat: 0.25, step }));
+        r.cmd_at(SamplerCmd::PadDown(0), Some(Tempo { beat: 0.0, step, speed: 1.0 }));
+        let (l, _) = r.run(3.0, Some(Tempo { beat: 0.25, step, speed: 1.0 }));
         let max_jump = l.windows(2).skip(200).map(|w| (w[1] - w[0]).abs()).filter(|d| *d < 0.1).fold(0.0, f32::max); // (the ramp's own seam aside)
         assert!(max_jump < 2e-5 * 1.1, "{max_jump}");
         // Deck at beat 0.25 + 6 = 6.25 → 2.25 beats into the loop.
         let last = l[l.len() - 1];
         assert!((last - 2.25 / 4.0).abs() < 0.003, "{last}");
+    }
+
+    #[test]
+    fn pitched_follows_the_deck_speed_and_sync_start_runs_free() {
+        // A one-shot, pitched, against a deck at +25 %: 0.4 s in, it is
+        // half a second into the sample.
+        let mut r = Rig::new();
+        let s = PadSettings { follow: Follow::Pitched, ..PadSettings::default() };
+        r.load(0, ramp(1.0), s);
+        let tempo = Tempo { beat: 0.0, step: 150.0 / 60.0 / SR, speed: 1.25 };
+        r.cmd_at(SamplerCmd::PadDown(0), Some(tempo));
+        let (l, _) = r.run(0.4, Some(tempo));
+        assert!((l[l.len() - 1] - 0.5).abs() < 0.003, "{}", l[l.len() - 1]);
+        // Flat (and a one-shot set to sync): its own speed.
+        r.load(1, ramp(1.0), PadSettings { follow: Follow::SyncLock, ..PadSettings::default() });
+        r.cmd_at(SamplerCmd::PadDown(1), Some(tempo));
+        r.cmd(SamplerCmd::Stop(0));
+        let (l, _) = r.run(0.4, Some(tempo));
+        assert!((l[l.len() - 1] - 0.4).abs() < 0.003, "{}", l[l.len() - 1]);
+
+        // Sync start: on the deck's beat at first, but a quarter beat off
+        // later it stays off (sync lock would catch up).
+        let mut r = Rig::new();
+        let s = PadSettings { bpm: Some(120.0), follow: Follow::SyncStart, ..settings(SampleMode::Loop, Trigger::OnOff) };
+        r.load(0, ramp(2.0), s);
+        let step = 120.0 / 60.0 / SR;
+        r.cmd_at(SamplerCmd::PadDown(0), Some(Tempo { beat: 1.0, step, speed: 1.0 }));
+        let (l, _) = r.run(1.0, Some(Tempo { beat: 1.25, step, speed: 1.0 }));
+        // Started at beat 1 (a quarter in), 2 beats later: 3/4 through.
+        assert!((l[l.len() - 1] - 0.75).abs() < 0.003, "{}", l[l.len() - 1]);
+    }
+
+    #[test]
+    fn a_swapped_sample_carries_on_from_the_same_place() {
+        let mut r = Rig::new();
+        r.load(0, ramp(1.0), PadSettings { gain_db: -6.0, ..PadSettings::default() });
+        r.cmd(SamplerCmd::PadDown(0));
+        r.run(0.3, None);
+        // Same length, right channel 0.5 instead of 0.25.
+        let n = SR as usize;
+        let other = Arc::new(Track::new(SR as u32, (0..n).flat_map(|i| [i as f32 / n as f32, 0.5]).collect()));
+        r.cmd(SamplerCmd::Swap { pad: 0, sample: other });
+        let (l, right) = r.run(0.1, None);
+        assert!((l[l.len() - 1] - 0.4 * 0.501).abs() < 0.003, "on from 0.3 s: {}", l[l.len() - 1]);
+        // Gain -6 dB: half the level; the new version is heard.
+        assert!((right[right.len() - 1] - 0.5 * 0.501).abs() < 0.003, "{}", right[right.len() - 1]);
+        assert!(r.playing(0));
     }
 
     #[test]

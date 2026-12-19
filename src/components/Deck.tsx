@@ -430,7 +430,7 @@ function SamplerPads({ deck }: { deck: number }) {
           <button
             key={i}
             className={`pad sampler-pad ${p ? "set" : ""} ${playing[i] ? "on" : ""} ${rec ? "rec" : ""}`}
-            style={p ? ({ "--pad": "#b48cff" } as React.CSSProperties) : undefined}
+            style={p ? ({ "--pad": p.color ?? "#b48cff" } as React.CSSProperties) : undefined}
             {...padHandlers(deck, "sampler", i)}
             title={p ? `${p.name} (Shift — стоп)` : emptyPadHelp(bank?.builtIn ?? true, deck)}
           >

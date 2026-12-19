@@ -21,6 +21,7 @@ mod remote;
 mod presets;
 mod recorder;
 mod sampler;
+mod sampler_prep;
 mod sandbox;
 mod schedule;
 mod settings;
@@ -223,6 +224,7 @@ pub fn run() {
                 automix::tick(&handle, &snapshot);
                 karaoke::tick(&handle, &snapshot);
                 schedule::tick(&handle, &snapshot);
+                sampler_prep::tick(&handle, &snapshot);
                 video::tick(&handle, &snapshot);
                 control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
@@ -323,6 +325,7 @@ pub fn run() {
             sampler::sampler_record,
             sampler::sampler_clear,
             sampler::sampler_pad_settings,
+            sampler::sampler_detect_key,
             sampler::sampler_action,
             presets::fx_presets,
             presets::set_fx_presets,
