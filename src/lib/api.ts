@@ -465,8 +465,11 @@ export const api = {
     return invoke<Picks>("suggest_tracks", { reference, exclude, mood });
   },
   /** Similar tracks from the open catalogue. */
-  suggestOnline(artist: string, title: string, bpm: number | null) {
-    return invoke<OnlineTracks>("suggest_online", { artist, title, bpm });
+  /** Similar tracks from the open catalogue, ordered by how well tempo
+   * and key (as the deck is heard) match; `previews`: tempo and key heard
+   * from the catalogue's 30-second previews (progress: "online-progress"). */
+  suggestOnline(artist: string, title: string, bpm: number | null, camelot: string | null = null, previews = true) {
+    return invoke<OnlineTracks>("suggest_online", { artist, title, bpm, camelot, previews });
   },
   /** Open a YouTube or catalogue page in the browser. */
   openLink(url: string) {

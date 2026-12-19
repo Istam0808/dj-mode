@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "./lib/api";
 import { installControlUi } from "./lib/controlUi";
 import { installKeyboard } from "./lib/keyboard";
+import { startPicks } from "./lib/picks";
 import { dropOnSamplerPad } from "./lib/sampler";
 import { startBridge, useStore } from "./lib/store";
 import { startVideoFeed } from "./video/feed";
@@ -77,7 +78,12 @@ export default function App() {
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
     startVideoFeed().catch((e) => console.error(e));
-    return installKeyboard();
+    const stopPicks = startPicks();
+    const stopKeys = installKeyboard();
+    return () => {
+      stopPicks();
+      stopKeys();
+    };
   }, []);
   useEffect(() => {
     let cancelled = false;

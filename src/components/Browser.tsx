@@ -16,6 +16,7 @@ import { KaraokePanel } from "./KaraokePanel";
 import { SuggestPanel } from "./SuggestPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { SearchLink } from "./LinkCard";
+import { NextBar } from "./NextBar";
 import { parseLink } from "../lib/links";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -359,6 +360,7 @@ export function Browser() {
             <span className="tracks-count">{tracksLabel(rows.length)}</span>
           </div>
           {isAutomix && <AutomixBar queued={rows.length} />}
+          {!isAutomix && <NextBar />}
           {searchLink && <SearchLink text={search} onStart={() => useStore.setState({ search: "" })} />}
           <div className="tracks-head">
             {ordered && (

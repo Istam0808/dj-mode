@@ -5724,8 +5724,9 @@ html.video-window #root {
 
 .sg-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  gap: 4px 10px;
   margin: 14px 2px 6px;
   font-weight: 700;
   font-size: 12px;
@@ -5746,6 +5747,7 @@ html.video-window #root {
   display: flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   color: var(--muted);
   font-weight: 400;
   text-transform: none;
@@ -5784,7 +5786,7 @@ html.video-window #root {
 }
 
 .sg-row.web {
-  grid-template-columns: 34px minmax(140px, 2.2fr) 70px minmax(200px, auto);
+  grid-template-columns: 34px 34px minmax(140px, 2.2fr) 70px 56px minmax(220px, auto);
 }
 
 .sg-score {
@@ -6951,4 +6953,165 @@ html.video-window #root {
 /* Room for the downloads pill under the last folder. */
 .app:has(.dl-pill) .folders {
   padding-bottom: 40px;
+}
+
+/* ---- next tracks, over the library ---- */
+.next-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 11.5px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.next-label {
+  color: var(--muted);
+  flex: none;
+}
+
+.next-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+}
+
+.next-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 200px;
+  padding: 0 8px 0 3px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.next-chip:hover:not(:disabled) {
+  border-color: var(--dim);
+}
+
+.next-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.next-chip.web {
+  border-style: dashed;
+}
+
+.next-score {
+  flex: none;
+  min-width: 22px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 8px;
+  text-align: center;
+  font-family: var(--font-num);
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--line);
+}
+
+.next-score.good {
+  background: rgba(62, 224, 143, 0.2);
+  color: var(--green);
+}
+
+.next-score.ok {
+  background: rgba(255, 194, 61, 0.16);
+  color: var(--yellow);
+}
+
+.next-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.next-num {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 10.5px;
+}
+
+.next-num.match {
+  color: var(--green);
+}
+
+.next-dl {
+  flex: none;
+  color: var(--green);
+  font-weight: 600;
+}
+
+.next-all,
+.next-x {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.next-all {
+  margin-left: 2px;
+}
+
+.next-all:hover,
+.next-x:hover {
+  color: var(--text);
+}
+
+.list-count {
+  margin-left: auto;
+  color: var(--dim);
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.sg-pulse {
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  animation: sg-pulse 1.2s ease-in-out infinite;
+  flex: none;
+}
+
+@keyframes sg-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.sg-dl-deck {
+  margin-left: 4px;
+}
+
+.sg-dl-deck.replaces {
+  color: var(--yellow);
+}
+
+.sg-fix {
+  display: block;
+  color: var(--yellow);
 }

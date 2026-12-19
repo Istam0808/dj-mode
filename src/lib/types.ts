@@ -875,6 +875,16 @@ export interface WebTrack {
   youtube: string;
   /** The library's copy, when there is one. */
   have: string | null;
+  key: string | null;
+  camelot: string | null;
+  /** Tempo and key were heard from the catalogue's 30-second preview. */
+  heard: boolean;
+  /** How its key sits against the deck's. */
+  keyMatch: KeyMatch | null;
+  /** Semitones of Key Match that make clashing keys mix. */
+  keyFix: number | null;
+  /** How well it would go next, 0–100. */
+  fit: number;
 }
 
 export interface OnlineTracks {

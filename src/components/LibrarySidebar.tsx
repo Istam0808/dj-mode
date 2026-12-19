@@ -8,6 +8,7 @@ import { decades, genres, parseRule, SMART, EMPTY_RULE } from "../lib/filters";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
 import { ImportDialog } from "./ImportDialog";
+import { usePicks } from "../lib/picks";
 
 function same(a: Source, b: Source): boolean {
   if (a.kind !== b.kind) return false;
@@ -55,6 +56,13 @@ export function LibrarySidebar() {
   const scanning = useStore((s) => s.scanning);
   const dragging = useStore((s) => s.drag != null);
   const openSource = useStore((s) => s.openSource);
+  const picksLead = usePicks((s) => s.lead);
+  const picksSearching = usePicks((s) => s.lead != null && !!s.online[s.lead]?.loading);
+  const picksCount = usePicks((s) => {
+    const web = s.lead != null ? (s.online[s.lead]?.data?.tracks.length ?? 0) : 0;
+    if (!s.localCount && !web) return null;
+    return web ? `${s.localCount} · ${web}` : String(s.localCount);
+  });
   const [editing, setEditing] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -274,11 +282,17 @@ export function LibrarySidebar() {
 
       <button
         className={`folder list-item suggest ${source.kind === "suggest" ? "on" : ""}`}
-        onClick={() => openSource({ kind: "suggest", deck: source.kind === "suggest" ? source.deck : 0 })}
+        onClick={() => openSource({ kind: "suggest", deck: source.kind === "suggest" ? source.deck : (picksLead ?? 0) })}
         title="Что поставить следующим: подходящие треки из библиотеки и похожие из интернета"
       >
         <span className="folder-icon">⇄</span>
         <span className="list-name">Подбор переходов</span>
+        {picksSearching && <span className="sg-pulse" title="Ищу похожие в интернете…" />}
+        {picksCount && (
+          <span className="list-count" title={`К треку на деке: ${picksCount.replace(" · ", " в библиотеке, ")}${picksCount.includes("·") ? " в интернете" : " в библиотеке"}`}>
+            {picksCount}
+          </span>
+        )}
       </button>
 
       <div className="side-head">

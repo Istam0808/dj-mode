@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { download, useDownloads } from "../lib/downloads";
+import { download, songLabel, useDownloads } from "../lib/downloads";
 import { formatBpm, formatTime, pitchSemitones, shiftedKey } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, shownDecks, useStore } from "../lib/store";
+import { retryOnline, setPicksSetting, unwantOnline, usePicks, wantOnline } from "../lib/picks";
 import { heardBpm, KEY_MATCH, scoreGrade, shiftLabel } from "../lib/suggest";
-import type { DownloadTools, Mood, OnlineTracks, Picks, WebTrack } from "../lib/types";
+import type { DownloadTools, Mood, Picks, WebTrack } from "../lib/types";
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
 
@@ -17,10 +19,13 @@ const MOODS: { id: Mood; label: string; title: string }[] = [
 ];
 
 const MOOD_KEY = "djmode.suggest.mood";
-const WEB_KEY = "djmode.suggest.web";
 
-/** Catalogue answers, had or on the way, by "artist|title". */
-const webCache = new Map<string, Promise<OnlineTracks>>();
+const HEARD = "Темп и тональность — по 30-секундному отрывку из каталога";
+
+/** A key shift as Key Match would make it: "тон +1". */
+function keyFixLabel(fix: number): string {
+  return `тон ${fix > 0 ? "+" : "−"}${Math.abs(fix)}`;
+}
 
 /** Load onto a deck other than the one mixed from, that is not playing. */
 function loadElsewhere(from: number, path: string) {
@@ -44,12 +49,14 @@ export function SuggestPanel({ deck }: { deck: number }) {
   const semitones = useStore((s) => pitchSemitones(s.status?.decks[deck]));
   const jobs = useDownloads((s) => s.jobs);
   const [mood, setMood] = useState<Mood>(() => (localStorage.getItem(MOOD_KEY) as Mood) || "keep");
-  const [webOn, setWebOn] = useState(() => localStorage.getItem(WEB_KEY) !== "0");
+  const webOn = usePicks((s) => s.web);
+  const previewsOn = usePicks((s) => s.previews);
+  const showNext = usePicks((s) => s.showNext);
+  const web = usePicks((s) => s.online[deck]) ?? null;
+  const playing = useStore(useShallow((s) => s.status?.decks.map((d) => !!d?.playing) ?? []));
   const [picks, setPicks] = useState<Picks | null>(null);
-  const [web, setWeb] = useState<{ key: string; data?: OnlineTracks; error?: string } | null>(null);
   const [tools, setTools] = useState<DownloadTools | null>(null);
   const [sounds, setSounds] = useState(0);
-  const [retry, setRetry] = useState(0);
 
   const info = decks[deck];
   const meta = info?.meta ?? null;
@@ -85,23 +92,14 @@ export function SuggestPanel({ deck }: { deck: number }) {
     };
   }, [path, bpm, camelot, mood, exclude, library, sounds]);
 
-  // The catalogue: once per song (the answers are kept).
-  const webKey = meta && (meta.artist || meta.title) ? `${meta.artist}|${meta.title}` : "";
+  // The catalogue, worked out in the background (picks.ts): this panel
+  // wants this deck's answer while it is open.
+  const webKey = meta && (meta.artist || meta.title) ? `${meta.artist.trim()}|${meta.title.trim()}` : "";
   useEffect(() => {
-    if (!webOn || !webKey || !meta) return;
-    let answer = webCache.get(webKey);
-    if (!answer) {
-      answer = api.suggestOnline(meta.artist, meta.title, info?.bpm ?? null);
-      webCache.set(webKey, answer);
-      // A failure is not kept: "Ещё раз" asks again.
-      answer.catch(() => webCache.delete(webKey));
-    }
-    setWeb({ key: webKey });
-    answer.then(
-      (data) => setWeb((w) => (w?.key === webKey ? { key: webKey, data } : w)),
-      (e) => setWeb((w) => (w?.key === webKey ? { key: webKey, error: String(e) } : w)),
-    );
-  }, [webOn, webKey, retry]);
+    wantOnline(deck);
+    return () => unwantOnline(deck);
+  }, [deck, webKey, webOn, previewsOn]);
+  const webNow = web && web.key === webKey ? web : null;
 
   // A download that finished is in the library now.
   const libraryPaths = useMemo(() => new Set(library.tracks.map((t) => t.path)), [library]);
@@ -110,10 +108,7 @@ export function SuggestPanel({ deck }: { deck: number }) {
     setMood(m);
     localStorage.setItem(MOOD_KEY, m);
   };
-  const setWebKept = (on: boolean) => {
-    setWebOn(on);
-    localStorage.setItem(WEB_KEY, on ? "1" : "0");
-  };
+  const setWebKept = (on: boolean) => setPicksSetting("web", on);
   const chooseFolder = async () => {
     const dir = await open({ directory: true, multiple: false, title: "Куда скачивать треки" });
     if (typeof dir === "string") api.downloadFolder(dir).then(setTools, fail);
@@ -153,15 +148,34 @@ export function SuggestPanel({ deck }: { deck: number }) {
         </span>
       );
     }
+    const tip = (d: number) => {
+      const on = decks[d]?.meta;
+      if (playing[d]) return `${DECK_NAMES[d]} играет`;
+      return `Скачать с YouTube и поставить на деку ${DECK_NAMES[d]}${on ? ` — заменит «${on.title || songLabel(on)}»` : ""}`;
+    };
     return (
-      <button
-        className="small sg-dl"
-        disabled={!tools?.ytdlp}
-        title={tools?.ytdlp ? `Скачать с YouTube в «${tools.folder}» и добавить в библиотеку` : "Для скачивания нужна программа yt-dlp"}
-        onClick={() => download(t, fail)}
-      >
-        {job?.state === "error" ? "⟳ Ещё раз" : "⬇ Скачать"}
-      </button>
+      <>
+        {targets.map((d) => (
+          <button
+            key={d}
+            className={`small sg-dl-deck ${decks[d]?.meta ? "replaces" : ""}`}
+            style={{ "--deck": DECK_COLORS[d] } as React.CSSProperties}
+            disabled={!tools?.ytdlp || playing[d]}
+            title={tools?.ytdlp ? tip(d) : "Для скачивания нужна программа yt-dlp"}
+            onClick={() => download(t, fail, d)}
+          >
+            ⬇ {DECK_NAMES[d]}
+          </button>
+        ))}
+        <button
+          className="small sg-dl"
+          disabled={!tools?.ytdlp}
+          title={tools?.ytdlp ? `Скачать с YouTube в «${tools.folder}» и добавить в библиотеку` : "Для скачивания нужна программа yt-dlp"}
+          onClick={() => download(t, fail)}
+        >
+          {job?.state === "error" ? "⟳ Ещё раз" : "⬇"}
+        </button>
+      </>
     );
   };
 
@@ -273,11 +287,25 @@ export function SuggestPanel({ deck }: { deck: number }) {
 
           <div className="sg-head">
             <span>В интернете</span>
-            <label className="sg-check" title="Спрашивать открытый каталог Deezer о похожих треках: туда уходят артист и название">
+            <label
+              className="sg-check"
+              title="Спрашивать открытый каталог Deezer о похожих треках: туда уходят артист и название; когда трек заиграл, поиск запускается сам"
+            >
               <input type="checkbox" checked={webOn} onChange={(e) => setWebKept(e.target.checked)} />
               искать похожие
             </label>
-            {web?.data && <span className="hint">похожие на {web.data.artist}, ближе по темпу — выше</span>}
+            <label
+              className="sg-check"
+              title="Скачивать 30-секундные отрывки с сервера Deezer, чтобы узнать темп и тональность: около 7 МБ на новый трек"
+            >
+              <input type="checkbox" checked={previewsOn} disabled={!webOn} onChange={(e) => setPicksSetting("previews", e.target.checked)} />
+              тон по отрывкам
+            </label>
+            <label className="sg-check" title="Строка «Дальше» над списком треков: лучшие варианты к играющему треку">
+              <input type="checkbox" checked={showNext} onChange={(e) => setPicksSetting("showNext", e.target.checked)} />
+              строка «Дальше»
+            </label>
+            {webNow?.data && <span className="hint">похожие на {webNow.data.artist}: ближе по темпу и тональности — выше</span>}
           </div>
           {webOn && tools && !tools.ytdlp && (
             <div className="sg-note">
@@ -292,22 +320,29 @@ export function SuggestPanel({ deck }: { deck: number }) {
             <p className="hint sg-pad">Выключено: в интернет ничего не уходит</p>
           ) : !webKey ? (
             <p className="hint sg-pad">У трека нет ни артиста, ни названия — искать нечего</p>
-          ) : web?.error ? (
+          ) : webNow?.error ? (
             <p className="hint warn sg-pad">
-              {web.error}{" "}
-              <button
-                className="small"
-                onClick={() => setRetry((n) => n + 1)}
-              >
+              {webNow.error}{" "}
+              <button className="small" onClick={() => retryOnline(deck)}>
                 Ещё раз
               </button>
             </p>
-          ) : !web?.data ? (
-            <p className="hint sg-pad">Спрашиваю каталог…</p>
+          ) : !webNow?.data ? (
+            <p className="hint sg-pad">
+              {webNow?.progress ? `Слушаю отрывки: ${webNow.progress.done} из ${webNow.progress.total}…` : "Спрашиваю каталог…"}
+            </p>
           ) : (
             <div className="sg-list">
-              {web.data.tracks.map((t) => (
+              {webNow.loading && webNow.progress && (
+                <p className="hint sg-pad">
+                  Слушаю отрывки: {webNow.progress.done} из {webNow.progress.total}…
+                </p>
+              )}
+              {webNow.data.tracks.map((t) => (
                 <div key={t.id} className="sg-row web">
+                  <span className={`sg-score ${scoreGrade(t.fit)}`} title="Насколько подходит, из 100: похожесть, темп и тональность">
+                    {t.fit}
+                  </span>
                   {t.cover ? <img className="sg-cover" src={t.cover} alt="" loading="lazy" /> : <span className="sg-cover" />}
                   <span className="sg-name">
                     <b>{t.title}</b>
@@ -316,9 +351,23 @@ export function SuggestPanel({ deck }: { deck: number }) {
                       {t.duration ? ` · ${formatTime(t.duration)}` : ""}
                     </span>
                   </span>
-                  <span className="sg-num" title={t.shift != null ? `Подстроить темп: ${shiftLabel(t.shift)}` : "Каталог не знает темп"}>
-                    {t.bpm ? formatBpm(t.bpm) : "—"}
+                  <span
+                    className="sg-num"
+                    title={t.shift != null ? `Подстроить темп: ${shiftLabel(t.shift)}${t.heard ? `\n${HEARD}` : ""}` : "Темп неизвестен"}
+                  >
+                    {t.bpm ? `${t.heard ? "≈" : ""}${formatBpm(t.bpm)}` : "—"}
                     <small>{shiftLabel(t.shift)}</small>
+                  </span>
+                  <span
+                    className={`sg-num ${t.keyMatch ? "match" : ""}`}
+                    title={t.camelot ? `${t.key ?? t.camelot}${t.keyMatch ? ` · ${KEY_MATCH[t.keyMatch]}` : ""}${t.heard ? " · по отрывку" : ""}` : "Тональность неизвестна"}
+                  >
+                    {t.camelot ?? "—"}
+                    {t.keyFix != null && (
+                      <small className="sg-fix" title={`Тональности не сочетаются: Key Match на ${t.keyFix > 0 ? "+" : "−"}${Math.abs(t.keyFix)} полутон`}>
+                        {keyFixLabel(t.keyFix)}
+                      </small>
+                    )}
                   </span>
                   <span className="sg-links">
                     <button className="small sg-yt" title={`Открыть поиск на YouTube:\n${t.youtube}`} onClick={() => api.openLink(t.youtube).catch(fail)}>

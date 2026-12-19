@@ -155,7 +155,7 @@ pub enum KeyMatch {
 }
 
 impl KeyMatch {
-    fn score(self) -> f64 {
+    pub(crate) fn score(self) -> f64 {
         match self {
             KeyMatch::Same => 1.0,
             KeyMatch::Adjacent => 0.9,
@@ -197,6 +197,30 @@ pub fn key_match(from: Option<&str>, to: Option<&str>) -> Option<KeyMatch> {
         // +7 steps is -5 round the wheel.
         (-5, true) => KeyMatch::Semitone,
         _ => return None,
+    })
+}
+
+/// A Camelot code moved by semitones (Key Match on the deck): a semitone
+/// is seven steps round the wheel, the mode stays.
+pub fn shift_camelot(code: &str, semitones: i32) -> Option<String> {
+    let (n, minor) = camelot(Some(code))?;
+    let m = (n - 1 + 7 * semitones).rem_euclid(12) + 1;
+    Some(format!("{m}{}", if minor { 'A' } else { 'B' }))
+}
+
+/// The smallest key shift of the next track (semitones, ±1 before ±2)
+/// that makes two clashing keys mix: same, neighbour or relative. None when
+/// a key is unknown or they mix already.
+pub fn key_fix(from: Option<&str>, to: Option<&str>) -> Option<i32> {
+    let (from, to) = (from?, to?);
+    camelot(Some(from))?;
+    camelot(Some(to))?;
+    if key_match(Some(from), Some(to)).is_some() {
+        return None;
+    }
+    [1, -1, 2, -2].into_iter().find(|s| {
+        let moved = shift_camelot(to, *s);
+        matches!(key_match(Some(from), moved.as_deref()), Some(KeyMatch::Same | KeyMatch::Adjacent | KeyMatch::Relative))
     })
 }
 
@@ -484,6 +508,21 @@ pub fn suggest_tracks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_can_be_matched_by_a_semitone_or_two() {
+        assert_eq!(shift_camelot("8A", 1).as_deref(), Some("3A"));
+        assert_eq!(shift_camelot("8A", -1).as_deref(), Some("1A"));
+        assert_eq!(shift_camelot("12B", 2).as_deref(), Some("2B"));
+        assert_eq!(shift_camelot("8A", 12).as_deref(), Some("8A"));
+        assert_eq!(shift_camelot("13A", 1), None);
+        assert_eq!(key_fix(Some("8A"), Some("1A")), Some(1), "1A up a semitone is 8A");
+        assert_eq!(key_fix(Some("8A"), Some("9A")), None, "they mix already");
+        assert_eq!(key_fix(Some("8A"), None), None);
+        assert_eq!(key_fix(Some("8A"), Some("3B")), Some(-1), "3B down a semitone is 8B, the relative");
+        let fix = key_fix(Some("8A"), Some("2A")).unwrap();
+        assert!(matches!(key_match(Some("8A"), shift_camelot("2A", fix).as_deref()), Some(KeyMatch::Same | KeyMatch::Adjacent | KeyMatch::Relative)));
+    }
 
     fn wave(seconds: usize, f: impl Fn(usize) -> [u8; 4]) -> Waveform {
         let rate = 150.0;

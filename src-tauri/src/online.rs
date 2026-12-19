@@ -2,13 +2,13 @@
 //! catalogue (no account needed), a YouTube link for each, and a download
 //! through yt-dlp when it is installed on the computer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use dj_engine::meta::{write_tags, TagEdit};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::library::{self, Library, LibraryTrack};
 use crate::link::{self, check_link, deck_for, explain, guess_tags, job_id_ok, temp_prefix, ytdlp_args, DeckNow, Outcome, Target};
-use crate::suggest::{main_artist, plain_name, tempo_shift};
+use crate::suggest::{key_fix, key_match, main_artist, plain_name, tempo_shift, KeyMatch};
 use crate::{AppState, UI_DECKS};
 
 type CmdResult<T> = Result<T, String>;
@@ -30,6 +30,16 @@ const MAX_TRACKS: usize = 30;
 /// Tracks whose tempo is asked for (a request each; the catalogue takes
 /// 50 requests in 5 seconds).
 const MAX_DETAILS: usize = 30;
+/// …when the previews are not listened to.
+const FEW_DETAILS: usize = 12;
+/// Requests sent in any 5 seconds at most (the catalogue allows 50).
+const QUOTA: usize = 40;
+const WINDOW: Duration = Duration::from_secs(5);
+/// A lookup is kept this long…
+const KEEP_FOR: Duration = Duration::from_secs(6 * 3600);
+/// …for this many songs at most.
+const SEEDS: usize = 64;
+const BUSY: &str = "Каталог Deezer просит подождать — попробуйте через минуту";
 /// Tracks by the artist playing, at most.
 const SAME_ARTIST: usize = 3;
 /// Artists like the one playing whose best tracks are looked at.
@@ -65,6 +75,19 @@ pub struct WebTrack {
     pub youtube: String,
     /// The library's copy, when there is one.
     pub have: Option<String>,
+    pub key: Option<String>,
+    pub camelot: Option<String>,
+    /// Tempo and key were heard from the catalogue's 30-second preview.
+    pub heard: bool,
+    /// How its key sits against the deck's.
+    pub key_match: Option<KeyMatch>,
+    /// Semitones of Key Match that make clashing keys mix.
+    pub key_fix: Option<i32>,
+    /// How well it would go next, 0–100.
+    pub fit: u32,
+    /// The catalogue's 30-second preview (its CDN address).
+    #[serde(skip)]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -114,15 +137,52 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Whether a request may go now (None), else how long to wait: at most
+/// `QUOTA` in any `WINDOW`.
+pub fn admit(sent: &mut VecDeque<Instant>, now: Instant) -> Option<Duration> {
+    while sent.front().is_some_and(|t| now.saturating_duration_since(*t) >= WINDOW) {
+        sent.pop_front();
+    }
+    if sent.len() < QUOTA {
+        sent.push_back(now);
+        return None;
+    }
+    Some((sent[0] + WINDOW).saturating_duration_since(now))
+}
+
+/// Requests sent lately, for every lookup at once.
+static SENT: LazyLock<Mutex<VecDeque<Instant>>> = LazyLock::new(Default::default);
+
+/// Wait until a request may go.
+fn gate() {
+    loop {
+        let wait = admit(&mut SENT.lock().unwrap_or_else(|e| e.into_inner()), Instant::now());
+        match wait {
+            None => return,
+            Some(w) => std::thread::sleep(w.max(Duration::from_millis(10))),
+        }
+    }
+}
+
 fn get(agent: &ureq::Agent, path: &str) -> Result<Value, String> {
-    let mut res = agent.get(&format!("{API}{path}")).call().map_err(|e| format!("Каталог Deezer не ответил: {e}"))?;
-    let body = res.body_mut().read_to_string().map_err(|e| format!("Каталог Deezer не ответил: {e}"))?;
-    let v: Value = serde_json::from_str(&body).map_err(|_| "Каталог Deezer ответил непонятно".to_string())?;
-    if let Some(e) = v.get("error") {
+    for attempt in 0..2 {
+        gate();
+        let mut res = agent.get(&format!("{API}{path}")).call().map_err(|e| format!("Каталог Deezer не ответил: {e}"))?;
+        let body = res.body_mut().read_to_string().map_err(|e| format!("Каталог Deezer не ответил: {e}"))?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| "Каталог Deezer ответил непонятно".to_string())?;
+        let Some(e) = v.get("error") else { return Ok(v) };
+        // 4: too many requests. Once more after a pause.
+        if e.get("code").and_then(Value::as_u64) == Some(4) {
+            if attempt == 0 {
+                std::thread::sleep(WINDOW);
+                continue;
+            }
+            return Err(BUSY.into());
+        }
         let msg = e.get("message").and_then(Value::as_str).unwrap_or("ошибка");
         return Err(format!("Каталог Deezer: {msg}"));
     }
-    Ok(v)
+    Err(BUSY.into())
 }
 
 fn items(v: &Value) -> &[Value] {
@@ -148,6 +208,7 @@ fn web_track(v: &Value) -> Option<(WebTrack, u64)> {
         cover: text(v, &["album", "cover_small"]),
         duration: v.get("duration").and_then(Value::as_u64).unwrap_or(0) as u32,
         link: text(v, &["link"]),
+        preview: Some(text(v, &["preview"])).filter(|p| !p.is_empty()),
         artist,
         title,
         ..Default::default()
@@ -162,9 +223,16 @@ fn song_key(artist: &str, title: &str) -> String {
 
 /// Order the catalogue's tracks: its own order of likeness, and how well
 /// the tempo matches the deck. Marks the ones the library has.
+#[cfg(test)]
 pub fn rank(found: Vec<WebTrack>, bpm: Option<f64>, library: &[LibraryTrack]) -> Vec<WebTrack> {
+    rank_for(found, bpm, None, library)
+}
+
+/// …and, when the deck's key is known, how well the keys go together.
+pub fn rank_for(found: Vec<WebTrack>, bpm: Option<f64>, camelot: Option<&str>, library: &[LibraryTrack]) -> Vec<WebTrack> {
     let have: HashMap<String, &str> = library.iter().map(|t| (song_key(&t.artist, &t.title), t.path.as_str())).collect();
     let n = found.len().max(1) as f64;
+    let deck_key = camelot.filter(|c| key_match(Some(c), Some(c)).is_some());
     let mut scored: Vec<(f64, WebTrack)> = found
         .into_iter()
         .enumerate()
@@ -176,16 +244,43 @@ pub fn rank(found: Vec<WebTrack>, bpm: Option<f64>, library: &[LibraryTrack]) ->
                 None => 0.4,
             };
             t.have = have.get(&song_key(&t.artist, &t.title)).map(|p| p.to_string());
-            (0.45 * (1.0 - i as f64 / n) + 0.55 * tempo, t)
+            t.key_match = key_match(deck_key, t.camelot.as_deref());
+            t.key_fix = key_fix(deck_key, t.camelot.as_deref());
+            let order = 1.0 - i as f64 / n;
+            let score = match deck_key {
+                Some(_) => {
+                    let key = if t.camelot.is_some() { t.key_match.map_or(0.0, KeyMatch::score) } else { 0.35 };
+                    0.30 * order + 0.40 * tempo + 0.30 * key
+                }
+                None => 0.45 * order + 0.55 * tempo,
+            };
+            t.fit = (score.clamp(0.0, 1.0) * 100.0).round() as u32;
+            (score, t)
         })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.into_iter().map(|(_, t)| t).take(MAX_TRACKS).collect()
 }
 
+/// What the catalogue has like a song, in its own order.
+#[derive(Debug)]
+struct Found {
+    /// The artist as the catalogue knows them.
+    artist: String,
+    tracks: Vec<WebTrack>,
+}
+
+/// Tracks like `title` by `artist`, ordered, with their tempo.
+#[cfg(test)]
+fn similar(agent: &ureq::Agent, artist: &str, title: &str, bpm: Option<f64>, library: &[LibraryTrack]) -> Result<Online, String> {
+    let mut found = catalogue(agent, artist, title)?;
+    details(agent, &mut found.tracks, MAX_DETAILS);
+    Ok(Online { artist: found.artist, tracks: rank(found.tracks, bpm, library) })
+}
+
 /// Tracks like `title` by `artist`: the catalogue's radio for the artist,
 /// and the best tracks of artists like them.
-fn similar(agent: &ureq::Agent, artist: &str, title: &str, bpm: Option<f64>, library: &[LibraryTrack]) -> Result<Online, String> {
+fn catalogue(agent: &ureq::Agent, artist: &str, title: &str) -> Result<Found, String> {
     // The song itself (the catalogue's search also turns up covers and
     // namesakes: the artist has to match), else the artist.
     let (a, t) = (bare(artist), bare(title));
@@ -208,8 +303,17 @@ fn similar(agent: &ureq::Agent, artist: &str, title: &str, bpm: Option<f64>, lib
     let related = get(agent, &format!("/artist/{artist_id}/related?limit={RELATED}"))?;
     let related: Vec<u64> = items(&related).iter().filter_map(|a| a.get("id")?.as_u64()).collect();
     let tops: Vec<Value> = std::thread::scope(|s| {
-        let jobs: Vec<_> = related.iter().map(|id| s.spawn(move || get(agent, &format!("/artist/{id}/top?limit=4")))).collect();
-        jobs.into_iter().filter_map(|j| j.join().ok()?.ok()).collect()
+        let jobs: Vec<_> = related.iter().map(|id| (id, s.spawn(move || get(agent, &format!("/artist/{id}/top?limit=4"))))).collect();
+        jobs.into_iter()
+            .filter_map(|(id, j)| match j.join() {
+                Ok(Ok(v)) => Some(v),
+                Ok(Err(e)) => {
+                    log::info!("catalogue: no best tracks of artist {id}: {e}");
+                    None
+                }
+                Err(_) => None,
+            })
+            .collect()
     });
 
     // The radio first, then the others' best, each song once.
@@ -234,11 +338,18 @@ fn similar(agent: &ureq::Agent, artist: &str, title: &str, bpm: Option<f64>, lib
         }
     }
 
-    // Their tempo, a few at a time.
+    Ok(Found { artist: name, tracks: found })
+}
+
+/// The catalogue's tempo for the first `n` tracks not known yet, a request
+/// each, a few at a time.
+fn details(agent: &ureq::Agent, tracks: &mut [WebTrack], n: usize) {
+    let mut wanted: Vec<&mut WebTrack> = tracks.iter_mut().filter(|t| t.bpm.is_none()).take(n).collect();
+    let per = wanted.len().div_ceil(4).max(1);
     std::thread::scope(|s| {
-        for part in found.chunks_mut(MAX_DETAILS.div_ceil(4)) {
+        for part in wanted.chunks_mut(per) {
             s.spawn(move || {
-                for t in part {
+                for t in part.iter_mut() {
                     t.bpm = get(agent, &format!("/track/{}", t.id))
                         .ok()
                         .and_then(|v| v.get("bpm")?.as_f64())
@@ -247,19 +358,101 @@ fn similar(agent: &ureq::Agent, artist: &str, title: &str, bpm: Option<f64>, lib
             });
         }
     });
-    Ok(Online { artist: name, tracks: rank(found, bpm, library) })
 }
 
-/// Tracks like this one from the open catalogue.
+/// What the library knows of the songs it has: its copy, and its analysed
+/// tempo and key.
+fn mark_library(tracks: &mut [WebTrack], library: &[LibraryTrack]) {
+    let have: HashMap<String, &LibraryTrack> = library.iter().map(|t| (song_key(&t.artist, &t.title), t)).collect();
+    for t in tracks {
+        let Some(l) = have.get(&song_key(&t.artist, &t.title)) else { continue };
+        t.have = Some(l.path.clone());
+        if l.bpm.is_some() {
+            t.bpm = l.bpm;
+        }
+        if l.camelot.is_some() {
+            t.key = l.key.clone();
+            t.camelot = l.camelot.clone();
+        }
+    }
+}
+
+/// One lookup: made once however many ask at the same time.
+struct Slot {
+    at: Instant,
+    cell: OnceLock<Result<Arc<Found>, String>>,
+}
+
+/// Lookups lately made, by song.
+pub(crate) struct Answers {
+    map: Mutex<HashMap<String, Arc<Slot>>>,
+}
+
+impl Answers {
+    fn new() -> Answers {
+        Answers { map: Mutex::new(HashMap::new()) }
+    }
+
+    /// The answer for `key`: kept, or fetched now (once, for everyone who
+    /// asks meanwhile). A failure is not kept, so asking again tries again.
+    fn get_or_fetch(&self, key: &str, now: Instant, keep: Duration, fetch: impl FnOnce() -> Result<Found, String>) -> Result<Arc<Found>, String> {
+        let slot = {
+            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, s| now.saturating_duration_since(s.at) < keep);
+            if !map.contains_key(key) && map.len() >= SEEDS {
+                if let Some(oldest) = map.iter().min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) {
+                    map.remove(&oldest);
+                }
+            }
+            map.entry(key.to_string()).or_insert_with(|| Arc::new(Slot { at: now, cell: OnceLock::new() })).clone()
+        };
+        let res = slot.cell.get_or_init(|| fetch().map(Arc::new)).clone();
+        if res.is_err() {
+            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                map.remove(key);
+            }
+        }
+        res
+    }
+}
+
+static FOUND: LazyLock<Answers> = LazyLock::new(Answers::new);
+
+/// Tracks like this one from the open catalogue, ordered by likeness and by
+/// how well tempo (`bpm`) and key (`camelot`, both as the deck is heard)
+/// match. With `previews`, their tempo and key are heard from the
+/// catalogue's 30-second previews. A lookup is kept for hours: asking again
+/// with another tempo or key only orders it again.
 #[tauri::command]
-pub async fn suggest_online(app: AppHandle, artist: String, title: String, bpm: Option<f64>) -> CmdResult<Online> {
+pub async fn suggest_online(
+    app: AppHandle,
+    artist: String,
+    title: String,
+    bpm: Option<f64>,
+    camelot: Option<String>,
+    previews: Option<bool>,
+) -> CmdResult<Online> {
     let (artist, title) = (artist.trim().to_string(), title.trim().to_string());
     if artist.is_empty() && title.is_empty() {
         return Err("У трека нет ни артиста, ни названия — искать нечего".into());
     }
+    let previews = previews.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
         let library = app.state::<AppState>().db.library().tracks;
-        similar(&agent(), &artist, &title, bpm, &library)
+        let key = format!("{}|{}", song_key(&artist, &title), previews as u8);
+        let found = FOUND.get_or_fetch(&key, Instant::now(), KEEP_FOR, || {
+            let agent = agent();
+            let mut found = catalogue(&agent, &artist, &title)?;
+            mark_library(&mut found.tracks, &library);
+            if previews {
+                crate::previews::hear(&app, &mut found.tracks, &format!("{artist}|{title}"));
+            } else {
+                details(&agent, &mut found.tracks, FEW_DETAILS);
+            }
+            Ok(found)
+        })?;
+        Ok(Online { artist: found.artist.clone(), tracks: rank_for(found.tracks.clone(), bpm, camelot.as_deref(), &library) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -935,6 +1128,81 @@ mod tests {
         assert_eq!((t.id, artist, t.duration), (7, 9, 201));
         assert_eq!((t.artist.as_str(), t.title.as_str(), t.album.as_str()), ("Lumen", "Harbour", "Coast"));
         assert_eq!(t.youtube, "https://www.youtube.com/results?search_query=Lumen%20%2D%20Harbour");
+    }
+
+    #[test]
+    fn a_key_that_fits_lifts_a_track() {
+        let mut clash = web(1, "Far", "Clash", Some(124.0));
+        clash.camelot = Some("3B".into());
+        let mut near = web(2, "Near", "Fits", Some(125.0));
+        near.camelot = Some("9A".into());
+        let out = rank_for(vec![clash.clone(), near.clone()], Some(124.0), Some("8A"), &[]);
+        let ids: Vec<u64> = out.iter().map(|t| t.id).collect();
+        assert_eq!(ids, [2, 1], "0.792 beats 0.70");
+        assert_eq!((out[0].fit, out[1].fit), (79, 70));
+        assert_eq!(out[0].key_match, Some(KeyMatch::Adjacent));
+        assert_eq!((out[1].key_match, out[1].key_fix), (None, Some(-1)));
+        // No key on the deck: the order as before.
+        let plain = rank_for(vec![clash, near], Some(124.0), None, &[]);
+        assert_eq!(plain.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(plain[0].key_match, None);
+    }
+
+    #[test]
+    fn requests_wait_for_the_quota_window() {
+        let t0 = Instant::now();
+        let mut sent = VecDeque::new();
+        for i in 0..QUOTA {
+            assert_eq!(admit(&mut sent, t0 + Duration::from_millis(i as u64 * 10)), None);
+        }
+        let at = t0 + Duration::from_millis(1000);
+        assert_eq!(admit(&mut sent, at), Some(Duration::from_millis(4000)), "until the first leaves the window");
+        assert_eq!(admit(&mut sent, t0 + WINDOW), None, "the first has left");
+        assert_eq!(sent.len(), QUOTA);
+    }
+
+    #[test]
+    fn answers_are_kept_and_failures_are_not() {
+        let answers = Answers::new();
+        let t0 = Instant::now();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || {
+            calls.fetch_add(1, Relaxed);
+            Ok(Found { artist: "Lumen".into(), tracks: vec![web(1, "Lumen", "Harbour", None)] })
+        };
+        let a = answers.get_or_fetch("lumen|harbour|1", t0, KEEP_FOR, fetch).unwrap();
+        let b = answers.get_or_fetch("lumen|harbour|1", t0 + Duration::from_secs(60), KEEP_FOR, || panic!("kept")).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(calls.load(Relaxed), 1);
+        assert!(answers.get_or_fetch("x", t0, KEEP_FOR, || Err("нет связи".into())).is_err());
+        assert_eq!(answers.get_or_fetch("x", t0, KEEP_FOR, fetch).unwrap().artist, "Lumen", "a failure is asked again");
+        answers.get_or_fetch("lumen|harbour|1", t0 + KEEP_FOR, KEEP_FOR, fetch).unwrap();
+        assert_eq!(calls.load(Relaxed), 3, "old answers are asked again");
+        // Many at once: one fetch.
+        let fresh = Answers::new();
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    fresh
+                        .get_or_fetch("same", t0, KEEP_FOR, || {
+                            n.fetch_add(1, Relaxed);
+                            std::thread::sleep(Duration::from_millis(50));
+                            Ok(Found { artist: "A".into(), tracks: vec![] })
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(n.load(Relaxed), 1);
+        // At most SEEDS songs: the oldest goes.
+        let many = Answers::new();
+        for i in 0..=SEEDS {
+            many.get_or_fetch(&format!("s{i}"), t0 + Duration::from_secs(i as u64), KEEP_FOR, || Ok(Found { artist: String::new(), tracks: vec![] })).unwrap();
+        }
+        let map = many.map.lock().unwrap();
+        assert_eq!(map.len(), SEEDS);
+        assert!(!map.contains_key("s0") && map.contains_key(&format!("s{SEEDS}")));
     }
 
     /// Asks the real catalogue: `cargo test -- --ignored catalogue`.

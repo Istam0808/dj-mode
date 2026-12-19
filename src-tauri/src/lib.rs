@@ -18,6 +18,7 @@ mod lists;
 mod lyrics;
 mod net;
 mod online;
+mod previews;
 mod remote;
 mod presets;
 mod recorder;
