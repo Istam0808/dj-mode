@@ -174,11 +174,12 @@ jobs:
           done
           gh api -X PATCH "$RELEASE" -F draft=false -f make_latest=true --jq .html_url
 
-  # A failed build leaves no half-filled draft behind.
+  # A build that failed or was cancelled (no runner came: GitHub's macOS
+  # queue) leaves no half-filled draft behind.
   clean:
     name: Remove the draft
     needs: [prepare, build, publish]
-    if: failure() && needs.prepare.outputs.id != ''
+    if: always() && needs.prepare.outputs.id != '' && needs.publish.result != 'success'
     runs-on: ubuntu-latest
     steps:
       - env:
