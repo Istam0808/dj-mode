@@ -6,6 +6,9 @@ use crate::dsp::{Biquad, Coefs};
 
 /// Waveform bins per second of audio.
 pub const BINS_PER_SECOND: f64 = 150.0;
+/// A bin whose peak is at most this (of 255, against the track's loudest
+/// peak, so about -32 dB) is silence: a tail that quiet is not mixed over.
+pub const SILENT: u8 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +22,15 @@ pub struct Waveform {
 impl Waveform {
     pub fn bins(&self) -> usize {
         self.data.len() / 4
+    }
+
+    /// Last audible moment, seconds: the end of the last bin louder than
+    /// [`SILENT`]. `None` if it is all silence.
+    pub fn sound_end(&self) -> Option<f64> {
+        if self.rate <= 0.0 {
+            return None;
+        }
+        (0..self.bins()).rev().find(|&i| self.data[i * 4 + 3] > SILENT).map(|i| (i + 1) as f64 / self.rate)
     }
 }
 
@@ -90,5 +102,20 @@ impl Builder {
         let top = self.raw.iter().map(|m| m[3]).fold(0.0f32, f32::max).max(1e-6);
         let data = self.raw.iter().flatten().map(|v| ((v / top).min(1.0) * 255.0).round() as u8).collect();
         Waveform { rate: self.rate, data }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sound_ends_after_the_last_loud_bin() {
+        let mut data = vec![0u8; 40];
+        data[7 * 4 + 3] = 200;
+        data[8 * 4 + 3] = SILENT;
+        assert_eq!(Waveform { rate: 10.0, data }.sound_end(), Some(0.8));
+        assert_eq!(Waveform { rate: 10.0, data: vec![0; 40] }.sound_end(), None);
+        assert_eq!(Waveform { rate: 0.0, data: vec![255; 40] }.sound_end(), None);
     }
 }

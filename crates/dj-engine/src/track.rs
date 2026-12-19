@@ -714,6 +714,19 @@ impl Beatgrid {
             .map(|w| (w[1].beat - w[0].beat) / (w[1].time - w[0].time) * 60.0)
             .fold((self.bpm, self.bpm), |(lo, hi), b| (lo.min(b), hi.max(b)))
     }
+
+    /// The same beats, numbered `shift` later: beat `shift` of this grid is
+    /// beat 0 of the new one. A constant grid keeps beat 0 in its first bar
+    /// (as the grid editor does), which renumbers by whole bars only, so bar
+    /// lines stay where `shift` put them.
+    pub fn renumbered(&self, shift: f64) -> Beatgrid {
+        if !self.is_floating() {
+            let len = self.beat_len();
+            return Beatgrid::new(self.bpm, (self.first_beat + shift * len).rem_euclid(4.0 * len));
+        }
+        let pins: Vec<Pin> = self.anchors.as_slice().iter().map(|p| Pin { beat: p.beat - shift, time: p.time }).collect();
+        Beatgrid::floating(self.bpm, &pins).unwrap_or(*self)
+    }
 }
 
 /// Fills a chunked track in order, as a decoder produces samples.
@@ -873,6 +886,37 @@ mod tests {
         assert!(close(l.beat_at(1.0), g.beat_at(1.0)) && close(l.bpm, g.bpm_at(1.0)));
         let (lo, hi) = g.tempo_range();
         assert!(close(lo, 8.0 / 4.5 * 60.0) && close(hi, 120.0));
+    }
+
+    #[test]
+    fn renumbering_keeps_every_beat_in_place() {
+        let steady = Beatgrid::new(124.0, 0.2);
+        let pins = [Pin { beat: -2.0, time: 0.1 }, Pin { beat: 30.0, time: 15.6 }, Pin { beat: 90.0, time: 44.0 }];
+        let live = Beatgrid::floating(122.0, &pins).unwrap();
+        for g in [steady, live] {
+            for shift in 0..4 {
+                let r = g.renumbered(shift as f64);
+                assert_eq!(r.is_floating(), g.is_floating());
+                for k in -8..200 {
+                    let (t, was) = (r.time_of(k as f64), g.time_of((k + shift) as f64));
+                    assert!(close(t, was), "beat {k} shifted {shift}: {t} vs {was}");
+                }
+                if !g.is_floating() {
+                    assert!((0.0..4.0 * g.beat_len()).contains(&r.first_beat), "{}", r.first_beat);
+                }
+            }
+        }
+        // Beat 0 far into the track: it comes back into the first bar, and
+        // every beat keeps its place in the bar.
+        let far = Beatgrid::new(120.0, 7.3);
+        for shift in [0.0, 1.0, 3.0] {
+            let r = far.renumbered(shift);
+            assert!((0.0..2.0).contains(&r.first_beat), "{}", r.first_beat);
+            for k in -8..64 {
+                let was = far.beat_at(r.time_of(k as f64));
+                assert!(close(was, was.round()) && (was.round() - k as f64 - shift).rem_euclid(4.0) == 0.0, "{k}: {was}");
+            }
+        }
     }
 
     #[test]

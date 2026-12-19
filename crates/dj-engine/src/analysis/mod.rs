@@ -4,6 +4,7 @@
 
 pub mod bpm;
 pub mod key;
+pub mod structure;
 pub mod waveform;
 
 use std::path::Path;
