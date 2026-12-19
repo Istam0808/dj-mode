@@ -5,7 +5,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use dj_engine::analysis::analyze_file;
@@ -117,6 +117,28 @@ fn run(app: &AppHandle, jobs: Vec<(String, f64)>, cancel: &AtomicBool) {
         "library-analyze",
         Progress { done: done.load(Relaxed), total, failed: failed.load(Relaxed), running: false },
     );
+}
+
+/// Analyse one file now (a download that went to the library, not to a
+/// deck), one at a time, beside any batch (whose list was fixed before the
+/// file came).
+pub(crate) fn single(app: &AppHandle, path: String) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("analyze-one".into()).spawn(move || {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let st = app.state::<AppState>();
+        let never = AtomicBool::new(false);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze_one(&app, &st, &path, &never)));
+        match res {
+            Ok(Ok(())) => crate::suggest::fill(app.clone()),
+            Ok(Err(e)) => log::warn!("could not analyse {path}: {e}"),
+            Err(_) => log::warn!("analysis of {path} failed"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("could not start the analysis: {e}");
+    }
 }
 
 fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) -> Result<(), DecodeError> {

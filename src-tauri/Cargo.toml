@@ -39,6 +39,8 @@ getrandom = "0.3"
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "gzip"] }
 # The time of day for the event scheduler, with the system's time zone (Unlicense/MIT).
 jiff = "1.1.1"
+# Reading pasted links (MIT/Apache, already used by Tauri).
+url = "2.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The MIDI thread's run loop, where CoreMIDI reports devices coming and going (MIT/Apache).

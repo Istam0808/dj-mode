@@ -474,6 +474,11 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
+    /// A scheduled track is being started or played on deck A or B.
+    pub fn playing_track(&self) -> bool {
+        self.player.lock().unwrap().busy()
+    }
+
     pub fn load(dir: &Path) -> Scheduler {
         let book = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Book>(&b).ok()).unwrap_or_default();
         Scheduler { book: Mutex::new(book), ..Scheduler::default() }

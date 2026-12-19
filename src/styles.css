@@ -2232,6 +2232,7 @@ button.folder {
 
 .folder-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-top: 6px;
 }
@@ -6672,4 +6673,282 @@ html.video-window #root {
 
 .sample-editor footer .spacer {
   flex: 1;
+}
+
+/* ---- track by link ---- */
+.paste-catcher {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.link-card {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
+  z-index: 70;
+  background: var(--panel);
+  border: 1px solid var(--dim);
+  border-radius: 10px;
+  padding: 12px 14px 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  outline: none;
+}
+
+.link-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.link-x,
+.dl-x,
+.deck-dl-x {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.link-x:hover,
+.dl-x:hover,
+.deck-dl-x:hover {
+  color: var(--text);
+}
+
+.link-input {
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.link-input:focus {
+  border-color: var(--dim);
+  outline: none;
+}
+
+.link-site {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-site.bad,
+.link-strip.bad,
+.link-note.bad {
+  color: var(--yellow);
+}
+
+.link-url {
+  color: var(--text);
+}
+
+.link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.link-actions .small.default {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.link-actions .small.replaces {
+  border-color: rgba(255, 194, 61, 0.5);
+  color: var(--yellow);
+}
+
+.link-actions .small:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.link-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.link-note code {
+  font-family: var(--font-num);
+}
+
+.link-hint,
+.link-rights {
+  font-size: 10.5px;
+  color: var(--dim);
+  line-height: 1.35;
+}
+
+.link-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 12px;
+}
+
+/* ---- downloads tray ---- */
+.dl-pill {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  z-index: 55;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--green);
+  font-family: var(--font-num);
+  font-size: 11px;
+  white-space: pre;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.dl-pill.bad {
+  border-color: rgba(255, 77, 94, 0.45);
+}
+
+.dl-tray {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  width: 300px;
+  z-index: 55;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px 8px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.55);
+  font-size: 11.5px;
+}
+
+.dl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.dl-head .small {
+  height: 20px;
+  font-size: 10px;
+  margin-left: auto;
+}
+
+.dl-head > span {
+  flex: 1;
+}
+
+.dl-row {
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+.dl-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dl-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dl-where {
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.dl-row.done .dl-where {
+  color: var(--green);
+}
+
+.dl-row.error .dl-label {
+  color: var(--red);
+}
+
+.dl-load {
+  height: 18px;
+  min-width: 20px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dl-load:hover {
+  border-color: var(--dim);
+}
+
+.dl-bar {
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--green) var(--p), var(--line) var(--p));
+}
+
+.dl-msg {
+  margin-top: 2px;
+  color: var(--red);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.dl-msg.note {
+  color: var(--muted);
+}
+
+.dl-more {
+  color: var(--dim);
+  font-size: 10.5px;
+  padding-top: 3px;
+}
+
+.deck-dl {
+  color: var(--green);
+  font-size: 11.5px;
+  margin-left: 6px;
+}
+
+.deck-title .artist .deck-dl:first-child {
+  margin-left: 0;
+}
+
+/* Room for the downloads pill under the last folder. */
+.app:has(.dl-pill) .folders {
+  padding-bottom: 40px;
 }

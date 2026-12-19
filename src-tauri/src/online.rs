@@ -15,10 +15,12 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
+use url::Url;
 
 use crate::library::{self, Library, LibraryTrack};
+use crate::link::{self, check_link, deck_for, explain, guess_tags, job_id_ok, temp_prefix, ytdlp_args, DeckNow, Outcome, Target};
 use crate::suggest::{main_artist, plain_name, tempo_shift};
-use crate::AppState;
+use crate::{AppState, UI_DECKS};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -292,11 +294,10 @@ pub struct Tools {
     pub folder: String,
 }
 
-/// A program, looked for where installers put it: the app's own `tools`
-/// folder, the PATH, Homebrew, WinGet, Scoop. (An app started from the
+/// Folders where installers put programs: the app's own `tools` folder,
+/// the PATH, Homebrew, WinGet, Scoop, Deno's. (An app started from the
 /// Finder does not get the shell's PATH.)
-fn find_tool(app: &AppHandle, name: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+fn tool_dirs(app: &AppHandle) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(d) = app.path().app_data_dir() {
         dirs.push(d.join("tools"));
@@ -310,11 +311,18 @@ fn find_tool(app: &AppHandle, name: &str) -> Option<PathBuf> {
     if let Ok(home) = app.path().home_dir() {
         dirs.push(home.join(".local").join("bin"));
         dirs.push(home.join("scoop").join("shims"));
+        dirs.push(home.join(".deno").join("bin"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         dirs.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links"));
     }
-    dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
+    dirs
+}
+
+/// A program, looked for where installers put it.
+fn find_tool(app: &AppHandle, name: &str) -> Option<PathBuf> {
+    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    tool_dirs(app).into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
 fn download_dir(app: &AppHandle, st: &AppState) -> PathBuf {
@@ -361,7 +369,13 @@ pub fn file_name(artist: &str, title: &str) -> String {
     let clean: String = raw.chars().map(|c| if c.is_control() || "/\\:*?\"<>|%".contains(c) { ' ' } else { c }).collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let clean: String = clean.trim_matches(|c| c == '.' || c == ' ').chars().take(120).collect();
-    if clean.is_empty() { "track".into() } else { clean }
+    if clean.is_empty() {
+        return "track".into();
+    }
+    // Windows keeps these names for devices, whatever the extension.
+    let stem = clean.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && matches!(stem.as_bytes()[3], b'1'..=b'9');
+    if numbered || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") { format!("_{clean}") } else { clean }
 }
 
 /// The percentage in a yt-dlp progress line ("[download]  42.3% of 3.4MiB").
@@ -370,7 +384,7 @@ pub fn progress_of(line: &str) -> Option<f64> {
     rest.split_whitespace().next()?.strip_suffix('%')?.parse().ok()
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadEvent {
     pub id: String,
@@ -380,52 +394,133 @@ pub struct DownloadEvent {
     pub progress: f64,
     pub path: Option<String>,
     pub message: Option<String>,
+    /// "Artist — Title", once known.
+    pub label: Option<String>,
+    /// The deck it is going to (running) or went on (done).
+    pub deck: Option<usize>,
+    /// "meta", "download", "convert" or "place".
+    pub phase: Option<&'static str>,
 }
 
 struct Job {
     child: Arc<Mutex<Child>>,
+    pid: u32,
     cancelled: Arc<AtomicBool>,
 }
 
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(Default::default);
 
-fn send(app: &AppHandle, id: &str, state: &'static str, progress: f64, path: Option<String>, message: Option<String>) {
-    let _ = app.emit("download-progress", DownloadEvent { id: id.to_string(), state, progress, path, message });
+fn send(app: &AppHandle, e: DownloadEvent) {
+    let _ = app.emit("download-progress", e);
 }
 
-/// Download a song from YouTube with yt-dlp into the downloads folder, tag
-/// it and add it to the library. Progress comes as "download-progress".
+/// Where a finished download goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Want {
+    Library,
+    /// Any empty deck.
+    Free,
+    Deck(usize),
+}
+
+impl Want {
+    fn of(deck: Option<usize>, anywhere: Option<bool>) -> CmdResult<Want> {
+        match (deck, anywhere.unwrap_or(false)) {
+            (Some(d), _) if d >= UI_DECKS => Err("Нет такой деки".into()),
+            (Some(d), _) => Ok(Want::Deck(d)),
+            (None, true) => Ok(Want::Free),
+            (None, false) => Ok(Want::Library),
+        }
+    }
+
+    fn deck(self) -> Option<usize> {
+        match self {
+            Want::Deck(d) => Some(d),
+            _ => None,
+        }
+    }
+}
+
+/// The song a catalogue download is, for its tags.
+struct Tags {
+    artist: String,
+    title: String,
+    album: Option<String>,
+}
+
+fn label(artist: &str, title: &str) -> String {
+    if artist.is_empty() { title.to_string() } else { format!("{artist} — {title}") }
+}
+
+/// Download a song of the catalogue from YouTube with yt-dlp (the search
+/// skips takes of another length), tag it, add it to the library and, if
+/// asked, put it on a deck. Progress comes as "download-progress".
 #[tauri::command]
-pub fn download_track(app: AppHandle, state: State<AppState>, id: String, artist: String, title: String) -> CmdResult<()> {
-    let ytdlp = find_tool(&app, "yt-dlp").ok_or("Для скачивания нужна программа yt-dlp — она не найдена")?;
-    let ffmpeg = find_tool(&app, "ffmpeg");
+#[allow(clippy::too_many_arguments)]
+pub fn download_track(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    artist: String,
+    title: String,
+    album: Option<String>,
+    duration: Option<u32>,
+    deck: Option<usize>,
+    anywhere: Option<bool>,
+) -> CmdResult<()> {
     let (artist, title) = (artist.trim().to_string(), title.trim().to_string());
     if title.is_empty() {
         return Err("Нет названия — искать нечего".into());
     }
-    if JOBS.lock().unwrap().contains_key(&id) {
-        return Err("Этот трек уже скачивается".into());
-    }
-    let dir = download_dir(&app, &state);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Не получилось создать папку {}: {e}", dir.display()))?;
-    let name = file_name(&artist, &title);
+    let want = Want::of(deck, anywhere)?;
     let query = if artist.is_empty() { title.clone() } else { format!("{artist} - {title}") };
+    let album = album.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    start(&app, &state, id, Target::Search { query, duration }, want, Some(Tags { artist, title, album }), "youtube.com".into())
+}
 
-    let mut cmd = Command::new(&ytdlp);
-    cmd.args(["--no-playlist", "--newline", "--no-colors", "--progress", "--no-mtime"])
-        .args(["--print", "after_move:filepath", "-o"])
-        .arg(dir.join(format!("{name}.%(ext)s")));
-    // The library plays AAC in MP4 as it is; without ffmpeg nothing else
-    // can be turned into it.
-    match &ffmpeg {
-        Some(f) => {
-            cmd.args(["-f", "bestaudio[ext=m4a]/bestaudio", "-x", "--audio-format", "m4a", "--ffmpeg-location"]).arg(f);
-        }
-        None => {
-            cmd.args(["-f", "bestaudio[ext=m4a]"]);
-        }
+/// Download the track at a link the user pasted (YouTube, SoundCloud,
+/// Bandcamp… whatever yt-dlp takes), tag it from what the site says, add
+/// it to the library and put it on a deck if asked. Returns the site.
+#[tauri::command]
+pub fn download_url(app: AppHandle, state: State<AppState>, id: String, url: String, deck: Option<usize>, anywhere: Option<bool>) -> CmdResult<String> {
+    let link = check_link(&url)?;
+    let want = Want::of(deck, anywhere)?;
+    let host = Url::parse(&link.url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    start(&app, &state, id, Target::Link(link.url), want, None, host.trim_start_matches("www.").to_string())?;
+    Ok(link.site)
+}
+
+/// The decks' load counters, to see later whether something else was put
+/// on a deck meanwhile.
+fn generations(st: &AppState) -> [u64; UI_DECKS] {
+    let decks = st.decks.lock().unwrap();
+    std::array::from_fn(|d| decks.get(d).map_or(0, |s| s.generation))
+}
+
+fn start(app: &AppHandle, st: &AppState, id: String, target: Target, want: Want, tags: Option<Tags>, site: String) -> CmdResult<()> {
+    if !job_id_ok(&id) {
+        return Err("Неверный номер загрузки".into());
     }
-    cmd.arg("--").arg(format!("ytsearch1:{query} audio"));
+    let ytdlp = find_tool(app, "yt-dlp").ok_or("Для скачивания нужна программа yt-dlp — она не найдена")?;
+    let ffmpeg = find_tool(app, "ffmpeg");
+    let dir = download_dir(app, st);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Не получилось создать папку {}: {e}", dir.display()))?;
+    let search = matches!(target, Target::Search { .. });
+
+    // One lock from the check to the insert: the same id twice starts once.
+    let mut jobs = JOBS.lock().unwrap();
+    if jobs.contains_key(&id) {
+        return Err(if search { "Этот трек уже скачивается" } else { "Эта ссылка уже скачивается" }.into());
+    }
+    cleanup(&dir, &id);
+    let mut cmd = Command::new(&ytdlp);
+    cmd.args(ytdlp_args(&target, &dir, &id, ffmpeg.as_deref()));
+    // Python's console text in UTF-8 (Windows would use its code page),
+    // and the helpers yt-dlp looks for (ffmpeg, deno) on its PATH.
+    cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+    if let Ok(path) = std::env::join_paths(tool_dirs(app)) {
+        cmd.env("PATH", path);
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -433,64 +528,292 @@ pub fn download_track(app: AppHandle, state: State<AppState>, id: String, artist
         // No console window.
         cmd.creation_flags(0x0800_0000);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: stopping it stops ffmpeg too.
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| format!("yt-dlp не запустился: {e}"))?;
+    let pid = child.id();
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
         return Err("yt-dlp не запустился".into());
     };
     let child = Arc::new(Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
-    JOBS.lock().unwrap().insert(id.clone(), Job { child: child.clone(), cancelled: cancelled.clone() });
-    send(&app, &id, "running", 0.0, None, None);
-    log::info!("downloading «{query}» with yt-dlp");
+    jobs.insert(id.clone(), Job { child: child.clone(), pid, cancelled: cancelled.clone() });
+    drop(jobs);
 
+    let gen0 = generations(st);
+    let first = tags.as_ref().map(|t| label(&t.artist, &t.title));
+    let deck = want.deck();
+    send(app, DownloadEvent { id: id.clone(), state: "running", label: first.clone(), deck, phase: Some("meta"), ..Default::default() });
+    log::info!("downloading {target:?} with yt-dlp");
+
+    let app = app.clone();
+    let ffmpeg = ffmpeg.is_some();
     std::thread::Builder::new()
         .name("download".into())
         .spawn(move || {
-            let run = follow(out, err, &|p| send(&app, &id, "running", p, None, None));
-            let ok = child.lock().unwrap().wait().is_ok_and(|s| s.success());
-            let Run { path, mut errors } = run;
+            let event = |state, progress, phase| DownloadEvent { id: id.clone(), state, progress, deck, phase, ..Default::default() };
+            let named = Mutex::new(first);
+            let run = follow_with(
+                out,
+                err,
+                &Hooks {
+                    progress: &|p| send(&app, event("running", p, Some("download"))),
+                    phase: &|ph| send(&app, event("running", if ph == "convert" { 100.0 } else { 0.0 }, Some(ph))),
+                    meta: &|m| {
+                        if search {
+                            return;
+                        }
+                        let (a, t) = guess_tags(Some(m), &site);
+                        let l = label(&a, &t);
+                        *named.lock().unwrap() = Some(l.clone());
+                        send(&app, DownloadEvent { label: Some(l), ..event("running", 0.0, Some("download")) });
+                    },
+                },
+            );
+            let code = child.lock().unwrap().wait().ok().and_then(|s| s.code());
             JOBS.lock().unwrap().remove(&id);
+            let named = named.into_inner().unwrap_or(None);
+            let fail = |message: String| {
+                log::warn!("download failed: {message}");
+                send(&app, DownloadEvent { label: named.clone(), message: Some(message), ..event("error", 0.0, None) });
+            };
             if cancelled.load(Relaxed) {
-                remove_parts(&dir, &name);
-                send(&app, &id, "cancelled", 0.0, None, None);
+                cleanup(&dir, &id);
+                send(&app, event("cancelled", 0.0, None));
                 return;
             }
-            match path.filter(|_| ok) {
-                Some(p) => {
-                    add_to_library(&app, &p, &artist, &title);
-                    log::info!("downloaded {}", p.display());
-                    send(&app, &id, "done", 100.0, Some(p.to_string_lossy().into_owned()), None);
-                }
-                None => {
-                    let msg = errors.pop().unwrap_or_else(|| "yt-dlp не смог скачать этот трек".into());
-                    log::warn!("download failed: {msg}");
-                    send(&app, &id, "error", 0.0, None, Some(msg));
-                }
+            let prefix = temp_prefix(&id);
+            let ours = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix));
+            let file = run.printed.clone().filter(ours).or_else(|| run.path.clone().filter(ours)).or_else(|| find_temp(&dir, &id));
+            // yt-dlp ends with 101 when the search stopped at the one
+            // download it was allowed.
+            let done = code == Some(0) || (search && code == Some(101));
+            let Some(file) = file.filter(|_| done) else {
+                cleanup(&dir, &id);
+                return fail(explain(&Outcome { errors: &run.errors, filtered: run.filtered, search, ffmpeg }));
+            };
+            let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if !link::playable(&ext) {
+                return fail(format!(
+                    "yt-dlp скачал формат .{ext}, который программа не играет — поставьте ffmpeg или уберите выбор формата из настроек yt-dlp"
+                ));
             }
+            let (artist, title, album) = match tags {
+                Some(t) => (t.artist, t.title, t.album),
+                None => {
+                    let (a, t) = guess_tags(run.meta.as_ref(), &site);
+                    let album = run.meta.as_ref().and_then(|m| m.get("album")?.as_str()).map(str::trim).filter(|a| !a.is_empty());
+                    (a, t, album.map(str::to_string))
+                }
+            };
+            let dest = rename_free(&file, &dir, &file_name(&artist, &title), &ext);
+            // Tags first: they change the file, and so the analysis'
+            // key; and the library must know it before a deck reports on it.
+            add_to_library(&app, &dest, &artist, &title, album.as_deref());
+            let l = label(&artist, &title);
+            send(&app, DownloadEvent { label: Some(l.clone()), ..event("running", 100.0, Some("place")) });
+            let placed = place(&app, want, &gen0, &dest);
+            let playlist = run.meta.as_ref().and_then(|m| m.get("playlist_count")?.as_u64()).is_some_and(|n| n > 1);
+            let message = placed.message.or_else(|| playlist.then(|| "Это был плейлист — скачан только первый трек".to_string()));
+            log::info!("downloaded {}", dest.display());
+            send(
+                &app,
+                DownloadEvent {
+                    id: id.clone(),
+                    state: "done",
+                    progress: 100.0,
+                    path: Some(dest.to_string_lossy().into_owned()),
+                    message,
+                    label: Some(l),
+                    deck: placed.deck,
+                    phase: None,
+                },
+            );
         })
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+/// A download's own files in the folder, the finished one first: no
+/// fragments, M4A before MP3 before the rest.
+fn find_temp(dir: &Path, id: &str) -> Option<PathBuf> {
+    let prefix = temp_prefix(id);
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            n.starts_with(&prefix) && !n.ends_with(".part") && !n.ends_with(".ytdl") && !n.contains(".temp.") && !n.contains(".part-Frag") && p.is_file()
+        })
+        .collect();
+    let rank = |p: &PathBuf| match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("m4a") => 0,
+        Some("mp3") => 1,
+        _ => 2,
+    };
+    found.sort_by_key(rank);
+    found.into_iter().next()
+}
+
+/// Everything a download left in the folder (only its own files: their
+/// names start with its id).
+fn cleanup(dir: &Path, id: &str) {
+    let prefix = temp_prefix(id);
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The download under its song's name ("Artist - Title (2).m4a" when the
+/// name is taken); kept as it is if it cannot be renamed.
+fn rename_free(file: &Path, dir: &Path, name: &str, ext: &str) -> PathBuf {
+    for n in 1..=9 {
+        let candidate = if n == 1 { dir.join(format!("{name}.{ext}")) } else { dir.join(format!("{name} ({n}).{ext}")) };
+        if candidate.exists() {
+            continue;
+        }
+        return match std::fs::rename(file, &candidate) {
+            Ok(()) => candidate,
+            Err(e) => {
+                log::warn!("could not rename {}: {e}", file.display());
+                file.to_path_buf()
+            }
+        };
+    }
+    file.to_path_buf()
+}
+
+/// The decks as they are now, for `deck_for`.
+fn decks_now(st: &AppState, gen0: &[u64; UI_DECKS]) -> [DeckNow; UI_DECKS] {
+    // Each lock alone, none held while another is taken.
+    let snap = st.engine.snapshot();
+    let shown = st.remote.shown();
+    let sandbox = crate::sandbox::deck(st);
+    let automix = st.automix.lock().unwrap().automix.on;
+    let karaoke = st.karaoke.lock().unwrap().karaoke.now().is_some();
+    let schedule = st.schedule.playing_track();
+    let gens = generations(st);
+    std::array::from_fn(|d| {
+        let e = snap.decks.get(d);
+        DeckNow {
+            shown: d < shown,
+            playing: e.is_some_and(|x| x.playing),
+            loaded: e.is_some_and(|x| x.loaded),
+            // Automix, karaoke and the scheduler play on A and B.
+            reserved: sandbox == Some(d) || (d < 2 && (automix || karaoke || schedule)),
+            touched: gens[d] != gen0[d],
+        }
+    })
+}
+
+struct Placed {
+    deck: Option<usize>,
+    message: Option<String>,
+}
+
+const LETTERS: [&str; UI_DECKS] = ["A", "B", "C", "D"];
+
+/// Why the deck asked for cannot take the download.
+fn why_not(d: usize, now: &DeckNow) -> String {
+    let x = LETTERS[d];
+    if !now.shown {
+        format!("Деки {x} сейчас не видно")
+    } else if now.playing {
+        format!("Дека {x} играет")
+    } else if now.reserved {
+        format!("Дека {x} занята (Automix, караоке, расписание или Sandbox)")
+    } else {
+        format!("На деку {x} уже поставили другой трек")
+    }
+}
+
+/// Put a finished download on a deck, if one may take it: never on one
+/// that plays (checked again right before the load: loading stops a deck).
+/// Else it stays in the library and is analysed now.
+fn place(app: &AppHandle, want: Want, gen0: &[u64; UI_DECKS], path: &Path) -> Placed {
+    let st = app.state::<AppState>();
+    let p = path.to_string_lossy().into_owned();
+    if want == Want::Library {
+        crate::analyze::single(app, p);
+        return Placed { deck: None, message: None };
+    }
+    let now = decks_now(&st, gen0);
+    let asked = want.deck();
+    let why = asked.filter(|w| deck_for(Some(*w), &now) != Some(*w)).map(|w| why_not(w, &now[w]));
+    if let Some(d) = deck_for(asked, &now) {
+        if !st.engine.snapshot().decks.get(d).is_some_and(|x| x.playing) {
+            match crate::commands::start_load(app, d, p.clone()) {
+                Ok(()) => return Placed { deck: Some(d), message: why.map(|w| format!("{w} — трек на деке {}", LETTERS[d])) },
+                Err(e) => log::warn!("could not load the download on deck {d}: {e}"),
+            }
+        }
+    }
+    crate::analyze::single(app, p);
+    let message = match why {
+        Some(w) => format!("{w} — трек в библиотеке"),
+        None => "Свободной деки нет — трек в библиотеке".into(),
+    };
+    Placed { deck: None, message: Some(message) }
+}
+
 /// What yt-dlp said.
 struct Run {
-    /// The file it wrote.
+    /// The file it wrote (its last line naming a file).
     path: Option<PathBuf>,
     errors: Vec<String>,
+    /// What it printed about the video.
+    meta: Option<Value>,
+    /// The file it said it wrote.
+    printed: Option<PathBuf>,
+    /// Something did not pass the length / live filter.
+    filtered: bool,
+}
+
+/// What a download is told while yt-dlp runs.
+struct Hooks<'a> {
+    progress: &'a (dyn Fn(f64) + Sync),
+    phase: &'a (dyn Fn(&'static str) + Sync),
+    meta: &'a (dyn Fn(&Value) + Sync),
 }
 
 /// Read yt-dlp's output to the end, reporting progress (every percent) as
 /// it comes.
+#[cfg(test)]
 fn follow(out: impl Read + Send, err: impl Read + Send, progress: &(dyn Fn(f64) + Sync)) -> Run {
+    follow_with(out, err, &Hooks { progress, phase: &|_| {}, meta: &|_| {} })
+}
+
+/// …and the phase ("download", "convert") and what it says about the video.
+fn follow_with(out: impl Read + Send, err: impl Read + Send, hooks: &Hooks) -> Run {
     let shown = Mutex::new(-1.0f64);
+    let filtered = AtomicBool::new(false);
+    let converting = AtomicBool::new(false);
     let report = |line: &str| {
         if let Some(p) = progress_of(line) {
             let mut last = shown.lock().unwrap();
+            if *last < 0.0 {
+                (hooks.phase)("download");
+            }
             if p - *last >= 1.0 || (p >= 100.0 && *last < 100.0) {
                 *last = p;
-                progress(p.min(100.0));
+                (hooks.progress)(p.min(100.0));
             }
+        }
+        if line.contains("does not pass filter") {
+            filtered.store(true, Relaxed);
+        }
+        let convert = ["[ExtractAudio]", "[Merger]", "[FixupM4a]"].iter().any(|t| line.starts_with(t));
+        if convert && !converting.swap(true, Relaxed) {
+            (hooks.phase)("convert");
         }
     };
     std::thread::scope(|s| {
@@ -505,15 +828,26 @@ fn follow(out: impl Read + Send, err: impl Read + Send, progress: &(dyn Fn(f64) 
             }
             errors
         });
-        let mut path = None;
+        let (mut path, mut meta, mut printed) = (None, None, None);
         for line in lines(out) {
             report(&line);
+            if let Some(json) = line.strip_prefix("DJMODE-META ") {
+                if let Ok(v) = serde_json::from_str::<Value>(json) {
+                    (hooks.meta)(&v);
+                    meta = Some(v);
+                }
+                continue;
+            }
+            if let Some(json) = line.strip_prefix("DJMODE-PATH ") {
+                printed = serde_json::from_str::<String>(json).ok().map(PathBuf::from).filter(|p| p.is_file()).or(printed);
+                continue;
+            }
             let file = Path::new(line.trim());
             if !line.starts_with('[') && file.is_file() {
                 path = Some(file.to_path_buf());
             }
         }
-        Run { path, errors: side.join().unwrap_or_default() }
+        Run { path, errors: side.join().unwrap_or_default(), meta, printed, filtered: filtered.load(Relaxed) }
     })
 }
 
@@ -522,22 +856,11 @@ fn lines(r: impl Read) -> impl Iterator<Item = String> {
     BufReader::new(r).split(b'\n').map_while(Result::ok).map(|b| String::from_utf8_lossy(&b).trim_end_matches('\r').to_string())
 }
 
-/// What a stopped download leaves behind.
-fn remove_parts(dir: &Path, name: &str) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let file = e.file_name().to_string_lossy().into_owned();
-        if file.starts_with(name) && (file.ends_with(".part") || file.ends_with(".ytdl") || file.contains(".part-Frag")) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-/// Tag a download with the song it was asked for and put it in the
-/// library: in the library folder holding it, else in its own folder.
-fn add_to_library(app: &AppHandle, path: &Path, artist: &str, title: &str) {
+/// Tag a download with its song and put it in the library: in the library
+/// folder holding it, else in its own folder.
+fn add_to_library(app: &AppHandle, path: &Path, artist: &str, title: &str, album: Option<&str>) {
     let st = app.state::<AppState>();
-    let edit = TagEdit { title: Some(title.to_string()), artist: Some(artist.to_string()), ..Default::default() };
+    let edit = TagEdit { title: Some(title.to_string()), artist: Some(artist.to_string()), album: album.map(str::to_string), ..Default::default() };
     if let Err(e) = write_tags(path, &edit) {
         log::warn!("could not tag {}: {e}", path.display());
     }
@@ -548,12 +871,31 @@ fn add_to_library(app: &AppHandle, path: &Path, artist: &str, title: &str) {
     let _ = app.emit("library-changed", ());
 }
 
+/// Stop a process and everything it started (yt-dlp's own child on
+/// Windows, ffmpeg).
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    let res = Command::new("/bin/kill").args(["-TERM", &format!("-{pid}")]).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let res = {
+        use std::os::windows::process::CommandExt;
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x0800_0000).stdout(Stdio::null()).stderr(Stdio::null()).status()
+    };
+    #[cfg(not(any(unix, windows)))]
+    let res: std::io::Result<std::process::ExitStatus> = Err(std::io::ErrorKind::Unsupported.into());
+    if let Err(e) = res {
+        log::warn!("could not stop process {pid}: {e}");
+    }
+}
+
 /// Stop a download under way.
 #[tauri::command]
 pub fn download_cancel(id: String) {
-    if let Some(job) = JOBS.lock().unwrap().get(&id) {
-        job.cancelled.store(true, Relaxed);
-        let _ = job.child.lock().unwrap().kill();
+    let job = JOBS.lock().unwrap().get(&id).map(|j| (j.pid, j.child.clone(), j.cancelled.clone()));
+    if let Some((pid, child, cancelled)) = job {
+        cancelled.store(true, Relaxed);
+        kill_tree(pid);
+        let _ = child.lock().unwrap().kill();
     }
 }
 
@@ -644,8 +986,88 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The lines this app asks yt-dlp for: metadata and the file as
+    /// ASCII-escaped JSON, the stages, the filter.
+    #[cfg(unix)]
+    #[test]
+    fn yt_dlp_prints_are_read() {
+        let dir = std::env::temp_dir().join(format!("djmode-dl2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("djmode-77.m4a");
+        // "Ночь" as yt-dlp's JSON writes it: \u escapes, ASCII only.
+        let script = format!(
+            "echo 'DJMODE-META {{\"title\": \"Kora - \\u041d\\u043e\\u0447\\u044c (Official Video)\", \"duration\": 201}}'; \
+             echo '[download]  50.0% of 3.10MiB' >&2; echo '[ExtractAudio] Destination: x' >&2; \
+             echo '[download] Video does not pass filter (!is_live), skipping' >&2; \
+             printf 'x' > '{0}'; echo 'DJMODE-PATH \"{0}\"'; echo 'DJMODE-PATH \"/nowhere/at/all.m4a\"'",
+            file.display()
+        );
+        let mut child = Command::new("sh").args(["-c", &script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let (phases, metas) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let run = follow_with(
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+            &Hooks {
+                progress: &|_| {},
+                phase: &|p| phases.lock().unwrap().push(p),
+                meta: &|m| metas.lock().unwrap().push(guess_tags(Some(m), "youtube.com")),
+            },
+        );
+        assert!(child.wait().unwrap().success());
+        assert_eq!(run.printed.as_deref(), Some(file.as_path()), "a printed path that is no file is passed over");
+        assert!(run.path.is_none(), "the JSON lines are not taken for plain paths");
+        assert!(run.filtered);
+        assert_eq!(*phases.lock().unwrap(), ["download", "convert"]);
+        assert_eq!(*metas.lock().unwrap(), [("Kora".to_string(), "Ночь".to_string())]);
+        assert_eq!(run.meta.as_ref().and_then(|m| m.get("duration")?.as_u64()), Some(201));
+
+        // Its own files are found and cleaned up; nothing else is touched.
+        std::fs::write(dir.join("djmode-77.webm.part"), "x").unwrap();
+        std::fs::write(dir.join("djmode-77.mp3"), "x").unwrap();
+        std::fs::write(dir.join("djmode-770.m4a"), "x").unwrap();
+        std::fs::write(dir.join("Kora - Ночь.m4a"), "x").unwrap();
+        assert_eq!(find_temp(&dir, "77").as_deref(), Some(file.as_path()), "M4A first, never a fragment");
+        let moved = rename_free(&file, &dir, "Kora - Ночь", "m4a");
+        assert_eq!(moved, dir.join("Kora - Ночь (2).m4a"), "a taken name gets a number");
+        cleanup(&dir, "77");
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["Kora - Ночь (2).m4a", "Kora - Ночь.m4a", "djmode-770.m4a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Stopping a download stops what yt-dlp started too (ffmpeg): else
+    /// the pipes stay open and nothing ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_download_stops_the_whole_tree() {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30 & sleep 30"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            kill_tree(pid);
+        });
+        let run = follow(out, err, &|_| {});
+        let _ = child.wait();
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(run.path.is_none());
+    }
+
     #[test]
     fn downloads_get_safe_names_and_progress_is_read() {
+        assert_eq!(file_name("", "con"), "_con");
+        assert_eq!(file_name("", "COM1.mix"), "_COM1.mix");
+        assert_eq!(file_name("", "Console"), "Console");
+        assert_eq!(file_name("", "COM0"), "COM0");
         assert_eq!(file_name("AC/DC", "Back: In *Black*?"), "AC DC - Back In Black");
         assert_eq!(file_name("", " ...Intro. "), "Intro");
         assert_eq!(file_name("Kora", "100% Night"), "Kora - 100 Night");

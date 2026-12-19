@@ -35,6 +35,7 @@ import { Overview } from "./Overview";
 import { UserPadEditor } from "./UserPadEditor";
 import { hotCueColor, hotCueName } from "./waveDraw";
 import { MediaTags } from "../video/VideoPanel";
+import { useDownloads, type Download } from "../lib/downloads";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
 const KEY_LOCK_KEYS = ["E", "I"];
@@ -65,6 +66,20 @@ function LiveText({ get, className }: { get: (now: number) => string; className?
   return <span ref={ref} className={className} />;
 }
 
+/** A download on its way to this deck. */
+function DeckDownload({ job, loaded }: { job: Download; loaded: boolean }) {
+  const pct = `${Math.round(job.progress)}%`;
+  const text = job.phase === "convert" || job.phase === "place" ? "обрабатываю…" : loaded ? `далее сюда: ${job.label} · ${pct}` : `${pct} · ${job.label}`;
+  return (
+    <span className="deck-dl" title={`Скачивается: ${job.label}`}>
+      ⬇ {text}
+      <button className="deck-dl-x" title="Остановить загрузку" onClick={() => api.downloadCancel(job.id).catch((e) => useStore.getState().notify(String(e)))}>
+        ✕
+      </button>
+    </span>
+  );
+}
+
 function DeckHeader({ deck }: { deck: number }) {
   const info = useStore((s) => s.decks[deck]);
   const other = useStore((s) => s.decks[deck ^ 1]);
@@ -81,7 +96,8 @@ function DeckHeader({ deck }: { deck: number }) {
   const hasKey = !!info.camelot;
   const gridEdit = useStore((s) => s.deckUi[deck].gridEdit);
   const setDeckUi = useStore((s) => s.setDeckUi);
-  const title = info.meta?.title || (info.loading ? "Загрузка…" : "Перетащите трек сюда");
+  const incoming = useDownloads((s) => Object.values(s.jobs).find((j) => j.state === "running" && j.deck === deck) ?? null);
+  const title = info.meta?.title || (info.loading ? "Загрузка…" : "Перетащите трек или вставьте ссылку");
   return (
     <header className="deck-head">
       <div className="deck-badge">{DECK_NAMES[deck]}</div>
@@ -90,7 +106,8 @@ function DeckHeader({ deck }: { deck: number }) {
           {title}
         </div>
         <div className="artist">
-          {info.error ? <span className="error">{info.error}</span> : info.meta?.artist || " "}
+          {info.error ? <span className="error">{info.error}</span> : info.meta?.artist || (incoming ? "" : " ")}
+          {incoming && <DeckDownload job={incoming} loaded={!!info.meta} />}
           <MediaTags deck={deck} trackId={info.meta ? info.trackId : null} />
         </div>
       </div>

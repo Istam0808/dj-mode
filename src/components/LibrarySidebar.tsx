@@ -259,6 +259,13 @@ export function LibrarySidebar() {
         <button className="small" onClick={() => setImporting(true)} title="Плейлисты и метки из iTunes, Rekordbox, Traktor, Serato">
           Импорт…
         </button>
+        <button
+          className="small"
+          onClick={() => useStore.setState({ linkCard: { url: null, deck: null } })}
+          title="Скачать трек по ссылке (YouTube, SoundCloud, Bandcamp и другие сайты) через yt-dlp и поставить на деку"
+        >
+          + Ссылка
+        </button>
         <button className="small" onClick={() => api.rescan()} title="Пересканировать все папки" disabled={!library.folders.length}>
           ⟳
         </button>

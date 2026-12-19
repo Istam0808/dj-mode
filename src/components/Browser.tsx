@@ -15,6 +15,8 @@ import { TransitionEditor } from "./TransitionEditor";
 import { KaraokePanel } from "./KaraokePanel";
 import { SuggestPanel } from "./SuggestPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
+import { SearchLink } from "./LinkCard";
+import { parseLink } from "../lib/links";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 
@@ -326,6 +328,8 @@ export function Browser() {
           ? smartLabel(source.id)
           : null;
 
+  const searchLink = parseLink(search) != null;
+
   return (
     <section className="browser">
       <LibrarySidebar />
@@ -341,7 +345,7 @@ export function Browser() {
             <input
               ref={searchBox}
               className="search"
-              placeholder="Поиск: артист, название, жанр, тональность…"
+              placeholder="Поиск: артист, название, жанр, тональность… или ссылка на трек"
               value={search}
               onChange={(e) => useStore.setState({ search: e.target.value })}
               onKeyDown={(e) => {
@@ -355,6 +359,7 @@ export function Browser() {
             <span className="tracks-count">{tracksLabel(rows.length)}</span>
           </div>
           {isAutomix && <AutomixBar queued={rows.length} />}
+          {searchLink && <SearchLink text={search} onStart={() => useStore.setState({ search: "" })} />}
           <div className="tracks-head">
             {ordered && (
               <button
@@ -389,7 +394,7 @@ export function Browser() {
                     <p className="hint">или перетащите аудиофайл прямо на деку</p>
                   </>
                 ) : search.trim() ? (
-                  <p>Ничего не найдено</p>
+                  searchLink ? null : <p>Ничего не найдено</p>
                 ) : isAutomix ? (
                   <p className="hint">Перетащите сюда треки или выберите «В Automix» в меню трека — они сыграют сверху вниз</p>
                 ) : source.kind === "list" ? (

@@ -13,6 +13,7 @@ mod db;
 mod import;
 mod karaoke;
 mod library;
+mod link;
 mod lists;
 mod lyrics;
 mod net;
@@ -369,6 +370,7 @@ pub fn run() {
             online::download_tools,
             online::download_folder,
             online::download_track,
+            online::download_url,
             online::download_cancel,
             video::video_fullscreen,
             video::video_mix,

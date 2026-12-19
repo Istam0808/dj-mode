@@ -478,9 +478,14 @@ export const api = {
   downloadFolder(path: string) {
     return invoke<DownloadTools>("download_folder", { path });
   },
-  /** Progress comes as "download-progress". */
-  downloadTrack(id: string, artist: string, title: string) {
-    return invoke<void>("download_track", { id, artist, title });
+  /** Progress comes as "download-progress". `deck` null and `anywhere`:
+   * any empty deck; neither: the library only. */
+  downloadTrack(id: string, artist: string, title: string, album: string | null = null, duration: number | null = null, deck: number | null = null, anywhere = false) {
+    return invoke<void>("download_track", { id, artist, title, album, duration, deck, anywhere });
+  },
+  /** The track at a link (YouTube, SoundCloud…); returns the site's name. */
+  downloadUrl(id: string, url: string, deck: number | null, anywhere = false) {
+    return invoke<string>("download_url", { id, url, deck, anywhere });
   },
   downloadCancel(id: string) {
     return invoke<void>("download_cancel", { id });

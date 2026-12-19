@@ -12,6 +12,8 @@ import { Help } from "./components/Help";
 import { Mixer } from "./components/Mixer";
 import { Sampler } from "./components/Sampler";
 import { Controllers } from "./components/Controllers";
+import { DownloadsTray } from "./components/DownloadsTray";
+import { LinkCard, useLinkPaste } from "./components/LinkCard";
 import { Settings } from "./components/Settings";
 import { TopBar } from "./components/TopBar";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -90,6 +92,7 @@ export default function App() {
     };
   }, []);
   useOsDrop();
+  useLinkPaste();
 
   return (
     <div className={`app ${sandbox ? "sandbox" : ""}`} onContextMenu={(e) => e.preventDefault()}>
@@ -106,6 +109,8 @@ export default function App() {
       <Controllers />
       <ScheduleWindow />
       <UpdateBanner />
+      <LinkCard />
+      <DownloadsTray />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

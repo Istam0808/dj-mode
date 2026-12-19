@@ -275,6 +275,9 @@ interface State {
   settingsOpen: boolean;
   helpOpen: boolean;
   midiOpen: boolean;
+  /** The "track by link" card: the link (none: typed in the card) and the
+   * deck it was pasted over. */
+  linkCard: { url: string | null; deck: number | null } | null;
   /** Decks go out separately to a hardware mixer: the card's outputs, 0 when not. */
   externalMixer: number;
   midiDevices: MidiDevice[];
@@ -437,6 +440,7 @@ export const useStore = create<State>()((set, get) => ({
   settingsOpen: false,
   helpOpen: false,
   midiOpen: false,
+  linkCard: null,
   externalMixer: 0,
   midiDevices: [],
   keys: [],

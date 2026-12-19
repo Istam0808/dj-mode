@@ -74,6 +74,7 @@ export function Help() {
                     <tr><td><kbd>Колесо</kbd></td><td>Масштаб волны / крутилки</td></tr>
                     <tr><td><kbd>Правый клик</kbd></td><td>Удалить хот-кью, изменить свой пэд</td></tr>
                     <tr><td><kbd>Перетащить</kbd></td><td>Трек из браузера или Finder/Проводника на деку</td></tr>
+                    <tr><td><kbd>⌘V / Ctrl+V</kbd></td><td>Вне полей — трек по ссылке (YouTube, SoundCloud…): над пустой декой — сразу на неё</td></tr>
                   </tbody>
                 </table>
               </div>

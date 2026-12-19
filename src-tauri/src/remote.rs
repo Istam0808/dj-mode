@@ -285,6 +285,13 @@ pub struct Remote {
     ticks: AtomicU64,
 }
 
+impl Remote {
+    /// Decks the window shows (2 before it has said).
+    pub fn shown(&self) -> usize {
+        self.decks.load(Ordering::Relaxed).clamp(2, UI_DECKS)
+    }
+}
+
 /// What the window shows.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

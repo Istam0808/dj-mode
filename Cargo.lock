@@ -831,6 +831,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
  "ureq",
+ "url",
  "zip",
 ]
 

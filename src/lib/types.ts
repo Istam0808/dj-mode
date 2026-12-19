@@ -897,6 +897,11 @@ export interface DownloadEvent {
   progress: number;
   path: string | null;
   message: string | null;
+  /** "Artist — Title", once known. */
+  label: string | null;
+  /** The deck it is going to (running) or went on (done). */
+  deck: number | null;
+  phase: "meta" | "download" | "convert" | "place" | null;
 }
 
 /** What a scheduled event does. */
