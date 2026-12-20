@@ -3,11 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { download, songLabel, useDownloads } from "../lib/downloads";
+import { download, songLabel, useDownloads, type Download } from "../lib/downloads";
 import { formatBpm, formatTime, pitchSemitones, shiftedKey } from "../lib/format";
 import { DECK_COLORS, DECK_NAMES, live, shownDecks, useStore } from "../lib/store";
-import { retryOnline, setPicksSetting, unwantOnline, usePicks, wantOnline } from "../lib/picks";
+import { askPlans, mixLength, planText, retryOnline, setPicksSetting, unwantOnline, unwantPlans, usePicks, usePlans, wantOnline, wantPlans } from "../lib/picks";
 import { heardBpm, KEY_MATCH, scoreGrade, shiftLabel } from "../lib/suggest";
+import { mixLine, whyText } from "../lib/mixTiming";
+import { useMix } from "../lib/mixwatch";
 import type { DownloadTools, Mood, Picks, WebTrack } from "../lib/types";
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
@@ -39,6 +41,41 @@ function loadElsewhere(from: number, path: string) {
   st.loadTrack(deck, path);
 }
 
+/** The library's copy of a catalogue track: had, or just downloaded. */
+function haveOf(t: WebTrack, jobs: Record<string, Download>): string | null {
+  const job = jobs[String(t.id)];
+  return t.have ?? (job?.state === "done" && job.path ? job.path : null);
+}
+
+/** «переход через 1:05 · с 3:44» on the deck's strip, from the mix being
+ * planned (mixwatch) when it goes out of this deck. Its own component: it
+ * follows the playhead, once a second. */
+function MixSoon({ deck, path }: { deck: number; path: string }) {
+  const advice = useMix((s) => (s.from === deck ? s.advice : null));
+  const pos = useStore((s) => Math.floor(s.status?.decks[deck]?.position ?? 0));
+  const tempo = useStore((s) => s.status?.decks[deck]?.tempo ?? 0);
+  const playing = useStore((s) => !!s.status?.decks[deck]?.playing);
+  if (!advice || advice.from !== path || pos >= advice.outAt + advice.len) return null;
+  const at = formatTime(advice.outAt);
+  const text =
+    pos >= advice.outAt
+      ? `переход идёт · с ${at}`
+      : playing
+        ? `переход через ${formatTime((advice.outAt - pos) / Math.max(0.01, 1 + tempo))} · с ${at}`
+        : `переход с ${at}`;
+  const to = advice.to;
+  return (
+    <button
+      className="sg-soon"
+      disabled={!to}
+      title={`Переход с ${at} (${whyText(advice.whyOut)}), ${mixLength(advice)}${to ? ". Щелчок — редактор перехода" : ""}`}
+      onClick={() => to && useStore.setState({ editing: { kind: "transition", from: path, to } })}
+    >
+      {text}
+    </button>
+  );
+}
+
 /** Tracks to mix into from a deck's track: from the library (worked out
  * here) and from the open catalogue, with YouTube links and downloads. */
 export function SuggestPanel({ deck }: { deck: number }) {
@@ -54,6 +91,7 @@ export function SuggestPanel({ deck }: { deck: number }) {
   const showNext = usePicks((s) => s.showNext);
   const web = usePicks((s) => s.online[deck]) ?? null;
   const playing = useStore(useShallow((s) => s.status?.decks.map((d) => !!d?.playing) ?? []));
+  const plans = usePlans(deck);
   const [picks, setPicks] = useState<Picks | null>(null);
   const [tools, setTools] = useState<DownloadTools | null>(null);
   const [sounds, setSounds] = useState(0);
@@ -103,6 +141,23 @@ export function SuggestPanel({ deck }: { deck: number }) {
 
   // A download that finished is in the library now.
   const libraryPaths = useMemo(() => new Set(library.tracks.map((t) => t.path)), [library]);
+  const analysed = useMemo(() => new Set(library.tracks.filter((t) => t.analyzed).map((t) => t.path)), [library]);
+
+  // When to mix into the best analysed picks and the catalogue's tracks
+  // the library has (picks.ts asks a moment later, and again when the
+  // deck's bars or how it is heard change).
+  const planPaths = useMemo(() => {
+    const mine = (picks?.picks ?? []).filter((p) => p.track.analyzed).slice(0, 12).map((p) => p.track.path);
+    const have = (webNow?.data?.tracks ?? []).map((t) => haveOf(t, jobs)).filter((p): p is string => !!p && analysed.has(p));
+    return [...new Set([...mine, ...have])].join("\n");
+  }, [picks, webNow, jobs, analysed]);
+  useEffect(() => {
+    wantPlans(deck);
+    return () => unwantPlans(deck);
+  }, [deck]);
+  useEffect(() => {
+    if (path && planPaths) askPlans(deck, planPaths.split("\n"));
+  }, [deck, path, planPaths, bpm, camelot, info?.structure]);
 
   const setMoodKept = (m: Mood) => {
     setMood(m);
@@ -129,10 +184,11 @@ export function SuggestPanel({ deck }: { deck: number }) {
 
   const webState = (t: WebTrack) => {
     const job = jobs[String(t.id)];
-    const have = t.have ?? (job?.state === "done" && job.path ? job.path : null);
+    const have = haveOf(t, jobs);
     if (have) {
+      const plan = plans?.[have];
       return (
-        <span className="sg-have" title={libraryPaths.has(have) ? have : `${have}\n(ещё не в библиотеке)`}>
+        <span className="sg-have" title={libraryPaths.has(have) ? `${have}${plan ? `\n${planText(plan, deck, false)}` : ""}` : `${have}\n(ещё не в библиотеке)`}>
           ✓ есть {loadButtons(have)}
         </span>
       );
@@ -228,6 +284,7 @@ export function SuggestPanel({ deck }: { deck: number }) {
                 энергия {Math.round(picks.energy)}
               </span>
             )}
+            <MixSoon deck={deck} path={meta.path} />
           </div>
 
           <div className="sg-head">
@@ -242,12 +299,13 @@ export function SuggestPanel({ deck }: { deck: number }) {
             <div className="sg-list">
               {picks.picks.map((p) => {
                 const t = p.track;
+                const plan = plans?.[t.path];
                 return (
                   <div
                     key={t.path}
                     className="sg-row"
                     onDoubleClick={() => loadElsewhere(deck, t.path)}
-                    title={`${t.path}\nДвойной щелчок — на свободную деку`}
+                    title={`${t.path}${plan ? `\n${planText(plan, deck, false)}` : ""}\nДвойной щелчок — на свободную деку`}
                   >
                     <span className={`sg-score ${scoreGrade(p.score)}`} title="Насколько подходит, из 100">
                       {p.score}
@@ -265,6 +323,25 @@ export function SuggestPanel({ deck }: { deck: number }) {
                     </span>
                     <span className="sg-num" title="Энергия, 1–10">
                       {p.energy != null ? Math.round(p.energy) : ""}
+                    </span>
+                    <span className="sg-mix">
+                      {plan ? (
+                        <span className="sg-mix-at">{mixLine(plan)}</span>
+                      ) : !t.analyzed || plan === null ? (
+                        <span className="sg-mix-at" title="время перехода появится после анализа">
+                          —
+                        </span>
+                      ) : (
+                        <span className="sg-mix-at" />
+                      )}
+                      <button
+                        className="sg-mix-edit"
+                        title={`Редактор перехода: из трека деки ${DECK_NAMES[deck]} в этот`}
+                        onClick={() => useStore.setState({ editing: { kind: "transition", from: meta.path, to: t.path } })}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                      >
+                        ⇄
+                      </button>
                     </span>
                     <span className="sg-why">
                       {p.why.slice(0, 3).map((w) => (

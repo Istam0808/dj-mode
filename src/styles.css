@@ -5765,7 +5765,7 @@ html.video-window #root {
 
 .sg-row {
   display: grid;
-  grid-template-columns: 34px minmax(140px, 2.2fr) 70px 40px 26px minmax(120px, 2fr) 62px;
+  grid-template-columns: 34px minmax(110px, 2.2fr) 70px 40px 26px 170px minmax(100px, 2fr) 62px;
   align-items: center;
   gap: 8px;
   min-height: 38px;
@@ -7114,4 +7114,171 @@ html.video-window #root {
 .sg-fix {
   display: block;
   color: var(--yellow);
+}
+
+/* ---- mix timing: decks ---- */
+
+.deck-times .mx-phrase {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* No structure (or not loaded): no empty gap in the row. */
+.deck-times .mx-phrase:empty {
+  display: none;
+}
+
+.mx-count,
+.mx-entry {
+  flex: none;
+  align-self: center;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+/* Far off: time to go, quiet. Close: bars (yellow, the colour of the
+   blend on the waves), then now (green) and late (red). */
+.mx-count {
+  min-width: 52px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.mx-count[data-kind="bars"] {
+  border-color: rgba(255, 210, 61, 0.55);
+  background: rgba(255, 210, 61, 0.14);
+  color: #ffd23d;
+}
+
+.mx-count[data-kind="now"] {
+  border-color: rgba(62, 224, 143, 0.6);
+  background: rgba(62, 224, 143, 0.16);
+  color: var(--green);
+}
+
+.mx-count[data-kind="late"] {
+  border-color: rgba(255, 77, 94, 0.6);
+  background: rgba(255, 77, 94, 0.14);
+  color: var(--red);
+}
+
+.mx-count.mx-alone {
+  cursor: default;
+}
+
+.mx-count:not(.mx-alone):hover {
+  filter: brightness(1.25);
+}
+
+.mx-entry {
+  border: 1px solid rgba(62, 224, 143, 0.55);
+  background: rgba(62, 224, 143, 0.1);
+  color: var(--green);
+}
+
+.mx-entry:not(:disabled):hover {
+  background: rgba(62, 224, 143, 0.22);
+}
+
+/* Narrow decks: the phrase count gives way to the times and the chip. */
+@media (max-width: 1180px) {
+  .deck-times .mx-phrase {
+    display: none;
+  }
+}
+
+@media (max-width: 1260px) {
+  .decks.four .deck-times .mx-phrase {
+    display: none;
+  }
+}
+
+/* ---- mix timing: panels ---- */
+.sg-mix {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sg-mix-at {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: color-mix(in srgb, var(--yellow) 75%, var(--text));
+}
+
+.sg-mix-edit {
+  flex: none;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.sg-mix-edit:hover {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.sg-soon {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid rgba(255, 210, 61, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 210, 61, 0.08);
+  color: var(--yellow);
+  font-family: var(--font-num);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sg-soon:hover:not(:disabled) {
+  background: rgba(255, 210, 61, 0.18);
+}
+
+.sg-soon:disabled {
+  opacity: 1;
+}
+
+.amx-phrases {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tr-advice {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 2px solid #ffd23d;
+  border-radius: 0 6px 6px 0;
+  background: rgba(255, 210, 61, 0.06);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tr-note {
+  margin-right: auto;
+  align-self: center;
+  font-size: 11px;
+  color: var(--muted);
 }

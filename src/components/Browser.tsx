@@ -18,6 +18,7 @@ import { LibrarySidebar } from "./LibrarySidebar";
 import { SearchLink } from "./LinkCard";
 import { NextBar } from "./NextBar";
 import { parseLink } from "../lib/links";
+import { barsLabel } from "../lib/mixTiming";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 
@@ -546,6 +547,7 @@ function karaokeAdd(paths: string[]) {
 }
 
 const MODE_NAMES: Record<AutomixMode, string> = { smart: "Сведение", fade: "Плавно", cut: "Подряд" };
+const FIT_TITLE = "Длина сведения по длине аутро и интро треков, 8–64 доли";
 
 /** Automix controls above its queue. */
 function AutomixBar({ queued }: { queued: number }) {
@@ -571,7 +573,7 @@ function AutomixBar({ queued }: { queued: number }) {
         left == null
           ? `Дека ${DECK_NAMES[am.deck]} на паузе`
           : queued
-            ? `Дека ${DECK_NAMES[am.deck]} · переход через ${formatTime(Math.max(0, left))}`
+            ? `Дека ${DECK_NAMES[am.deck]} · переход через ${formatTime(Math.max(0, left))}${am.mixBars != null ? ` · ${barsLabel(am.mixBars * 4)}` : ""}`
             : `Дека ${DECK_NAMES[am.deck]} · последний трек`;
     } else status = "Загружаю…";
   }
@@ -593,13 +595,29 @@ function AutomixBar({ queued }: { queued: number }) {
         ))}
       </select>
       {s.mode === "smart" && (
-        <select value={s.beats} onChange={(e) => set({ beats: Number(e.target.value) })} title="Длина сведения">
+        <select
+          value={s.fit ? "fit" : s.beats}
+          onChange={(e) => set(e.target.value === "fit" ? { fit: true } : { fit: false, beats: Number(e.target.value) })}
+          title={s.fit ? FIT_TITLE : "Длина сведения"}
+        >
+          <option value="fit" title={FIT_TITLE}>
+            по трекам
+          </option>
           {[8, 16, 32, 64].map((b) => (
             <option key={b} value={b}>
               {b} долей
             </option>
           ))}
         </select>
+      )}
+      {s.mode === "smart" && (
+        <label
+          className="amx-phrases"
+          title="Начинать переход на границе фразы в аутро и заводить следующий трек так, чтобы его дроп пришёлся на конец перехода"
+        >
+          <input type="checkbox" checked={s.phrases} onChange={(e) => set({ phrases: e.target.checked })} />
+          по фразам
+        </label>
       )}
       {s.mode === "fade" && (
         <select value={s.fadeSecs} onChange={(e) => set({ fadeSecs: Number(e.target.value) })} title="Длина перехода">

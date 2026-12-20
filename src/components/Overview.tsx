@@ -2,12 +2,16 @@ import { useRef } from "react";
 import { api } from "../lib/api";
 import { useCanvas } from "../lib/hooks";
 import { DECK_COLORS, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
-import { drawBands, hotCueColor } from "./waveDraw";
+import { drawBands, drawSections, hotCueColor, MIX_IN_COLOR, MIX_OUT_COLOR, MIX_SPAN_FILL } from "./waveDraw";
+import { useMix } from "../lib/mixwatch";
+import type { TrackStructure } from "../lib/types";
 
 /** Whole-track waveform with playhead and cue markers; click or drag to seek. */
 export function Overview({ deck }: { deck: number }) {
-  const cache = useRef<{ wf: Uint8Array | null; w: number; h: number; img: HTMLCanvasElement | null }>({
+  const cache = useRef<{ wf: Uint8Array | null; st: TrackStructure | null; dur: number; w: number; h: number; img: HTMLCanvasElement | null }>({
     wf: null,
+    st: null,
+    dur: 0,
     w: 0,
     h: 0,
     img: null,
@@ -24,9 +28,10 @@ export function Overview({ deck }: { deck: number }) {
     const dur = snap.duration || info.duration;
     if (dur <= 0) return;
 
-    // Render the static waveform once per track and size.
+    // Render the static waveform (and the parts band under it) once per
+    // track, structure and size.
     const c = cache.current;
-    if (c.wf !== info.waveform || c.w !== w || c.h !== h || !c.img) {
+    if (c.wf !== info.waveform || c.st !== info.structure || c.dur !== dur || c.w !== w || c.h !== h || !c.img) {
       const dpr = window.devicePixelRatio || 1;
       const img = document.createElement("canvas");
       img.width = Math.round(w * dpr);
@@ -35,7 +40,8 @@ export function Overview({ deck }: { deck: number }) {
       ictx.scale(dpr, dpr);
       const bins = info.waveform.length / 4;
       drawBands(ictx, info.waveform, 0, w, 1, (x) => (x / w) * bins, h / 2, h / 2 - 2);
-      Object.assign(c, { wf: info.waveform, w, h, img });
+      if (info.structure) drawSections(ictx, info.structure.parts, (t) => (t / dur) * w, h - 3, 3, DECK_COLORS[deck], w);
+      Object.assign(c, { wf: info.waveform, st: info.structure, dur, w, h, img });
     }
     ctx.drawImage(c.img!, 0, 0, w, h);
 
@@ -57,6 +63,27 @@ export function Overview({ deck }: { deck: number }) {
       ctx.fillStyle = hotCueColor(info.hotLabels, i);
       ctx.fillRect(Math.round(xAt(t)) - 1, 0, 3, 6);
     });
+
+    // The planned mix: its span on the deck mixed from, the entry on the
+    // deck mixed into (only while the plan is for the track loaded).
+    const mix = useMix.getState();
+    const a = mix.advice;
+    const path = info.meta?.path;
+    if (a && mix.from === deck && a.from === path) {
+      const x0 = xAt(a.outAt);
+      ctx.fillStyle = MIX_SPAN_FILL;
+      ctx.fillRect(x0, 0, Math.max(1, xAt(a.outAt + a.len) - x0), h);
+      ctx.fillStyle = MIX_OUT_COLOR;
+      ctx.fillRect(Math.round(x0), 0, 1, h);
+    } else if (a && mix.to === deck && a.to === path && a.inAt != null) {
+      const x = Math.round(xAt(a.inAt)) + 0.5;
+      ctx.fillStyle = MIX_IN_COLOR;
+      ctx.beginPath();
+      ctx.moveTo(x - 5, h);
+      ctx.lineTo(x + 5, h);
+      ctx.lineTo(x, h - 7);
+      ctx.fill();
+    }
 
     // Last 30 s: red edge warning.
     if (snap.playing && dur - pos < 30) {

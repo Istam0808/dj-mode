@@ -4,7 +4,8 @@
 // downloads it onto a free deck).
 import { download, useDownloads } from "../lib/downloads";
 import { formatBpm } from "../lib/format";
-import { usePicks } from "../lib/picks";
+import { mixLine, whyText } from "../lib/mixTiming";
+import { usePicks, usePlans } from "../lib/picks";
 import { DECK_NAMES, live, shownDecks, useStore } from "../lib/store";
 import { freeDeck, KEY_MATCH, scoreGrade, shiftLabel } from "../lib/suggest";
 
@@ -30,6 +31,7 @@ export function NextBar() {
   const four = useStore((s) => s.fourDecks);
   const decks = useStore((s) => s.decks);
   const playing = useStore((s) => (lead != null ? !!s.status?.decks[lead]?.playing : false));
+  const plans = usePlans(lead);
   if (!show || lead == null || !leadPath || hiddenFor === leadPath || (!local.length && !web?.data)) return null;
 
   const notify = useStore.getState().notify;
@@ -41,11 +43,16 @@ export function NextBar() {
   const to = target();
   const online = webOn && playing && web?.data ? web.data.tracks.filter((t) => !t.have).slice(0, 2) : [];
 
+  // When to mix, once planned: «Переход: 3:44 → 0:32 · 8 т. — начало аутро».
+  const timing = (path: string) => {
+    const a = plans?.[path];
+    return a ? `\nПереход: ${mixLine(a)} — ${whyText(a.whyOut)}` : "";
+  };
   const libraryChips = local.slice(0, 3).map((p) => (
     <button
       key={p.track.path}
       className="next-chip"
-      title={`${p.track.artist ? `${p.track.artist} — ` : ""}${p.track.title}\nСовпадение ${p.score} из 100${p.shift != null ? ` · темп ${shiftLabel(p.shift)}` : ""}${p.key ? ` · ${KEY_MATCH[p.key]}` : ""}${p.why.length ? ` · ${p.why.slice(0, 3).join(", ")}` : ""}\nЩелчок — на свободную деку`}
+      title={`${p.track.artist ? `${p.track.artist} — ` : ""}${p.track.title}\nСовпадение ${p.score} из 100${p.shift != null ? ` · темп ${shiftLabel(p.shift)}` : ""}${p.key ? ` · ${KEY_MATCH[p.key]}` : ""}${p.why.length ? ` · ${p.why.slice(0, 3).join(", ")}` : ""}${timing(p.track.path)}\nЩелчок — на свободную деку`}
       onClick={() => {
         const d = target();
         if (d == null) notify("Свободной деки нет — поставьте одну на паузу");

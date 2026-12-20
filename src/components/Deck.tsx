@@ -36,6 +36,10 @@ import { UserPadEditor } from "./UserPadEditor";
 import { hotCueColor, hotCueName } from "./waveDraw";
 import { MediaTags } from "../video/VideoPanel";
 import { useDownloads, type Download } from "../lib/downloads";
+import { beatAt } from "../lib/grid";
+import { adviceLine, barsLabel, countdown, phraseAt, whyText } from "../lib/mixTiming";
+import { useMix } from "../lib/mixwatch";
+import type { MixAdvice } from "../lib/types";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
 const KEY_LOCK_KEYS = ["E", "I"];
@@ -159,7 +163,104 @@ function DeckHeader({ deck }: { deck: number }) {
   );
 }
 
+/** Beats on the deck's grid from `t0` to `t1` seconds (null: no grid). */
+function beatsBetween(deck: number, t0: number, t1: number): number | null {
+  const info = useStore.getState().decks[deck];
+  if (info.bpm != null && info.anchors.length >= 2) {
+    const g = { bpm: info.bpm, firstBeat: info.firstBeat, anchors: info.anchors };
+    return beatAt(g, t1) - beatAt(g, t0);
+  }
+  const bpm = live.status?.decks[deck]?.bpm || info.bpm;
+  return bpm ? ((t1 - t0) * bpm) / 60 : null;
+}
+
+/** «фраза 5/24» where the playhead is; the text is made again only when
+ * the phrase changes. */
+function usePhraseText(deck: number) {
+  const memo = useRef({ n: 0, of: 0, text: "" });
+  return (now: number) => {
+    const info = useStore.getState().decks[deck];
+    const d = live.status?.decks[deck];
+    if (!info.structure || !d?.loaded || d.trackId !== info.trackId) return "";
+    const p = phraseAt(info.structure.phrases, livePosition(deck, now));
+    if (!p) return "";
+    const m = memo.current;
+    if (p.n !== m.n || p.of !== m.of) memo.current = { n: p.n, of: p.of, text: `фраза ${p.n}/${p.of}` };
+    return memo.current.text;
+  };
+}
+
+/** Countdown to the mix out of this deck: time while it is far, bars once
+ * close, then now and late. Updated per frame without re-rendering React.
+ * A click opens the transition editor for the two tracks. `more`: B's tempo
+ * and key against A. */
+function MixOutChip({ deck, a, more }: { deck: number; a: MixAdvice; more: string }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const last = useRef("");
+  const at = formatTime(a.outAt);
+  useAnimationFrame((now) => {
+    const el = ref.current;
+    const d = live.status?.decks[deck];
+    if (!el || !d?.loaded) return;
+    const pos = livePosition(deck, now);
+    const beats = pos < a.outAt ? beatsBetween(deck, pos, a.outAt) : null;
+    const c = countdown(a.outAt, a.len, pos, d.tempo, beats == null ? null : beats / 4);
+    // Far off, the chip also says the second the mix starts at.
+    const text = c.kind === "secs" ? `${c.text} · ${at}` : c.text;
+    if (text !== last.current) {
+      el.textContent = text;
+      last.current = text;
+    }
+    if (el.dataset.kind !== c.kind) el.dataset.kind = c.kind;
+  });
+  const len = a.bars != null ? barsLabel(a.bars * 4) : a.mode === "cut" || a.len < 0.5 ? "без наложения" : `${Math.round(a.len)} с`;
+  const to = a.to;
+  return (
+    <button
+      ref={ref}
+      className={`mx-count ${to ? "" : "mx-alone"}`}
+      title={`Переход с ${formatTime(a.outAt)} (${whyText(a.whyOut, "out")}), ${len}.${more ? ` ${more}.` : ""}${to ? " Щелчок — редактор перехода" : ""}`}
+      onClick={() => to && useStore.setState({ editing: { kind: "transition", from: a.from, to } })}
+    />
+  );
+}
+
+/** The planned mix on this deck: a countdown on the deck mixed from, the
+ * entry point on the deck mixed into (a click puts the deck there). Shown
+ * only while the plan is for the tracks loaded (the store keeps an ejected
+ * track's info, so the engine must hold it too). */
+function MixChip({ deck }: { deck: number }) {
+  const path = useStore((s) => s.decks[deck].meta?.path ?? null);
+  const held = useStore((s) => {
+    const d = s.status?.decks[deck];
+    return !!d?.loaded && d.trackId === s.decks[deck].trackId;
+  });
+  const playing = useStore((s) => !!s.status?.decks[deck]?.playing);
+  const side = useMix((m) => (m.from === deck ? "from" : m.to === deck ? "to" : null));
+  const a = useMix((m) => (m.from === deck || m.to === deck ? m.advice : null));
+  // The Key Lock hint is left out while B's Key Lock is on.
+  const toDeck = useMix((m) => m.to);
+  const lockB = useStore((s) => toDeck != null && !!s.status?.decks[toDeck]?.keyLock);
+  if (!a || !path || !held) return null;
+  const more = adviceLine(a, lockB);
+  if (side === "from") return a.from === path ? <MixOutChip deck={deck} a={a} more={more} /> : null;
+  if (a.to !== path || a.inAt == null) return null;
+  const at = a.inAt;
+  const t = formatTime(at);
+  return (
+    <button
+      className="mx-entry"
+      disabled={playing}
+      title={`Поставить на ${t}${a.whyIn ? `: ${whyText(a.whyIn, "in")}` : ""}.${more ? ` ${more}.` : ""}${playing ? " Пока дека играет, недоступно" : ""}`}
+      onClick={() => api.deck(deck, { type: "seek", value: at })}
+    >
+      ⤓ вход {t}
+    </button>
+  );
+}
+
 function DeckTimes({ deck }: { deck: number }) {
+  const phrase = usePhraseText(deck);
   return (
     <div className="deck-times">
       <LiveText
@@ -184,6 +285,8 @@ function DeckTimes({ deck }: { deck: number }) {
           return `${bar}.${(((beat % 4) + 4) % 4) + 1}`;
         }}
       />
+      <LiveText className="mx-phrase" get={phrase} />
+      <MixChip deck={deck} />
     </div>
   );
 }

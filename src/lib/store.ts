@@ -37,6 +37,7 @@ import type {
   StemsEvent,
   StemsMode,
   TrackMeta,
+  TrackStructure,
 } from "./types";
 
 export const DECKS = 4;
@@ -117,6 +118,8 @@ export interface DeckInfo {
   camelot: string | null;
   waveform: Uint8Array | null;
   waveformRate: number;
+  /** Bars, phrases and parts (seconds), once analysed. */
+  structure: TrackStructure | null;
 }
 
 const emptyDeck = (): DeckInfo => ({
@@ -135,6 +138,7 @@ const emptyDeck = (): DeckInfo => ({
   camelot: null,
   waveform: null,
   waveformRate: 150,
+  structure: null,
 });
 
 export interface Channel {
@@ -634,6 +638,7 @@ export async function startBridge() {
       error: null,
       bpm: meta.bpm,
       anchors: [],
+      structure: null,
     });
   });
 
@@ -656,6 +661,7 @@ export async function startBridge() {
       camelot: p.camelot,
       waveform,
       waveformRate: p.waveformRate,
+      structure: p.structure ?? null,
     });
   });
 
@@ -668,7 +674,7 @@ export async function startBridge() {
   await listen<DeckGridEvent>("deck-grid", (e) => {
     const p = e.payload;
     if (useStore.getState().decks[p.deck].trackId !== p.trackId) return;
-    patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, anchors: p.anchors, gridEdited: p.gridEdited });
+    patchDeck(p.deck, { bpm: p.bpm, firstBeat: p.firstBeat ?? 0, anchors: p.anchors, gridEdited: p.gridEdited, structure: p.structure ?? null });
   });
 
   await listen<RecordStatus>("record-status", (e) => useStore.setState({ record: e.payload }));

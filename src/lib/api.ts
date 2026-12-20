@@ -14,6 +14,7 @@ import type {
   DeckAction,
   DeviceInfo,
   HistoryDay,
+  Heard,
   ImportFound,
   ImportPreview,
   ImportReport,
@@ -38,6 +39,7 @@ import type {
   ListView,
   MidiDevice,
   MidiMap,
+  MixAdvice,
   MixerAction,
   Play,
   Poi,
@@ -463,6 +465,15 @@ export const api = {
   /** Library tracks that go well after `reference` (the deck as heard). */
   suggestTracks(reference: { path: string; bpm: number | null; camelot: string | null }, exclude: string[], mood: Mood) {
     return invoke<Picks>("suggest_tracks", { reference, exclude, mood });
+  },
+  /** When and how to mix from deck `from` into deck `to` (no deck: into a
+   * track like A), with `heard` what A sounds like now; null until A is analysed. */
+  mixPair(from: number, to: number | null, heard: Heard) {
+    return invoke<MixAdvice | null>("mix_pair", { from, to, heard });
+  },
+  /** The same for up to 30 library files, in their order (null: no analysis yet). */
+  mixPlans(from: number, paths: string[], heard: Heard) {
+    return invoke<(MixAdvice | null)[]>("mix_plans", { from, to: paths.slice(0, 30), heard });
   },
   /** Similar tracks from the open catalogue. */
   /** Similar tracks from the open catalogue, ordered by how well tempo

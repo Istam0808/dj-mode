@@ -16,8 +16,10 @@ mod library;
 mod link;
 mod lists;
 mod lyrics;
+mod mixplan;
 mod net;
 mod online;
+mod phrases;
 mod previews;
 mod remote;
 mod presets;
@@ -61,6 +63,8 @@ pub struct DeckSlot {
     /// The grid on the deck: set by hand or detected.
     pub grid: Option<dj_engine::Beatgrid>,
     pub waveform: Option<Arc<Waveform>>,
+    /// Bars, phrases and parts, on `grid` (cleared with it).
+    pub structure: Option<Arc<dj_engine::analysis::structure::Structure>>,
     /// Cue points changed: save them once the engine has applied it.
     pub cues_dirty: Option<Instant>,
     /// Names and colours of the track's hot cues, by pad.
@@ -265,6 +269,8 @@ pub fn run() {
             automix::automix_add,
             automix::transition_get,
             automix::transition_set,
+            mixplan::mix_pair,
+            mixplan::mix_plans,
             karaoke::karaoke_get,
             karaoke::karaoke_add,
             karaoke::karaoke_edit,

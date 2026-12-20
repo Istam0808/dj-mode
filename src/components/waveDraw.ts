@@ -1,7 +1,7 @@
 // Waveform drawing shared by the scrolling view and the track overview.
 // Data: [low, mid, high, peak] bytes per bin.
 
-import type { CueLabel } from "../lib/types";
+import type { CueLabel, TrackStructure } from "../lib/types";
 
 export const BAND_COLORS = ["#4f6bff", "#ff9a3c", "#eaf2ff"];
 export const HOT_CUE_COLORS = [
@@ -76,4 +76,70 @@ export function drawBands(
     ctx.fill(paths[b]);
   }
   ctx.globalAlpha = 1;
+}
+
+/** The mix to come: its span on the deck mixed from, the entry on the deck mixed into. */
+export const MIX_OUT_COLOR = "#ffd23d";
+export const MIX_SPAN_FILL = "rgba(255,210,61,0.18)";
+export const MIX_IN_COLOR = "#3ee08f";
+
+const PART_GREY = "#5b6577";
+const PART_BREAK = "#8a6cff";
+
+/**
+ * A track's parts as a band `bh` px tall at `y`: intro and outro grey, a
+ * break violet, the main part faint and a drop strong in the deck colour.
+ */
+export function drawSections(
+  ctx: CanvasRenderingContext2D,
+  parts: TrackStructure["parts"],
+  xAt: (t: number) => number,
+  y: number,
+  bh: number,
+  deckColor: string,
+  w: number,
+) {
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const a = Math.max(0, Math.round(xAt(p.from)));
+    const b = Math.min(w, Math.round(xAt(p.to)));
+    if (b <= a) continue;
+    ctx.globalAlpha = p.part === "main" ? 0.35 : p.part === "drop" ? 0.85 : 1;
+    ctx.fillStyle = p.part === "intro" || p.part === "outro" ? PART_GREY : p.part === "break" ? PART_BREAK : deckColor;
+    // A pixel's gap keeps two parts of one colour apart.
+    ctx.fillRect(a, y, Math.max(1, b - a - 1), bh);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** A text and its width in FLAG_FONT, measured once (-1 until then). */
+export interface Label {
+  text: string;
+  w: number;
+}
+
+export const label = (text: string): Label => ({ text, w: -1 });
+
+export const FLAG_FONT = "700 10px Inter, \"Segoe UI\", system-ui, sans-serif";
+
+/**
+ * A flag on the top edge at `x` with a line down from it: a filled tab
+ * with dark text (`solid`) or a dark tab with coloured text. Near the
+ * right edge it hangs to the left of its line, so it shows once the line does.
+ */
+export function drawFlag(ctx: CanvasRenderingContext2D, l: Label, x: number, color: string, w: number, h: number, solid: boolean) {
+  ctx.font = FLAG_FONT;
+  if (l.w < 0) l.w = ctx.measureText(l.text).width + 8;
+  if (x > w || x + l.w < 0) return;
+  const fx = x + l.w > w ? x - l.w + 1 : x;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.75;
+  ctx.fillRect(Math.round(x), 0, 1, h);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = solid ? color : "rgba(12,15,21,0.85)";
+  ctx.fillRect(fx, 0, l.w, 14);
+  ctx.fillStyle = solid ? "#0c0f15" : color;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(l.text, fx + 4, 7.5);
 }

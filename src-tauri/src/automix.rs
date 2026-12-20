@@ -8,13 +8,17 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
+use dj_engine::analysis::structure::Structure;
 use dj_engine::analysis::Waveform;
-use dj_engine::{Beatgrid, DeckCmd, EngineSnapshot, MixerCmd};
+use dj_engine::{Beatgrid, DeckCmd, DeckSnapshot, EngineSnapshot, MixerCmd};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{cues, settings, AppState};
+use crate::mixplan::{Heard, MixAdvice};
+use crate::phrases::{FileView, StructureView};
+use crate::{cues, settings, AppState, DeckSlot};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -40,11 +44,17 @@ pub struct Settings {
     pub fade_secs: f64,
     /// Length of a smart mix, beats.
     pub beats: u32,
+    /// A smart mix starts on a phrase line of the outro and brings the
+    /// next track in so that its drop lands as the mix ends.
+    pub phrases: bool,
+    /// A smart mix as long as the outro and the intro allow (8-64 beats)
+    /// rather than `beats`.
+    pub fit: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Smart, fade_secs: 8.0, beats: 16 }
+        Settings { mode: Mode::Smart, fade_secs: 8.0, beats: 16, phrases: true, fit: true }
     }
 }
 
@@ -54,6 +64,8 @@ impl Settings {
             mode: self.mode,
             fade_secs: if self.fade_secs.is_finite() { self.fade_secs.clamp(1.0, 30.0) } else { 8.0 },
             beats: self.beats.clamp(4, 64),
+            phrases: self.phrases,
+            fit: self.fit,
         }
     }
 }
@@ -63,8 +75,6 @@ impl Settings {
 const TEMPO_RETURN_SECS: f64 = 30.0;
 /// A load that has not finished in this long is given up.
 const LOAD_TIMEOUT: f64 = 90.0;
-/// Waveform level (0–255) under which the end of a track counts as silence.
-const SILENT: u8 = 6;
 
 /// What Automix needs to know about a deck.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +101,11 @@ pub struct DeckView {
     pub sound_end: Option<f64>,
     pub mix_in: Option<f64>,
     pub mix_out: Option<f64>,
+    /// Bars, phrases and parts, in beats of `grid`.
+    pub structure: Option<Arc<Structure>>,
+    /// The cue point: a deck's own, a file's stored one or its first
+    /// audible beat.
+    pub cue: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,7 +185,7 @@ pub fn plan(s: &Settings, d: &DeckView, next: &DeckView) -> (f64, f64, Mode) {
 }
 
 /// Where a track's sound ends (or the file, if that is not known).
-fn track_end(d: &DeckView) -> f64 {
+pub(crate) fn track_end(d: &DeckView) -> f64 {
     d.sound_end.filter(|e| *e > 0.0).unwrap_or(d.duration).min(d.duration)
 }
 
@@ -194,8 +209,13 @@ pub struct Automix {
     tempo_return: Option<TempoReturn>,
     /// Start the next mix now.
     skip: bool,
-    /// Where the current track's mix will start (for the panel).
+    /// Where the current track's mix will start, how long it is (seconds
+    /// of the track, and bars when it counts beats) and where the next one
+    /// comes in (for the panel).
     pub mix_at: Option<f64>,
+    pub mix_len: Option<f64>,
+    pub mix_bars: Option<f64>,
+    pub mix_in: Option<f64>,
 }
 
 impl Automix {
@@ -240,7 +260,7 @@ impl Automix {
         };
         let Some(c) = cur else {
             // Nothing playing: load the first track and start it.
-            self.mix_at = None;
+            (self.mix_at, self.mix_len, self.mix_bars, self.mix_in) = (None, None, None, None);
             if self.load_next(0, decks, head, now, &mut out) {
                 let path = self.pending.take().map(|p| p.path).unwrap_or_default();
                 out.push(Action::Crossfader(side(0)));
@@ -257,8 +277,12 @@ impl Automix {
         let n = 1 - c;
         let d = &decks[c];
         let ready = self.load_next(n, decks, head, now, &mut out);
-        let (start, len, mode) = plan(&self.settings, d, &decks[n]);
+        let p = crate::mixplan::plan_mix(&self.settings, d, &decks[n], None);
+        let (start, len, mode) = (p.start, p.len, p.mode);
         self.mix_at = Some(start);
+        self.mix_len = Some(len);
+        self.mix_bars = p.beats.map(|b| b / 4.0);
+        self.mix_in = decks[n].mix_in.or(p.entry);
 
         let ended = !d.playing && d.position >= d.duration - 0.05;
         if !ready {
@@ -275,7 +299,9 @@ impl Automix {
         self.skip = false;
         let next = &decks[n];
         let path = self.pending.take().map(|p| p.path).unwrap_or_default();
-        if let Some(t) = next.mix_in {
+        // The hand Mix in always; the planned entry only for a real blend,
+        // so B's drop lands as it ends.
+        if let Some(t) = next.mix_in.or(if mode == Mode::Smart && !ended { p.entry } else { None }) {
             out.push(Action::Seek(n, t));
         }
         // A track that has ended, or Cut: straight over.
@@ -394,15 +420,6 @@ impl Automix {
     }
 }
 
-/// Last audible moment of a track, from its waveform.
-pub fn sound_end(w: &Waveform) -> Option<f64> {
-    if w.rate <= 0.0 {
-        return None;
-    }
-    let bins = w.data.len() / 4;
-    (0..bins).rev().find(|&i| w.data[i * 4 + 3] > SILENT).map(|i| (i + 1) as f64 / w.rate)
-}
-
 // ------------------------------------------------------------- runtime --
 
 /// Automix and what the status thread keeps for it.
@@ -434,8 +451,12 @@ pub struct AutomixState {
     /// Deck being played from.
     pub deck: Option<usize>,
     pub mixing: bool,
-    /// Position in the current track where the next mix starts.
+    /// Position in the current track where the next mix starts, its length
+    /// (seconds of the track) and bars, and where the next track comes in.
     pub mix_at: Option<f64>,
+    pub mix_len: Option<f64>,
+    pub mix_in: Option<f64>,
+    pub mix_bars: Option<f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -447,58 +468,92 @@ struct MixerMoved {
 }
 
 fn state_of(a: &Automix) -> AutomixState {
-    AutomixState { on: a.on, settings: a.settings, deck: a.current(), mixing: a.mixing(), mix_at: a.mix_at.map(|t| (t * 10.0).round() / 10.0) }
+    let r = |t: Option<f64>| t.map(|t| (t * 10.0).round() / 10.0);
+    AutomixState {
+        on: a.on,
+        settings: a.settings,
+        deck: a.current(),
+        mixing: a.mixing(),
+        mix_at: r(a.mix_at),
+        mix_len: r(a.mix_len),
+        mix_in: r(a.mix_in),
+        mix_bars: r(a.mix_bars),
+    }
+}
+
+/// What Automix sees of a deck, its mix points left to the caller. Only
+/// Arcs are cloned: nothing is worked out per tick.
+fn seen(slot: &DeckSlot, d: &DeckSnapshot) -> DeckView {
+    let path = slot.meta.as_ref().filter(|_| d.loaded && d.track_id == slot.track_id).map(|m| m.path.clone());
+    let on = path.is_some();
+    let structure = slot.structure.clone().filter(|_| on);
+    DeckView {
+        ready: on && slot.analysis.is_some(),
+        path,
+        failed: slot.failed.clone(),
+        playing: d.playing,
+        position: d.position,
+        duration: d.duration,
+        bpm: d.bpm,
+        first_beat: d.first_beat,
+        grid: slot.grid.filter(|_| on),
+        tempo: d.tempo,
+        eq_low: d.eq[0],
+        sound_end: structure.as_ref().map(|s| s.sound_end).or_else(|| slot.waveform.as_deref().and_then(Waveform::sound_end)),
+        cue: on.then_some(d.cue),
+        structure,
+        mix_in: None,
+        mix_out: None,
+    }
+}
+
+/// What Automix would see of deck `i` now, mix points included. None when
+/// it holds no analysed track.
+pub(crate) fn deck_view(st: &AppState, snap: &EngineSnapshot, i: usize) -> Option<DeckView> {
+    let v = {
+        let slots = st.decks.lock().unwrap();
+        seen(slots.get(i)?, snap.decks.get(i)?)
+    };
+    let path = v.path.clone().filter(|_| v.ready)?;
+    let poi = cues::load_poi(&st.paths.data, Path::new(&path));
+    Some(DeckView { mix_in: poi.mix_in, mix_out: poi.mix_out, ..v })
 }
 
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
-    let mut rt = st.automix.lock().unwrap();
-    if !rt.automix.on {
-        if rt.last.as_ref().is_some_and(|l| l.on) {
-            let s = state_of(&rt.automix);
-            let _ = app.emit("automix", s.clone());
-            rt.last = Some(s);
-        }
-        return;
-    }
-    // The queue's head, four times a second.
-    rt.ticks = rt.ticks.wrapping_add(1);
-    if rt.ticks % 15 == 1 {
-        rt.head = st.db.automix_list().and_then(|id| st.db.list_paths(id).into_iter().next());
-    }
-    let views: [DeckView; 2] = {
-        let slots = st.decks.lock().unwrap();
-        std::array::from_fn(|i| {
-            let (Some(d), Some(slot)) = (snap.decks.get(i), slots.get(i)) else {
-                return DeckView::default();
-            };
-            let path = slot.meta.as_ref().filter(|_| d.loaded && d.track_id == slot.track_id).map(|m| m.path.clone());
-            let (mix_in, mix_out) = match &path {
-                Some(p) => *rt.points.entry(p.clone()).or_insert_with(|| {
-                    let poi = cues::load_poi(&st.paths.data, Path::new(p));
-                    (poi.mix_in, poi.mix_out)
-                }),
-                None => (None, None),
-            };
-            let grid = if path.is_some() { slot.grid } else { None };
-            DeckView {
-                ready: path.is_some() && slot.analysis.is_some(),
-                path,
-                failed: slot.failed.clone(),
-                playing: d.playing,
-                position: d.position,
-                duration: d.duration,
-                bpm: d.bpm,
-                first_beat: d.first_beat,
-                grid,
-                tempo: d.tempo,
-                eq_low: d.eq[0],
-                sound_end: slot.waveform.as_deref().and_then(sound_end),
-                mix_in,
-                mix_out,
+    {
+        let mut rt = st.automix.lock().unwrap();
+        if !rt.automix.on {
+            if rt.last.as_ref().is_some_and(|l| l.on) {
+                let s = state_of(&rt.automix);
+                let _ = app.emit("automix", s.clone());
+                rt.last = Some(s);
             }
+            return;
+        }
+        // The queue's head, four times a second.
+        rt.ticks = rt.ticks.wrapping_add(1);
+        if rt.ticks % 15 == 1 {
+            rt.head = st.db.automix_list().and_then(|id| st.db.list_paths(id).into_iter().next());
+        }
+    }
+    // The decks are read without Automix held: never Automix, then decks.
+    let mut views: [DeckView; 2] = {
+        let slots = st.decks.lock().unwrap();
+        std::array::from_fn(|i| match (snap.decks.get(i), slots.get(i)) {
+            (Some(d), Some(slot)) => seen(slot, d),
+            _ => DeckView::default(),
         })
     };
+    let mut rt = st.automix.lock().unwrap();
+    for v in &mut views {
+        if let Some(p) = &v.path {
+            (v.mix_in, v.mix_out) = *rt.points.entry(p.clone()).or_insert_with(|| {
+                let poi = cues::load_poi(&st.paths.data, Path::new(p));
+                (poi.mix_in, poi.mix_out)
+            });
+        }
+    }
     let now = st.started.elapsed().as_secs_f64();
     let head = rt.head.clone();
     let actions = rt.automix.step(&views, head.as_deref(), now);
@@ -655,6 +710,8 @@ pub struct TransitionSide {
     pub point: Option<f64>,
     /// Where Automix would put it on its own.
     pub auto: f64,
+    /// Bars, phrases and parts, in seconds.
+    pub structure: Option<StructureView>,
 }
 
 #[derive(Serialize)]
@@ -665,60 +722,84 @@ pub struct TransitionInfo {
     pub mode: Mode,
     /// Length of the mix, seconds of the outgoing track.
     pub len: f64,
+    /// The plan and the tempo and key advice, as each track sounds on its
+    /// own (None until the outgoing track is analysed).
+    pub advice: Option<MixAdvice>,
 }
 
-/// What Automix knows of a track that may not be on a deck.
-fn view_of(st: &AppState, path: &str) -> (DeckView, Option<dj_engine::analysis::Analysis>, Option<f64>) {
+/// What Automix knows of a track that may not be on a deck, and what it
+/// plays by (None: not analysed yet).
+pub(crate) fn view_of(st: &AppState, path: &str) -> (DeckView, Option<Arc<FileView>>) {
     let p = Path::new(path);
-    let cached = crate::cache::load(&st.paths.cache, p);
-    let grid = cues::load_grid(&st.paths.data, p).or(cached.as_ref().and_then(|(a, _)| a.grid));
+    let file = crate::phrases::of_file(st, path);
+    let grid = match &file {
+        Some(f) => f.grid,
+        None => cues::load_grid(&st.paths.data, p),
+    };
+    let structure = file.as_ref().and_then(|f| f.structure.clone());
     let poi = cues::load_poi(&st.paths.data, p);
     let duration = st.db.track(path).map(|t| t.duration).filter(|d| *d > 0.0).unwrap_or_else(|| dj_engine::meta::read_meta(p).duration);
     let view = DeckView {
         path: Some(path.to_string()),
-        ready: cached.is_some(),
+        ready: file.is_some(),
         duration,
         bpm: grid.map(|g| g.bpm),
         first_beat: grid.map(|g| g.first_beat).unwrap_or(0.0),
         grid,
-        sound_end: cached.as_ref().and_then(|(_, w)| sound_end(w)),
+        sound_end: file.as_ref().and_then(|f| f.sound_end),
         mix_in: poi.mix_in,
         mix_out: poi.mix_out,
+        cue: poi.cue.or(structure.as_ref().map(|s| s.auto_cue)),
+        structure,
         ..DeckView::default()
     };
-    let rate = cached.as_ref().map(|(_, w)| w.rate);
-    (view, cached.map(|(a, _)| a), rate)
+    (view, file)
 }
 
 /// The mix from track `from` into track `to`, as Automix would do it.
 #[tauri::command]
 pub fn transition_get(state: State<AppState>, from: String, to: String) -> TransitionInfo {
     let settings = state.automix.lock().unwrap().automix.settings;
-    let (a, _, a_rate) = view_of(&state, &from);
-    let (b, b_analysis, b_rate) = view_of(&state, &to);
-    let (_, len, mode) = plan(&settings, &a, &b);
-    let (auto_out, _, _) = plan(&settings, &DeckView { mix_out: None, ..a.clone() }, &b);
-    // The incoming track starts where its deck would park: the first
-    // audible beat.
-    let auto_in = b_analysis
-        .map(|an| match an.grid.or(b.bpm.map(|bpm| dj_engine::Beatgrid::new(bpm, b.first_beat))) {
-            Some(g) => {
-                let t = g.nearest_beat(an.first_sound);
-                if t < 0.0 { t + g.beat_len() } else { t }
-            }
-            None => an.first_sound,
-        })
-        .unwrap_or(0.0);
-    let side = |v: &DeckView, rate: Option<f64>, point: Option<f64>, auto: f64| TransitionSide {
+    let (a, fa) = view_of(&state, &from);
+    let (b, fb) = view_of(&state, &to);
+    let plan = crate::mixplan::plan_mix(&settings, &a, &b, None);
+    // Where Automix would put both points without the hand-set ones.
+    let auto = crate::mixplan::plan_mix(&settings, &DeckView { mix_out: None, ..a.clone() }, &DeckView { mix_in: None, ..b.clone() }, None);
+    // Without a planned entry, the incoming track starts where its deck
+    // would park: the first audible beat.
+    let auto_in = auto.entry.unwrap_or_else(|| {
+        fb.as_ref()
+            .map(|f| match f.grid {
+                Some(g) => {
+                    let t = g.nearest_beat(f.first_sound);
+                    if t < 0.0 { t + g.beat_len() } else { t }
+                }
+                None => f.first_sound,
+            })
+            .unwrap_or(0.0)
+    });
+    let camelot = |p: &str| state.db.track(p).and_then(|t| t.camelot);
+    let advice = fa.as_ref().map(|_| {
+        let heard = Heard { bpm: a.bpm, camelot: camelot(&from) };
+        crate::mixplan::advice_for(&a, &b, &plan, &heard, camelot(&to).as_deref())
+    });
+    let side = |v: &DeckView, f: &Option<Arc<FileView>>, point: Option<f64>, auto: f64| TransitionSide {
         path: v.path.clone().unwrap_or_default(),
         duration: v.duration,
         grid: v.bpm.map(|bpm| [bpm, v.first_beat]),
         anchors: crate::cues::anchor_pairs(v.grid),
-        waveform_rate: rate,
+        waveform_rate: f.as_ref().map(|f| f.rate),
         point,
         auto,
+        structure: crate::phrases::view_if(v.grid, v.structure.as_deref()),
     };
-    TransitionInfo { from: side(&a, a_rate, a.mix_out, auto_out), to: side(&b, b_rate, b.mix_in, auto_in), mode, len }
+    TransitionInfo {
+        from: side(&a, &fa, a.mix_out, auto.start),
+        to: side(&b, &fb, b.mix_in, auto_in),
+        mode: plan.mode,
+        len: plan.len,
+        advice,
+    }
 }
 
 /// Store the transition's points: mix out of `from`, mix in of `to`
@@ -838,7 +919,7 @@ mod tests {
     }
 
     fn on(mode: Mode) -> Automix {
-        let mut a = Automix { settings: Settings { mode, fade_secs: 8.0, beats: 16 }, ..Automix::default() };
+        let mut a = Automix { settings: Settings { mode, fade_secs: 8.0, beats: 16, ..Settings::default() }, ..Automix::default() };
         a.start();
         a
     }
@@ -1008,14 +1089,68 @@ mod tests {
         for i in 0..80 {
             data[i * 4 + 3] = 100;
         }
-        assert_eq!(sound_end(&Waveform { rate: 10.0, data }), Some(8.0));
-        assert_eq!(sound_end(&Waveform { rate: 10.0, data: vec![0; 40] }), None);
+        assert_eq!(Waveform { rate: 10.0, data }.sound_end(), Some(8.0));
+        assert_eq!(Waveform { rate: 10.0, data: vec![0; 40] }.sound_end(), None);
     }
 
     #[test]
     fn settings_stay_in_range() {
-        let s = Settings { mode: Mode::Fade, fade_secs: 500.0, beats: 1 }.cleaned();
+        let s = Settings { mode: Mode::Fade, fade_secs: 500.0, beats: 1, ..Settings::default() }.cleaned();
         assert_eq!((s.fade_secs, s.beats), (30.0, 4));
         assert_eq!(Settings { fade_secs: f64::NAN, ..Settings::default() }.cleaned().fade_secs, 8.0);
+    }
+
+    #[test]
+    fn old_settings_files_mix_by_phrases() {
+        let s: Settings = serde_json::from_str(r#"{"mode":"fade","fadeSecs":12.0,"beats":32}"#).unwrap();
+        assert_eq!(s, Settings { mode: Mode::Fade, fade_secs: 12.0, beats: 32, phrases: true, fit: true });
+        let s: Settings = serde_json::from_str(r#"{"phrases":false,"fit":false}"#).unwrap();
+        assert_eq!((s.phrases, s.fit, s.cleaned().phrases), (false, false, false));
+    }
+
+    /// A due on deck A at 160 s (outro at bar 80), B waiting with a 24-bar
+    /// intro: a 64-beat mix, B in 64 beats before its drop.
+    fn phrase_decks() -> [DeckView; 2] {
+        use crate::mixplan::tests::song;
+        [DeckView { playing: true, position: 160.0, ..song("a", 96.0, 16.0, Some(80.0)) }, song("b", 96.0, 24.0, Some(80.0))]
+    }
+
+    #[test]
+    fn a_phrase_mix_seeks_b_to_its_entry() {
+        let decks = phrase_decks();
+        let mut a = on(Mode::Smart);
+        let acts = a.step(&decks, Some("b"), 0.0);
+        assert_eq!((a.mix_at, a.mix_len, a.mix_bars, a.mix_in), (Some(160.0), Some(32.0), Some(16.0), Some(16.0)));
+        assert_eq!(
+            acts,
+            [
+                Action::Seek(1, 16.0),
+                Action::Sync(0, false),
+                Action::Sync(1, true),
+                Action::Bass(1, -1.0),
+                Action::Crossfader(-1.0),
+                Action::Play(1),
+                Action::Dequeue("b".into()),
+            ]
+        );
+        let s = state_of(&a);
+        assert_eq!((s.mix_len, s.mix_in, s.mix_bars), (Some(32.0), Some(16.0), Some(16.0)));
+
+        // A fade has no entry: B plays from where it is.
+        let mut a = on(Mode::Fade);
+        let acts = a.step(&decks, Some("b"), 0.0);
+        assert!(!acts.iter().any(|x| matches!(x, Action::Seek(..))), "{acts:?}");
+    }
+
+    #[test]
+    fn a_hand_mix_in_still_wins_over_the_entry() {
+        let mut decks = phrase_decks();
+        decks[1].mix_in = Some(10.0);
+        let mut a = on(Mode::Smart);
+        let acts = a.step(&decks, Some("b"), 0.0);
+        assert_eq!(a.mix_in, Some(10.0));
+        let seeks: Vec<_> = acts.iter().filter(|x| matches!(x, Action::Seek(..))).collect();
+        assert_eq!(seeks, [&Action::Seek(1, 10.0)]);
+        assert!(acts.contains(&Action::Play(1)));
     }
 }

@@ -279,6 +279,8 @@ struct DeckAnalyzed {
     camelot: Option<String>,
     waveform_rate: f64,
     loudness_db: f32,
+    /// Bars, phrases and parts, in seconds.
+    structure: Option<crate::phrases::StructureView>,
 }
 
 #[derive(Clone, Serialize)]
@@ -360,6 +362,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 slot.analysis = None;
                 slot.grid = None;
                 slot.waveform = None;
+                slot.structure = None;
                 crate::stems::cancel(slot);
             }
             let loaded_path = meta.path.clone();
@@ -407,9 +410,13 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         return false;
     }
 
-    // A grid set by hand wins over the detected one.
+    // A grid set by hand wins over the detected one and keeps its bars; a
+    // detected one is renumbered so that beat 0 opens a bar. Going back to
+    // the detected grid goes back to it renumbered.
     let edited = cues::load_grid(&st.paths.data, p);
-    let grid = edited.or(analysis.grid);
+    let detected = crate::phrases::settle(None, &analysis, &waveform);
+    let settled = if edited.is_some() { crate::phrases::settle(edited, &analysis, &waveform) } else { detected.clone() };
+    let grid = settled.grid;
 
     // Default cue: the first audible beat.
     let auto_cue = Some(match grid {
@@ -434,13 +441,15 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         camelot: camelot.clone(),
         waveform_rate: waveform.rate,
         loudness_db: analysis.loudness_db,
+        structure: crate::phrases::view_if(grid, settled.structure.as_deref()),
     };
     {
         let mut decks = st.decks.lock().unwrap();
         let slot = &mut decks[deck];
-        slot.analysis = Some(analysis);
+        slot.analysis = Some(Analysis { grid: detected.grid, ..analysis });
         slot.grid = grid;
         slot.waveform = Some(Arc::new(waveform));
+        slot.structure = settled.structure;
     }
     let _ = app.emit("deck-analyzed", event);
 
@@ -461,21 +470,39 @@ struct DeckGrid {
     first_beat: Option<f64>,
     anchors: Vec<[f64; 2]>,
     grid_edited: bool,
+    structure: Option<crate::phrases::StructureView>,
 }
 
 /// Put `grid` on the deck (if it still holds `track_id`), remember it for the
 /// track (`edited`) or forget the hand-set one, and tell the UI.
 pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: u64, grid: Option<Beatgrid>, edited: bool) -> CmdResult<()> {
-    let path = {
+    let other = || "На деке уже другой трек".to_string();
+    let (path, first_sound, waveform) = {
+        let decks = st.decks.lock().unwrap();
+        let slot = &decks[deck];
+        if slot.track_id != track_id {
+            return Err(other());
+        }
+        let path = slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?;
+        (path, slot.analysis.as_ref().map(|a| a.first_sound), slot.waveform.clone())
+    };
+    // Worked out without the decks held. A grid set by hand and our settled
+    // one both have their bars right already.
+    let structure = match (grid, first_sound, waveform) {
+        (Some(g), Some(t), Some(w)) => dj_engine::analysis::structure::analyse(&g, &w, t, true).map(|(_, s)| Arc::new(s)),
+        _ => None,
+    };
+    {
+        // Grid and structure change together, so Automix never plans on a
+        // mix of the two.
         let mut decks = st.decks.lock().unwrap();
         let slot = &mut decks[deck];
         if slot.track_id != track_id {
-            return Err("На деке уже другой трек".into());
+            return Err(other());
         }
-        let path = slot.meta.as_ref().map(|m| m.path.clone()).ok_or("Трек ещё загружается")?;
         slot.grid = grid;
-        path
-    };
+        slot.structure = structure.clone();
+    }
     st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue: None });
     cues::save_grid(&st.paths.data, Path::new(&path), if edited { grid } else { None });
     let _ = app.emit("deck-grid", DeckGrid {
@@ -485,6 +512,7 @@ pub(crate) fn apply_grid(app: &AppHandle, st: &AppState, deck: usize, track_id: 
         first_beat: grid.map(|g| g.first_beat),
         anchors: cues::anchor_pairs(grid),
         grid_edited: edited,
+        structure: crate::phrases::view_if(grid, structure.as_deref()),
     });
 
     // Keep the browser's BPM column in step.

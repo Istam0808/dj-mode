@@ -108,7 +108,8 @@ fn write_one(
     if let Some(bpm) = new_bpm {
         let first_beat = cues::load_grid(&st.paths.data, p)
             .map(|g| g.first_beat)
-            .or_else(|| cache::load_analysis(&st.paths.cache, p).and_then(|a| a.grid).map(|g| g.first_beat))
+            // The settled grid: a typed BPM keeps the downbeat.
+            .or_else(|| crate::phrases::of_file(st, path).and_then(|v| v.grid).map(|g| g.first_beat))
             .unwrap_or(0.0);
         let grid = Beatgrid::new(bpm, first_beat);
         if cues::valid_grid(grid) {
@@ -187,14 +188,14 @@ pub struct PoiInfo {
 #[tauri::command]
 pub fn poi_get(state: State<AppState>, path: String) -> CmdResult<PoiInfo> {
     let p = Path::new(&path);
-    let cached = cache::load(&state.paths.cache, p);
-    let grid = cues::load_grid(&state.paths.data, p).or(cached.as_ref().and_then(|(a, _)| a.grid));
+    let file = crate::phrases::of_file(&state, &path);
+    let grid = cues::load_grid(&state.paths.data, p).or_else(|| file.as_ref().and_then(|f| f.grid));
     let duration = state.db.track(&path).map(|t| t.duration).filter(|d| *d > 0.0).unwrap_or_else(|| read_meta(p).duration);
     Ok(PoiInfo {
         poi: cues::load_poi(&state.paths.data, p),
         duration,
         grid: grid.map(|g| [g.bpm, g.first_beat]),
-        waveform_rate: cached.map(|(_, w)| w.rate),
+        waveform_rate: file.map(|f| f.rate),
     })
 }
 

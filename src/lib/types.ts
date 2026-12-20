@@ -241,6 +241,10 @@ export interface AutomixSettings {
   fadeSecs: number;
   /** Length of a smart mix, beats. */
   beats: number;
+  /** Start mixes on a phrase line and bring the next track in so its drop lands as the mix ends. */
+  phrases: boolean;
+  /** Mix length from the tracks' outro and intro (8–64 beats) instead of `beats`. */
+  fit: boolean;
 }
 
 export interface AutomixState {
@@ -251,6 +255,51 @@ export interface AutomixState {
   mixing: boolean;
   /** Position in the current track where the next mix starts. */
   mixAt: number | null;
+  /** The next mix: its length (seconds of the current track), where the
+   *  next track starts (seconds) and its length in bars. */
+  mixLen: number | null;
+  mixIn: number | null;
+  mixBars: number | null;
+}
+
+/** Why a mix starts or enters where it does (worded by mixTiming.ts). */
+export type MixWhy = "hand" | "outro" | "phrase" | "bar" | "late" | "drop" | "intro" | "firstBar" | "cue";
+
+/** When to mix from one track into another, and how they fit. */
+export interface MixAdvice {
+  from: string;
+  to: string | null;
+  /** Seconds in A where the blend starts, and its length in seconds of A. */
+  outAt: number;
+  len: number;
+  mode: AutomixMode;
+  /** The blend in bars, when it is beat based. */
+  bars: number | null;
+  /** Seconds in B to start it from. */
+  inAt: number | null;
+  /** Seconds after the blend starts when B's main part (drop) arrives. */
+  dropIn: number | null;
+  whyOut: MixWhy;
+  whyIn: MixWhy | null;
+  outroBars: number | null;
+  introBars: number | null;
+  /** B's tempo change to match what is heard on A, percent. */
+  shift: number | null;
+  /** B matches at half or double tempo. */
+  half: boolean;
+  key: KeyMatch | null;
+  /** Both keys known and they do not go together. */
+  clash: boolean;
+  /** Semitones of Key Match on B that make the keys go together. */
+  keyFix: number | null;
+  /** B's tempo change moves its pitch audibly: Key Lock helps. */
+  keyLock: boolean;
+}
+
+/** What is heard on a deck now: tempo with the fader, key after pitch / Key Match. */
+export interface Heard {
+  bpm: number | null;
+  camelot: string | null;
 }
 
 /** A song waiting in the karaoke queue, and who sings it. */
@@ -347,6 +396,7 @@ export interface TransitionSide {
   point: number | null;
   /** Where Automix would put it. */
   auto: number;
+  structure: TrackStructure | null;
 }
 
 export interface TransitionInfo {
@@ -355,6 +405,8 @@ export interface TransitionInfo {
   mode: AutomixMode;
   /** Seconds of the outgoing track. */
   len: number;
+  /** The planned mix, each track heard at its own tempo and key. */
+  advice: MixAdvice | null;
 }
 
 /** Tags to write: a field left out stays as it is, "" clears it. */
@@ -516,6 +568,7 @@ export interface DeckAnalyzedEvent {
   camelot: string | null;
   waveformRate: number;
   loudnessDb: number;
+  structure: TrackStructure | null;
 }
 
 /** Grid put on a deck by hand or reset to the detected one. */
@@ -526,6 +579,32 @@ export interface DeckGridEvent {
   firstBeat: number | null;
   anchors: [number, number][];
   gridEdited: boolean;
+  structure: TrackStructure | null;
+}
+
+/** A part of a track, as the structure analysis hears it. */
+export type Part = "intro" | "main" | "break" | "drop" | "outro";
+
+/** A track's bars, phrases and parts. All positions are seconds. */
+export interface TrackStructure {
+  /** Beats the detected grid was renumbered by so beat 0 opens a bar. */
+  shift: number;
+  /** How sure the downbeat and the phrase lines are, 0 … 1. */
+  barSure: number;
+  phraseSure: number;
+  firstBar: number;
+  lastBar: number;
+  /** Phrase starts. */
+  phrases: number[];
+  /** Back to back from firstBar to lastBar. */
+  parts: { from: number; to: number; part: Part }[];
+  /** Where the main part starts and the outro starts. */
+  mainAt: number | null;
+  outroAt: number | null;
+  introBars: number | null;
+  outroBars: number | null;
+  /** Where the sound ends. */
+  soundEnd: number;
 }
 
 export type DeckAction =

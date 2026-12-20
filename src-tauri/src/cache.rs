@@ -88,6 +88,21 @@ pub fn load_current(dir: &Path, path: &Path) -> Option<(Analysis, Waveform)> {
     entry(dir, path).filter(|e| e.version >= VERSION).map(Entry::parts)
 }
 
+/// Changes whenever the file or its entry does (the file's size and date
+/// name the entry; analysing again rewrites it), for memos of what is
+/// worked out from an entry. None if the file has no entry.
+pub(crate) fn stamp(dir: &Path, path: &Path) -> Option<u64> {
+    let (json, wf) = files(dir, path)?;
+    // The waveform too: `put` writes it after the analysis, so a memo made
+    // while it was still being written goes stale once it is done.
+    let md = |p: &Path| {
+        let m = fs::metadata(p).ok()?;
+        Some((m.len(), m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
+    };
+    let ((_, t), (n, w)) = (md(&json)?, md(&wf)?);
+    Some(fnv1a(&[json.to_string_lossy().as_bytes(), &t.to_le_bytes(), &n.to_le_bytes(), &w.to_le_bytes()]))
+}
+
 /// The whole entry, to carry over when the file's size or date changes.
 pub fn entry(dir: &Path, path: &Path) -> Option<Entry> {
     let (json, wf) = files(dir, path)?;
@@ -141,6 +156,27 @@ mod tests {
         store(&dir, &track, &a, &wf);
         assert!(load_current(&dir, &track).is_some());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3, "the track, its entry and its waveform");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_stamp_follows_the_waveform_as_well() {
+        let dir = std::env::temp_dir().join(format!("djmode-stamp-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let track = dir.join("a.wav");
+        fs::write(&track, b"not really audio").unwrap();
+        assert_eq!(stamp(&dir, &track), None, "no entry");
+        let a = Analysis { grid: None, key: None, first_sound: 0.5, loudness_db: -9.0 };
+        store(&dir, &track, &a, &Waveform { rate: 10.0, data: vec![1, 2, 3, 4] });
+        let (_, wf) = files(&dir, &track).unwrap();
+        // The analysis written, its waveform only half: a later stamp once
+        // the waveform is done.
+        fs::write(&wf, [1u8, 2]).unwrap();
+        let half = stamp(&dir, &track).unwrap();
+        fs::write(&wf, [1u8, 2, 3, 4]).unwrap();
+        assert_ne!(stamp(&dir, &track), Some(half));
+        fs::remove_file(&wf).unwrap();
+        assert_eq!(stamp(&dir, &track), None, "no waveform, no entry");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

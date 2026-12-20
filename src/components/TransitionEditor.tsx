@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { formatPoint } from "../lib/format";
+import { formatPoint, formatTime } from "../lib/format";
 import { beatAt, bpmAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
+import { adviceLine, barsLabel, whyText } from "../lib/mixTiming";
 import { DECK_COLORS, useStore } from "../lib/store";
-import type { TransitionInfo, TransitionSide } from "../lib/types";
-import { drawBands } from "./waveDraw";
+import type { MixAdvice, TransitionInfo, TransitionSide } from "../lib/types";
+import { drawBands, drawSections } from "./waveDraw";
 
 /** Seconds shown before the mix starts and after it ends. */
 const MARGIN = 20;
@@ -30,6 +31,16 @@ function rateIn(info: TransitionInfo, out: number, inn: number): number {
   return [1, 2, 0.5].map((m) => (a * m) / b).reduce((best, r) => (Math.abs(Math.log(r)) < Math.abs(Math.log(best)) ? r : best));
 }
 
+/** «Совет: начать на 3:44 — начало аутро; B с 0:32 — дроп B совпадёт с
+ * концом перехода; 8 тактов. Темп B −1.6 % …» (`lockB`: B is on a deck
+ * with Key Lock on, so that hint is left out). */
+function adviceText(a: MixAdvice, lockB: boolean): string {
+  const b = a.inAt != null ? `; B с ${formatTime(a.inAt)}${a.whyIn ? ` — ${whyText(a.whyIn, "in")}` : ""}` : "";
+  const len = a.bars != null ? `; ${barsLabel(a.bars * 4)}` : "";
+  const more = adviceLine(a, lockB);
+  return `Совет: начать на ${formatTime(a.outAt)} — ${whyText(a.whyOut)}${b}${len}.${more ? ` ${more}` : ""}`;
+}
+
 /** Nearest beat of a track's grid, or `t` without one. */
 function snapTo(side: TransitionSide, t: number): number {
   const g = gridOf(side);
@@ -40,6 +51,8 @@ function snapTo(side: TransitionSide, t: number): number {
  * and the incoming one's mix in point, on one time line. */
 export function TransitionEditor({ from, to, onClose }: { from: string; to: string; onClose: () => void }) {
   const notify = useStore((s) => s.notify);
+  const phrasesOn = useStore((s) => !!s.automix?.settings.phrases);
+  const lockB = useStore((s) => s.decks.some((d, i) => d.meta?.path === to && !!s.status?.decks[i]?.loaded && !!s.status?.decks[i]?.keyLock));
   const tracks = useStore((s) => s.library.tracks);
   const names = useMemo(() => {
     const name = (p: string) => {
@@ -123,7 +136,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
       if (x0 > 0) ctx.fillRect(0, y, x0, lane);
       const x1 = xAt((side.duration - pt) / rate);
       if (x1 < w) ctx.fillRect(x1, y, w - x1, lane);
-      // Bars.
+      // Bars, and phrases taller and brighter.
       const g = gridOf(side);
       if (g) {
         ctx.fillStyle = "rgba(255,255,255,0.12)";
@@ -133,6 +146,15 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
           if (x > w) break;
           ctx.fillRect(Math.round(x), y + 2, 1, 6);
         }
+      }
+      const st = side.structure;
+      if (st) {
+        ctx.fillStyle = "rgba(255,255,255,0.38)";
+        for (const p of st.phrases) {
+          const x = xAt((p - pt) / rate);
+          if (x >= -2 && x <= w) ctx.fillRect(Math.round(x), y + 2, 2, 14);
+        }
+        drawSections(ctx, st.parts, (t) => xAt((t - pt) / rate), y + lane - 4, 4, DECK_COLORS[k], w);
       }
       // Level through the mix: the outgoing one goes down, the other up.
       ctx.strokeStyle = DECK_COLORS[k];
@@ -200,10 +222,14 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
     }
   };
 
+  const advice = info?.advice ?? null;
+  // Planned by phrases when the planner had A's bars to go by.
   const lenText = info
     ? info.mode === "cut"
       ? "без наложения"
-      : `${info.len.toFixed(1)} с${info.mode === "smart" && info.from.grid ? ` (${Math.round(beatAt(gridOf(info.from)!, outPt + info.len) - beatAt(gridOf(info.from)!, outPt))} долей)` : ""}`
+      : advice?.bars != null
+        ? `${barsLabel(advice.bars * 4)}${phrasesOn && info.from.structure ? " (по фразам)" : ""}`
+        : `${info.len.toFixed(1)} с${info.mode === "smart" && info.from.grid ? ` (${Math.round(beatAt(gridOf(info.from)!, outPt + info.len) - beatAt(gridOf(info.from)!, outPt))} долей)` : ""}`
     : "";
 
   const sideRow = (lane: 0 | 1) => {
@@ -226,6 +252,12 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
         </button>
         <button className="small" onClick={() => nudge(lane, 1)} title="На такт позже">
           +1 такт
+        </button>
+        <button className="small" onClick={() => nudge(lane, -8)} title="На фразу (8 тактов) раньше">
+          −1 фраза
+        </button>
+        <button className="small" onClick={() => nudge(lane, 8)} title="На фразу (8 тактов) позже">
+          +1 фраза
         </button>
         <button className="small" disabled={!custom} onClick={() => (lane === 0 ? setOut(null) : setInn(null))} title="Пусть Automix решает сам">
           Авто
@@ -263,6 +295,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
           onPointerUp={() => (drag.current = null)}
         />
         {sideRow(1)}
+        {advice && <p className="tr-advice">{adviceText(advice, lockB)}</p>}
         <div className="poi-help">
           <span>
             Тяните волну, чтобы сдвинуть трек под отрезок сведения. {info ? `${MODE_LABEL[info.mode]}, ${lenText}` : ""} — вид и длина задаются в
@@ -273,6 +306,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
           </label>
         </div>
         <footer>
+          <span className="tr-note">Точки сохраняются для трека: Mix out действует на все переходы из него, Mix in — на все переходы в него</span>
           <button className="small" onClick={onClose}>
             Отмена
           </button>
