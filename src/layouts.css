@@ -1,15 +1,15 @@
 /* The window's layouts («Просто», «Обычный», «Выступление»: data-layout on
-   .app), the settings of the look and the theme editor. «Обычный» is the
-   window as styles.css has it, so it has no rules here. What «Просто» hides
-   is decided in the components (shows() in src/lib/look.ts). Loaded after
-   styles.css. */
+   .app), low and narrow windows, the settings of the look and the theme
+   editor. «Обычный» is the window as styles.css has it: only the low and
+   narrow ones have rules for it here. What «Просто» hides is decided in the
+   components (shows() in src/lib/look.ts). Loaded after styles.css. */
 
 /* ----------------------------------------------------------- simple --- */
 
 /* 410px holds a deck with its effects, stems and loop buttons all out: they
    come and go, and the rest of the window must not move with them. */
 .app[data-layout="simple"] {
-  grid-template-rows: 40px 160px minmax(400px, 410px) minmax(170px, 1fr);
+  grid-template-rows: 40px minmax(102px, 160px) 410px minmax(170px, 1fr);
 }
 
 /* The browser has the whole width while the sampler is put away. */
@@ -22,7 +22,7 @@
 /* 425px is what a deck holds: with less, the effects cover the pitch and the
    jumps. The waves give way first. */
 .app[data-layout="live"] {
-  grid-template-rows: 36px minmax(140px, 196px) 425px minmax(140px, 1fr);
+  grid-template-rows: 36px minmax(102px, 196px) 425px minmax(140px, 1fr);
   gap: 4px;
   padding: 0 4px 4px;
 }
@@ -30,7 +30,7 @@
 /* Four decks have no height to spare: the waves get what the thinner gaps
    and the top bar leave. */
 .app[data-layout="live"]:has(.decks.four) {
-  grid-template-rows: 36px 132px minmax(0, 1fr) minmax(132px, 19vh);
+  grid-template-rows: 36px clamp(108px, calc(100vh - 794px), 132px) minmax(584px, 1fr) minmax(130px, 19vh);
 }
 
 .app[data-layout="live"] .decks,
@@ -69,62 +69,236 @@
   }
 }
 
+/* ----------------------------------------- low and narrow windows --- */
+
+/* The tempo editor is taller than the pads and loops it stands in for: in
+   «Просто» the deck is not. */
+.app[data-layout="simple"] .decks:not(.four) .grid-editor {
+  gap: 3px;
+}
+
+.app[data-layout="simple"] .decks:not(.four) .grid-row > .small,
+.app[data-layout="simple"] .decks:not(.four) .grid-bpm {
+  height: 23px;
+}
+
+/* Its ✕ stays inside the deck: «ВРУЧНУЮ» is longer than «АНАЛИЗ». */
+.app:not([data-layout="normal"]) .decks:not(.four) .grid-head,
+.decks:not(.four) .grid-head:has(.edited) {
+  gap: 2px;
+}
+
+.app:not([data-layout="normal"]) .decks:not(.four) .grid-head-btn,
+.decks:not(.four) .grid-head:has(.edited) .grid-head-btn {
+  padding: 0 3px;
+}
+
+/* Four decks: the rows of styles.css, less the thinner gaps and top bar. */
+@media (max-height: 880px) {
+  .app[data-layout="live"]:has(.decks.four) {
+    grid-template-rows: 36px minmax(72px, 116px) minmax(468px, 1fr) minmax(128px, 19vh);
+  }
+}
+
 @media (max-height: 800px) {
+  .app[data-layout="live"]:has(.decks.four) {
+    grid-template-rows: 36px minmax(72px, 112px) minmax(468px, 1fr) 128px;
+  }
+
+  /* The library keeps a whole track in sight, an empty pad its plus. */
+  .tracks-bar {
+    padding: 4px 8px;
+  }
+
+  .spad:not(.loaded) .spad-name {
+    line-height: 12px;
+  }
+}
+
+/* Two decks. Until here the library and the waves gave way; now everything
+   on the decks is a little lower too. The heights in the rows are what a deck
+   holds with its effects, stems, loops or the tempo editor out. */
+@media (max-height: 775px) {
+  .app {
+    grid-template-rows: 40px minmax(102px, 148px) 414px minmax(128px, 1fr);
+  }
+
   .app[data-layout="simple"] {
-    grid-template-rows: 40px minmax(102px, 130px) minmax(385px, 410px) minmax(129px, 1fr);
+    grid-template-rows: 40px minmax(102px, 160px) 404px minmax(128px, 1fr);
   }
 
   .app[data-layout="live"] {
     grid-template-rows: 36px minmax(100px, 140px) 398px minmax(128px, 1fr);
   }
 
-  /* Two decks as tall as they need to be here: everything a little lower. */
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .overview {
+  .decks:not(.four) .overview {
     height: 32px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-controls {
+  .decks:not(.four) .deck-controls {
     gap: 4px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .pad-block .pad {
+  .decks:not(.four) .pad-block .pad {
     height: 26px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .loop-row .small {
+  .decks:not(.four) .loop-row .small {
     height: 23px;
   }
 
-  .app[data-layout="live"]:has(.decks.four) {
-    grid-template-rows: 36px 104px minmax(0, 1fr) 128px;
+  .decks:not(.four) .grid-editor {
+    gap: 3px;
+  }
+
+  .decks:not(.four) .grid-head {
+    gap: 2px;
+  }
+
+  .decks:not(.four) .grid-head-btn {
+    padding: 0 3px;
+  }
+
+  .decks:not(.four) .grid-row > .small,
+  .decks:not(.four) .grid-bpm {
+    height: 23px;
   }
 }
 
-/* The narrowest windows: the jog gives way, so that nothing is cut off. */
-@media (max-width: 1180px) {
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-body {
+/* Lower still: every layout stands as close as «Выступление». */
+@media (max-height: 735px) {
+  .app {
+    gap: 4px;
+    padding: 0 4px 4px;
+  }
+
+  .app,
+  .app[data-layout="simple"] {
+    grid-template-rows: 36px minmax(100px, 140px) 398px minmax(128px, 1fr);
+  }
+
+  .decks,
+  .bottom,
+  .browser {
+    gap: 4px;
+  }
+
+  .deck {
+    gap: 4px;
+    padding: 6px 8px 8px;
+  }
+
+  .app:has(.decks.four),
+  .app[data-layout]:has(.decks.four) {
+    grid-template-rows: 36px minmax(72px, 100px) minmax(468px, 1fr) 128px;
+  }
+}
+
+@media (max-height: 719px) {
+  .app[data-layout]:has(.decks.four) {
+    grid-template-rows: 36px minmax(72px, 100px) minmax(394px, 1fr) 128px;
+  }
+}
+
+/* Narrow windows. The bar of a rehearsal gives up the end of the title rather
+   than push the window's right side out of sight. */
+@media (max-width: 1360px) {
+  .topbar-mid {
+    min-width: 0;
+  }
+
+  .sandbox-bar {
+    max-width: 100%;
+  }
+}
+
+/* The list of the last effect would leave the window on the right. */
+@media (max-width: 1400px) {
+  .deck .fx-slot:nth-child(3) .fx-menu {
+    left: auto;
+    right: 0;
+  }
+}
+
+/* Two decks. Effects: the name gets what the gaps can spare. */
+@media (max-width: 1340px) {
+  .decks:not(.four) .grid-head {
+    gap: 2px;
+  }
+
+  .decks:not(.four) .grid-head-btn {
+    padding: 0 3px;
+  }
+
+  .decks:not(.four) .deck .fx-rack {
+    gap: 3px;
+  }
+
+  .decks:not(.four) .deck .fx-slot {
+    gap: 2px;
+    padding: 0 3px;
+  }
+
+  .decks:not(.four) .deck .fx-slot .knob {
+    width: 28px;
+  }
+
+  .decks:not(.four) .deck .fx-slot .knob-label {
+    max-width: 30px;
+  }
+
+  .decks:not(.four) .deck .fx-name {
+    padding: 0 2px;
+  }
+}
+
+/* The jog gives way, so that nothing is cut off. */
+@media (max-width: 1250px) {
+  /* All columns of the library in sight, and no scroll bar over its rows. */
+  .tracks-head,
+  .tr {
+    grid-template-columns: minmax(90px, 3fr) minmax(64px, 2fr) 64px 56px var(--col-time) minmax(44px, 1fr) 62px;
+  }
+
+  .tracks.numbered .tracks-head,
+  .tracks.numbered .tr {
+    grid-template-columns: var(--col-pos) minmax(90px, 3fr) minmax(64px, 2fr) 64px 56px var(--col-time) minmax(44px, 1fr) 62px;
+  }
+
+  /* Four decks: here the pads are the narrowest. */
+  .decks.four .pad.named.scr-long .pad-name {
+    font-size: 7px;
+  }
+
+  /* A rehearsal needs the room more. */
+  .app.sandbox .audio-info,
+  .app.sandbox .sandbox-progress {
+    display: none;
+  }
+
+  .decks:not(.four) .deck-body {
     grid-template-columns: 50px minmax(90px, 1fr) 176px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-right .deck-body {
+  .decks:not(.four) .deck-right .deck-body {
     grid-template-columns: 176px minmax(90px, 1fr) 50px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .big {
+  .decks:not(.four) .big {
     min-width: 52px;
     padding: 0 6px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .big.play {
+  .decks:not(.four) .big.play {
     min-width: 58px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport-opts,
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport {
+  .decks:not(.four) .transport-opts,
+  .decks:not(.four) .transport {
     gap: 3px;
   }
 
-  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport-opts .tiny {
+  .decks:not(.four) .transport-opts .tiny {
     padding: 0 5px;
   }
 }

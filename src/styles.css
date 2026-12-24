@@ -39,9 +39,14 @@ button:disabled {
   cursor: default;
 }
 
+/* Top bar, waves, decks, library with sampler. A deck does not get lower than
+   what is on it: first the library gives way, then the waves (102px still
+   shows the names of the parts). From 775px down everything on the decks is a
+   little lower: "low windows" in layouts.css. */
 .app {
   display: grid;
-  grid-template-rows: 40px 148px minmax(410px, 440px) minmax(170px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 40px minmax(102px, 148px) 440px minmax(170px, 1fr);
   height: 100vh;
   gap: 6px;
   padding: 0 6px 6px;
@@ -885,7 +890,7 @@ canvas.vu {
 }
 
 .decks.four .stem {
-  height: 20px;
+  height: 22px;
   font-size: 10px;
 }
 
@@ -3995,13 +4000,21 @@ button.danger {
   box-shadow: inset 0 -2px 0 var(--deck-a);
 }
 
+/* 586px is what two compact decks, one over the other, hold. */
 .app:has(.decks.four) {
-  grid-template-rows: 40px 120px minmax(0, 1fr) minmax(132px, 19vh);
+  grid-template-rows: 40px clamp(96px, calc(100vh - 806px), 120px) minmax(586px, 1fr) minmax(130px, 19vh);
 }
 
 .wave-strip.four {
   grid-template-rows: repeat(4, 1fr);
   gap: 3px;
+}
+
+/* In the middle of a wave hardly taller than it is. */
+.wave-strip.four .wave-tag {
+  top: 50%;
+  line-height: 13px;
+  transform: translateY(-50%);
 }
 
 /* A over C on the left, B over D on the right, the mixer between. */
@@ -4035,13 +4048,91 @@ button.danger {
   grid-column: 3;
 }
 
-/* A compact deck: no jog, the pads and loops side by side, the pads as
-   tall as there is room for. */
-.decks.four .deck {
+/* A compact deck: no jog, the pads and loops side by side, the pads as tall
+   as there is room for. The pitch goes down the side of all the rows below
+   the times: in the row of the pads alone it would have no travel. Nothing is
+   hidden by overflow: the menus of the pads and effects open past the edge. */
+.app .decks.four .deck {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-areas:
+    "head head"
+    "over over"
+    "times times"
+    "pitch controls"
+    "pitch fx"
+    "pitch stems"
+    "pitch transport";
+  gap: 4px 8px;
   padding: 6px 8px 7px;
+}
+
+.app .decks.four .deck-right {
+  grid-template-columns: minmax(0, 1fr) 44px;
+  grid-template-areas:
+    "head head"
+    "over over"
+    "times times"
+    "controls pitch"
+    "fx pitch"
+    "stems pitch"
+    "transport pitch";
+}
+
+.decks.four .deck-body {
+  display: contents;
+}
+
+.decks.four .deck-head {
+  grid-area: head;
+}
+
+.decks.four .overview {
+  grid-area: over;
+  height: 26px;
+}
+
+.decks.four .deck-times {
+  grid-area: times;
+}
+
+/* Narrow slots: the name gets what the gaps can spare. Of the decks only: the
+   panel MASTER FX in the mixer has room. */
+.decks.four .deck .fx-rack {
+  grid-area: fx;
   gap: 4px;
-  min-height: 0;
-  overflow: hidden;
+}
+
+.decks.four .deck .fx-slot {
+  gap: 2px;
+  padding: 0 3px;
+}
+
+.decks.four .deck .fx-slot .knob {
+  width: 28px;
+}
+
+.decks.four .deck .fx-slot .knob-label {
+  max-width: 30px;
+}
+
+.decks.four .deck .fx-name {
+  padding: 0 2px;
+}
+
+/* From the upper decks a longer list would leave the window. */
+.decks.four .deck .fx-presets-menu {
+  max-height: 210px;
+}
+
+.decks.four .stems-row {
+  grid-area: stems;
+}
+
+.decks.four .transport {
+  grid-area: transport;
+  gap: 5px;
 }
 
 .decks.four .deck-badge {
@@ -4052,51 +4143,17 @@ button.danger {
 
 .decks.four .big {
   height: 32px;
+  min-width: 62px;
   font-size: 12px;
 }
 
 .decks.four .big.play {
+  min-width: 78px;
   font-size: 14px;
-}
-
-.decks.four .deck-body {
-  overflow: hidden;
-}
-
-.decks.four .deck-controls > .pad-block,
-.decks.four .deck-controls > .loops {
-  align-self: stretch;
-  min-height: 0;
-}
-
-.decks.four .pad-block .pads {
-  flex: 1;
-  min-height: 0;
-  grid-auto-rows: minmax(0, 1fr);
-}
-
-.decks.four .pad-block .pad {
-  height: auto;
-  min-height: 16px;
-}
-
-.decks.four .overview {
-  height: 28px;
 }
 
 .decks.four .jog {
   display: none;
-}
-
-.decks.four .deck-body {
-  grid-template-columns: 44px minmax(0, 1fr);
-  grid-template-areas: "pitch controls";
-  gap: 8px;
-}
-
-.decks.four .deck-right .deck-body {
-  grid-template-columns: minmax(0, 1fr) 44px;
-  grid-template-areas: "controls pitch";
 }
 
 .decks.four .pitch-fader {
@@ -4110,21 +4167,43 @@ button.danger {
   min-height: 0;
 }
 
+.decks.four .deck-controls > .pad-block,
+.decks.four .deck-controls > .loops {
+  align-self: stretch;
+  min-height: 0;
+}
+
 .decks.four .deck-controls > .pad-block {
   flex: 1;
   min-width: 0;
 }
 
+.decks.four .pad-block .pads {
+  flex: 1;
+  min-height: 0;
+  grid-auto-rows: minmax(22px, 1fr);
+}
+
+.decks.four .pad-block .pad {
+  height: auto;
+  min-height: 22px;
+}
+
 .decks.four .deck-controls > .loops {
   flex: none;
+  justify-content: center;
+  gap: 2px;
   width: 168px;
 }
 
-.decks.four .fx-slot {
-  height: 32px;
+.decks.four .loop-row {
+  flex: 0 1 26px;
+  min-height: 22px;
 }
-.decks.four .fx-slot {
-  height: 32px;
+
+.decks.four .loop-row .small {
+  height: auto;
+  padding: 0 4px;
 }
 
 /* The grid editor on a compact deck: two columns of three rows (tempo on
@@ -4137,7 +4216,7 @@ button.danger {
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  grid-template-rows: repeat(3, minmax(16px, 28px));
+  grid-template-rows: repeat(3, minmax(22px, 28px));
   grid-auto-flow: column;
   align-content: center;
   gap: 3px 10px;
@@ -4211,17 +4290,18 @@ button.danger {
   min-width: 0;
 }
 
+/* The name is cut, not its list. */
 .mixer.four .color-fx {
+  min-width: 0;
   max-width: 100%;
+}
+
+.mixer.four .color-fx-name {
   overflow: hidden;
 }
 
 .mixer.four .color-fx-name span {
   display: none;
-}
-
-.decks.four .transport {
-  gap: 5px;
 }
 
 .decks.four .transport-opts {
@@ -4276,30 +4356,106 @@ button.danger {
   gap: 2px;
 }
 
-/* A short window: thinner waves, a slimmer head, no FX rack and no jump
-   row on the compact decks. */
-@media (max-height: 800px) {
+/* A lower window: the overview and the times share a row, the rows stand
+   closer, and all of the deck is still there. The library stops at 128px,
+   where the sampler's pads and one track are left. */
+@media (max-height: 880px) {
   .app:has(.decks.four) {
-    grid-template-rows: 40px 92px minmax(0, 1fr) 128px;
+    grid-template-rows: 40px minmax(72px, 100px) minmax(470px, 1fr) minmax(128px, 19vh);
   }
 
-  .decks.four .fx-rack,
-  .decks.four .loops > .loop-row:nth-child(n + 3) {
-    display: none;
+  .wave-strip.four {
+    gap: 2px;
+    padding: 3px;
   }
 
-  .decks.four .deck-head {
-    height: 24px;
+  .app .decks.four .deck {
+    grid-template-columns: 44px minmax(0, 1fr) var(--times);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "head head head"
+      "over over times"
+      "pitch controls controls"
+      "pitch fx fx"
+      "pitch stems stems"
+      "pitch transport transport";
+    gap: 3px 8px;
+    padding: 3px 8px 4px;
+    --times: 304px;
   }
 
-  .decks.four .deck-badge {
-    width: 20px;
-    height: 20px;
-    font-size: 12px;
+  .app .decks.four .deck-right {
+    grid-template-columns: minmax(0, 1fr) calc(var(--times) - 52px) 44px;
+    grid-template-areas:
+      "head head head"
+      "over times times"
+      "controls controls pitch"
+      "fx fx pitch"
+      "stems stems pitch"
+      "transport transport pitch";
+  }
+
+  /* The same two lines, without the air between them. */
+  .decks.four .deck-title .title {
+    line-height: 17px;
+  }
+
+  .decks.four .deck-title .artist {
+    margin-top: 0;
+    line-height: 15px;
+  }
+
+  .decks.four .deck-key {
+    gap: 0;
+  }
+
+  .decks.four .key-name {
+    height: 10px;
+    line-height: 10px;
+  }
+
+  .decks.four .key-shift {
+    line-height: 10px;
+  }
+
+  .decks.four .deck-bpm {
+    margin: -1px -4px;
+    padding: 0 4px;
+  }
+
+  .decks.four .bpm-label {
+    line-height: 10px;
   }
 
   .decks.four .overview {
-    height: 24px;
+    height: 22px;
+  }
+
+  .decks.four .deck-times {
+    align-items: center;
+    gap: 8px;
+    height: 22px;
+  }
+
+  .decks.four .deck-times .mx-phrase {
+    display: none;
+  }
+
+  /* As high as its two buttons; what a knob does shows on hover. */
+  .decks.four .deck .fx-slot {
+    height: 34px;
+  }
+
+  .decks.four .deck .fx-buttons {
+    gap: 0;
+  }
+
+  .decks.four .deck .fx-slot .knob-label {
+    display: none;
+  }
+
+  .decks.four .pad-block {
+    gap: 2px;
   }
 
   .decks.four .big {
@@ -4308,6 +4464,23 @@ button.danger {
 
   /* The knobs keep their order; their names show on hover. */
   .mixer.four .channel-knobs .knob-label {
+    display: none;
+  }
+}
+
+@media (max-height: 800px) {
+  .app:has(.decks.four) {
+    grid-template-rows: 40px minmax(72px, 100px) minmax(470px, 1fr) 128px;
+  }
+}
+
+/* Too low for everything: the effects make way. */
+@media (max-height: 719px) {
+  .app:has(.decks.four) {
+    grid-template-rows: 40px minmax(72px, 100px) minmax(396px, 1fr) 128px;
+  }
+
+  .decks.four .deck .fx-rack {
     display: none;
   }
 }
@@ -4332,6 +4505,46 @@ button.danger {
 
   .decks.four .deck-controls > .loops {
     width: 132px;
+  }
+
+  /* Beside the times the overview is short enough: what is left stays, what
+     has played goes. */
+  .app .decks.four .deck {
+    --times: 236px;
+  }
+}
+
+@media (max-width: 1320px) and (max-height: 880px) {
+  .decks.four .deck-times {
+    gap: 6px;
+  }
+
+  .decks.four .deck-times .elapsed {
+    display: none;
+  }
+}
+
+/* The narrowest: the transport is beside the pitch. */
+@media (max-width: 1220px) {
+  .decks.four .transport {
+    gap: 3px;
+  }
+
+  .decks.four .big {
+    min-width: 42px;
+    padding: 0 4px;
+  }
+
+  .decks.four .big.play {
+    min-width: 50px;
+  }
+
+  .decks.four .transport-opts {
+    gap: 2px;
+  }
+
+  .decks.four .transport-opts .tiny {
+    padding: 0 3px;
   }
 }
 
@@ -7296,5 +7509,777 @@ html.video-window #root {
   margin-right: auto;
   align-self: center;
   font-size: 11px;
+  color: var(--muted);
+}
+
+/* --- scratch --- */
+
+/* The pattern on the pad waits for the beat. */
+.pad.scr-wait {
+  border-style: dashed;
+  color: var(--text);
+  animation: rec-blink 0.5s steps(2, jump-none) infinite;
+}
+
+/* A track is on its way: these pads take it. */
+.pads.scr-dropping .pad {
+  border-style: dashed;
+  border-color: var(--deck);
+}
+
+.pad-param.scr-on {
+  border-color: var(--deck);
+  color: var(--text);
+}
+
+/* Three things beside the page's name: it gives its padding, and the bank's
+   name what is left of the row. */
+.pad-head:has(.scr-param) .pad-page {
+  padding: 0;
+  letter-spacing: 0;
+}
+
+.pad-head:has(.scr-bank) .pad-page {
+  flex: none;
+  padding: 0 1px;
+  letter-spacing: 0;
+}
+
+.pad-param.scr-bank {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A pattern's name on two lines if need be; of a longer one, how it begins. */
+.pad.named.scr-pat {
+  padding: 0 1px;
+}
+
+.pad.named.scr-pat .pad-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 9px;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* So that half of TRANSFORMER fits on a line. The pads of four decks are wider. */
+.pad.named.scr-long .pad-name {
+  letter-spacing: -0.03em;
+}
+
+.decks:not(.four) .pad.named.scr-long .pad-name {
+  font-size: 8px;
+}
+
+.master-fx-btn.scr-btn {
+  padding: 0;
+  letter-spacing: 0.04em;
+}
+
+/* The view covers the channels and leaves the crossfader. */
+.scr-view {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  bottom: 44px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--shadow) 55%, transparent);
+}
+
+.scr-view header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.scr-view header .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.scr-sides {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scr-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.scr-side > .small {
+  flex: none;
+  width: 100%;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scr-play {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+}
+
+.scr-right .scr-play,
+.scr-right .channel-fader {
+  flex-direction: row-reverse;
+}
+
+canvas.scr-wave {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  height: 100%;
+  border-radius: 5px;
+  cursor: grab;
+  touch-action: none;
+}
+
+canvas.scr-wave:active {
+  cursor: grabbing;
+}
+
+.scr-level {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 54px;
+  min-height: 0;
+}
+
+.scr-letter {
+  flex: none;
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--deck);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 20px;
+  text-align: center;
+}
+
+button.scr-letter {
+  border-color: var(--line);
+  background: var(--panel);
+}
+
+button.scr-letter:hover {
+  border-color: var(--deck);
+}
+
+/* The two editors. */
+.modal.scratch-editor,
+.modal.scratch-banks {
+  width: min(900px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  outline: none;
+}
+
+.scr-cols {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+}
+
+.scr-list,
+.scr-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* As tall as the right side, and no taller: it scrolls. */
+.scr-names {
+  flex: 1 1 0;
+  min-height: 120px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scr-name {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.scr-name:hover {
+  background: var(--raised);
+}
+
+.scr-name.on {
+  border-color: var(--dim);
+  background: var(--raised);
+}
+
+.scr-name span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scr-name i {
+  flex: none;
+  max-width: 40px;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 10px;
+  font-style: normal;
+}
+
+.scr-mini {
+  flex: none;
+}
+
+.scr-mini path {
+  fill: none;
+  stroke: var(--deck);
+  stroke-width: 1.5;
+}
+
+.scr-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scr-list .scr-row {
+  gap: 6px;
+}
+
+.scr-list .scr-row .small {
+  padding: 0 8px;
+}
+
+.scr-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.scr-label b {
+  min-width: 34px;
+  color: var(--text);
+  font-family: var(--font-num);
+  font-weight: 600;
+  text-align: center;
+}
+
+.scr-title {
+  flex: 1;
+  min-width: 120px;
+  height: 28px;
+}
+
+.scr-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.scr-gap {
+  flex: 1;
+}
+
+.scr-listen {
+  width: 96px;
+}
+
+.scratch-editor .cl-seg button:disabled {
+  opacity: 0.5;
+}
+
+.scratch-editor footer,
+.scratch-banks footer {
+  align-items: center;
+}
+
+.scr-to.scr-target {
+  border-style: dashed;
+  border-color: var(--deck);
+  color: var(--text);
+}
+
+.scr-draw {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scr-draw svg {
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+  background: var(--wave-bg);
+  touch-action: none;
+}
+
+.scr-graph {
+  cursor: crosshair;
+}
+
+.scr-lane {
+  position: relative;
+}
+
+.scr-lane svg {
+  cursor: col-resize;
+}
+
+.scr-draw svg.locked {
+  cursor: default;
+}
+
+.scr-cap {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--wave-bg) 80%, transparent);
+  color: var(--text);
+  font-size: 10px;
+  line-height: 14px;
+  pointer-events: none;
+}
+
+.scr-line {
+  stroke: var(--wave-line);
+  stroke-opacity: 0.45;
+  shape-rendering: crispEdges;
+}
+
+.scr-line.beat {
+  stroke-opacity: 1;
+}
+
+.scr-line.zero {
+  stroke: var(--dim);
+  stroke-opacity: 1;
+}
+
+.scr-axis {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.scr-chosen {
+  fill: color-mix(in srgb, var(--deck) 12%, transparent);
+}
+
+.scr-path {
+  fill: none;
+  stroke: var(--deck);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+/* What the shut fader hides. */
+.scr-path.cut {
+  stroke: var(--dim);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+}
+
+.scr-dot {
+  fill: var(--wave-bg);
+  stroke: var(--deck);
+  stroke-width: 2;
+}
+
+.scr-dot.on {
+  fill: var(--deck);
+}
+
+.scr-dot.start {
+  fill: var(--dim);
+  stroke: none;
+}
+
+.scr-open {
+  fill: color-mix(in srgb, var(--green) 45%, var(--wave-bg));
+}
+
+.scr-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
+.scr-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.scr-cell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  gap: 2px 6px;
+  height: 46px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--dim);
+  font-size: 12px;
+  text-align: left;
+}
+
+.scr-cell:hover {
+  border-color: var(--dim);
+}
+
+.scr-cell.set {
+  border-left: 4px solid var(--pad);
+  color: var(--text);
+}
+
+.scr-cell.on {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+.scr-cell i {
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-style: normal;
+}
+
+.scr-cell span,
+.scr-cell small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scr-cell small {
+  grid-column: 2;
+  min-height: 13px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.scr-pad {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px 8px;
+  min-height: 176px;
+  align-content: start;
+}
+
+.scr-pad .text-input {
+  width: 200px;
+  height: 28px;
+}
+
+.scr-pad .text-input.scr-time {
+  width: 92px;
+  font-family: var(--font-num);
+  font-size: 12px;
+}
+
+.scr-pad select {
+  height: 28px;
+}
+
+.scr-file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- podcast ---- */
+.toast.with-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 40px);
+}
+
+.podcast-form,
+.podcast-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.podcast-form h3 {
+  margin: 0;
+}
+
+.podcast-form textarea.text-input {
+  height: auto;
+  padding: 6px 8px;
+  resize: vertical;
+  line-height: 1.4;
+}
+
+.podcast-about {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 16px;
+}
+
+.podcast-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.podcast-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.podcast-row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  gap: 12px;
+}
+
+.podcast-row2.numbered {
+  grid-template-columns: 80px minmax(0, 1fr);
+}
+
+.podcast-head,
+.podcast-row,
+.podcast-adding,
+.podcast-buttons {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.podcast-buttons {
+  flex-wrap: wrap;
+}
+
+.podcast-cover {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--dim);
+  font-size: 10px;
+  text-align: center;
+  object-fit: cover;
+}
+
+.podcast-side .podcast-cover {
+  width: 132px;
+  height: 132px;
+  font-size: 12px;
+}
+
+.podcast-what {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.podcast-what > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.podcast-what span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.podcast-what small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.podcast-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.podcast-row {
+  flex: none;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.podcast-row.gone small {
+  color: var(--red);
+}
+
+.podcast-number {
+  flex: none;
+  min-width: 22px;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 13px;
+  text-align: right;
+}
+
+.podcast-adding > span {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.podcast-bar {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--bg);
+}
+
+.podcast-bar span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+}
+
+.podcast-source {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.podcast-source b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.podcast-source span {
+  flex: none;
+  color: var(--muted);
+}
+
+.podcast-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 112px;
+  padding: 6px 8px;
+  overflow-y: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.podcast-tracks span {
+  flex: none;
+}
+
+.podcast-problem p,
+.podcast-ready p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.podcast-problem small {
+  display: block;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.podcast-ready {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.podcast-ready code {
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.podcast-window small {
   color: var(--muted);
 }
