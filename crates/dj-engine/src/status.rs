@@ -190,6 +190,10 @@ pub(crate) struct Shared {
     pub sandbox_pos: AtomicF64,
     pub sandbox_tempo: AtomicF64,
     pub sandbox_gain: AtomicU32,
+    /// An announcement: 0 none, 1 in the hall, 2 in the headphones; and how
+    /// far into it, 0 … 1 (f32 bits).
+    pub announce: AtomicU32,
+    pub announce_progress: AtomicU32,
 }
 
 impl Default for Shared {
@@ -214,6 +218,8 @@ impl Default for Shared {
             sandbox_pos: AtomicF64::new(f64::NAN),
             sandbox_tempo: AtomicF64::new(0.0),
             sandbox_gain: AtomicU32::new(0),
+            announce: AtomicU32::new(0),
+            announce_progress: AtomicU32::new(0),
             recording: AtomicBool::new(false),
             record_dropped: AtomicU64::new(0),
         }
@@ -231,6 +237,17 @@ pub struct SamplerSnapshot {
     /// Play position of each pad, 0 … 1.
     pub progress: Vec<f32>,
     pub peak: [f32; 2],
+}
+
+/// An announcement being heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnounceSnapshot {
+    pub playing: bool,
+    /// In the headphones only (not in the hall).
+    pub phones: bool,
+    /// How far into it, 0 … 1.
+    pub progress: f32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -344,6 +361,7 @@ pub struct EngineSnapshot {
     pub record_dropped: u64,
     /// The sandbox, while on: the deck the audience hears and where.
     pub sandbox: Option<SandboxSnapshot>,
+    pub announce: AnnounceSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -482,6 +500,10 @@ impl Shared {
             },
             recording: self.recording.load(Relaxed),
             record_dropped: self.record_dropped.load(Relaxed),
+            announce: {
+                let on = self.announce.load(Relaxed);
+                AnnounceSnapshot { playing: on != 0, phones: on == 2, progress: f32::from_bits(self.announce_progress.load(Relaxed)) }
+            },
             sandbox: {
                 let deck = self.sandbox_deck.load(Relaxed);
                 let position = self.sandbox_pos.get();

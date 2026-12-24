@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::announce::AnnounceCmd;
 use crate::color::ColorFx;
 use crate::fx::FxKind;
 use crate::sampler::SamplerCmd;
@@ -36,6 +37,8 @@ pub enum Command {
     Deck(usize, DeckCmd),
     Mixer(MixerCmd),
     Sampler(SamplerCmd),
+    /// A phrase said over the music.
+    Announce(AnnounceCmd),
     /// Copy the master into this ring buffer (`None`: stop).
     Record(Option<rtrb::Producer<f32>>),
     /// A copy of the master for a live stream (apart from the recording).

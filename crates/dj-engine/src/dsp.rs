@@ -333,6 +333,23 @@ impl Limiter {
             }
         }
     }
+
+    /// Nothing to hold down any more: back to full level the same way, then
+    /// `buf` is left alone.
+    pub fn let_go(&mut self, buf: &mut [f32]) {
+        for frame in buf.chunks_exact_mut(2) {
+            if self.gain == 1.0 {
+                return;
+            }
+            self.gain += (1.0 - self.gain) * self.release;
+            // (By itself it never quite gets there.)
+            if self.gain > 0.999 {
+                self.gain = 1.0;
+            }
+            frame[0] *= self.gain;
+            frame[1] *= self.gain;
+        }
+    }
 }
 
 /// 4-point, 3rd-order Hermite interpolation.

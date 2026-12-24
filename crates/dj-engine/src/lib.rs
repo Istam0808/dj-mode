@@ -13,6 +13,7 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
 pub mod analysis;
+pub mod announce;
 pub mod color;
 pub mod command;
 mod core;
@@ -42,6 +43,7 @@ pub mod timecode;
 pub mod track;
 pub mod zipped;
 
+pub use announce::{AnnounceCmd, Over};
 pub use command::{Censor, Command, CrossfaderCurve, CuePoint, CueSet, DeckCmd, MixerCmd, Routing, XfAssign};
 pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, StreamInfo};
 pub use input::{record_input, LiveInput};
@@ -51,7 +53,7 @@ pub use stream::{CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{Follow, PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use scratch::ScratchRun;
-pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop, ScratchSnapshot};
+pub use status::{AnnounceSnapshot, DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop, ScratchSnapshot};
 pub use track::{Beatgrid, Pin, Track};
 
 /// Number of decks the engine mixes. The UI currently shows two.

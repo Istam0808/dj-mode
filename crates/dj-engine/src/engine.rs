@@ -12,6 +12,7 @@ use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSiz
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
+use crate::announce::AnnounceCmd;
 use crate::command::{Command, CueSet, DeckCmd, MixerCmd, Routing};
 use crate::core::Core;
 use crate::sampler::SamplerCmd;
@@ -213,6 +214,10 @@ impl Engine {
 
     pub fn sampler(&self, cmd: SamplerCmd) -> bool {
         self.send(Command::Sampler(cmd))
+    }
+
+    pub fn announce(&self, cmd: AnnounceCmd) -> bool {
+        self.send(Command::Announce(cmd))
     }
 
     /// Start copying the master out for recording. `None` if the command

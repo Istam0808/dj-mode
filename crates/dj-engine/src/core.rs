@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::Arc;
 
+use crate::announce::{Announcer, Over};
 use crate::color::{roll_size, Color, ColorFx};
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
 use crate::deck::{Deck, TimecodeFeed};
@@ -55,8 +56,12 @@ pub(crate) struct Core {
     limiter: Limiter,
     sampler: Sampler,
     sampler_buf: Vec<f32>,
-    /// The sampler plays on its own (not through a deck) this block.
-    sampler_free: bool,
+    announcer: Announcer,
+    /// What is said in the hall, on its own: an external mixer has no
+    /// master of ours to hear it in.
+    say_buf: Vec<f32>,
+    /// Room for it there, over deck A.
+    say_limiter: Limiter,
     master_fx: FxRack,
     mix_fx: Option<ColorFx>,
     /// Each deck's Mix FX, after its fader and crossfader.
@@ -102,6 +107,16 @@ fn mix_ramped(dst: &mut [f32], src: &[f32], g0: f32, g1: f32) {
     }
 }
 
+/// `buf *= g`, with `g` ramping from `g0` to `g1` across the block.
+fn ramp(buf: &mut [f32], g0: f32, g1: f32) {
+    let inv = 1.0 / (buf.len() / 2).max(1) as f32;
+    for (i, f) in buf.chunks_exact_mut(2).enumerate() {
+        let g = g0 + (g1 - g0) * (i + 1) as f32 * inv;
+        f[0] *= g;
+        f[1] *= g;
+    }
+}
+
 impl Core {
     pub fn new(
         cmds: rtrb::Consumer<Command>,
@@ -130,7 +145,9 @@ impl Core {
             limiter: Limiter::new(sr),
             sampler: Sampler::new(sr),
             sampler_buf: vec![0.0; BLOCK * 2],
-            sampler_free: false,
+            announcer: Announcer::new(sr),
+            say_buf: vec![0.0; BLOCK * 2],
+            say_limiter: Limiter::new(sr),
             master_fx: FxRack::new(sr),
             mix_fx: None,
             mix_units: (0..MAX_DECKS).map(|_| Color::new(sr)).collect(),
@@ -160,6 +177,8 @@ impl Core {
         }
         self.limiter.set_sample_rate(sr);
         self.sampler.set_sample_rate(sr);
+        self.announcer.set_sample_rate(sr);
+        self.say_limiter.set_sample_rate(sr);
         self.master_fx.set_sample_rate(sr);
         for u in &mut self.mix_units {
             u.set_sample_rate(sr);
@@ -257,6 +276,12 @@ impl Core {
                 // its buffer: the writer holds on until it sees it go.)
                 Command::Record(p) => self.rec = p,
                 Command::Broadcast(p) => self.cast = p,
+                Command::Announce(c) => {
+                    let garbage = &mut self.garbage;
+                    self.announcer.handle(c, &mut |t| {
+                        let _ = garbage.push(Garbage::Track(t));
+                    });
+                }
                 Command::Capture(c) => self.capture = c.map(|(tx, beats)| Capture { tx, beats, left: None }),
                 Command::Sampler(c) => {
                     let tempo = self.sampler_tempo();
@@ -501,10 +526,38 @@ impl Core {
         });
         any_pfl |= self.sampler.pfl;
         let route = self.sampler.route.filter(|&d| d < self.decks.len());
-        self.sampler_free = sampler_on && route.is_none();
         // With an external mixer each deck goes out as it is: the deck
         // buffers must stay untouched by the fader stage.
         let external = self.routing == Routing::ExternalMixer;
+
+        // Something said in the hall: the music heard there makes way. In
+        // `Voice` every track that can loses its voice; if anything heard
+        // cannot (a track not split, the sampler), all of it is quieter too.
+        // (The voices stay out then: a sample played in passing must not
+        // bring them back.) A deck in the headphones alone goes on as it is.
+        let gain_of = |d: &Deck| {
+            fader_gain(d.volume)
+                * match d.xf {
+                    XfAssign::Thru => 1.0,
+                    XfAssign::Left => xl,
+                    XfAssign::Right => xr,
+                }
+        };
+        let in_hall: [bool; MAX_DECKS] = std::array::from_fn(|i| external || self.deck_gain[i] > 0.0 || gain_of(&self.decks[i]) > 0.0);
+        let hall = self.announcer.over_in_hall();
+        let voice = hall == Some(Over::Voice);
+        let apart = match self.sandbox {
+            Some(_) => self.shadow.voice_apart(),
+            None => {
+                let sampled = sampler_on && self.sampler.volume > 0.0 && route.is_none_or(|d| in_hall[d]);
+                !sampled && self.decks.iter().zip(in_hall).all(|(d, heard)| !heard || !d.sounding() || d.voice_apart())
+            }
+        };
+        for (d, heard) in self.decks.iter_mut().zip(in_hall) {
+            d.set_hush(voice && heard && self.sandbox.is_none());
+        }
+        self.shadow.set_hush(voice && self.sandbox.is_some());
+        let (d0, d1) = self.announcer.duck(hall == Some(Over::Duck) || (voice && !apart), n);
 
         for (i, deck) in self.decks.iter_mut().enumerate() {
             let buf = &mut self.deck_bufs[i][..n * 2];
@@ -531,12 +584,7 @@ impl Core {
             }
             self.peaks[i] = (pl, pr);
 
-            let xg = match deck.xf {
-                XfAssign::Thru => 1.0,
-                XfAssign::Left => xl,
-                XfAssign::Right => xr,
-            };
-            let g = fader_gain(deck.volume) * xg;
+            let g = gain_of(deck);
             if deck.pfl {
                 any_pfl = true;
                 mix_ramped(phones, buf, 1.0, 1.0);
@@ -584,6 +632,44 @@ impl Core {
         } else {
             // Master effects, on everything that goes out.
             self.master_fx.process(master, beat);
+        }
+
+        // An announcement, after the effects: the music is quieter under
+        // it, itself it is not.
+        if d0 < 1.0 || d1 < 1.0 {
+            ramp(master, d0, d1);
+            if external {
+                // They go out as they are.
+                for b in &mut self.deck_bufs {
+                    ramp(&mut b[..n * 2], d0, d1);
+                }
+                ramp(sampled, d0, d1);
+            }
+        }
+        let say = &mut self.say_buf[..n * 2];
+        say.fill(0.0);
+        let garbage = &mut self.garbage;
+        let (said, said_in_phones) = self.announcer.render(say, phones, &mut |t| {
+            let _ = garbage.push(Garbage::Track(t));
+        });
+        any_pfl |= said_in_phones;
+        if said {
+            mix_ramped(master, say, 1.0, 1.0);
+        }
+        if external {
+            // Deck A's outputs also carry a sampler of its own and what is
+            // said: over loud music that would clip, so the sum is held down
+            // meanwhile. (Else they go out as they are.)
+            let pair = &mut self.deck_bufs[0][..n * 2];
+            if sampler_on && route.is_none() {
+                mix_ramped(pair, sampled, 1.0, 1.0);
+            }
+            if said {
+                mix_ramped(pair, say, 1.0, 1.0);
+                self.say_limiter.process(pair);
+            } else {
+                self.say_limiter.let_go(pair);
+            }
         }
 
         // A loop sample taken from the master: from the next beat (now, if
@@ -694,17 +780,13 @@ impl Core {
                     o[1] = 0.5 * (hl + hr);
                 }
                 Routing::ExternalMixer => {
-                    // Deck A (and a sampler of its own) on 1-2, deck B on 3-4,
-                    // C on 5-6, D on 7-8, as far as the card has outputs.
+                    // Deck A (with a sampler of its own and what is said, see
+                    // `render_block`) on 1-2, deck B on 3-4, C on 5-6, D on
+                    // 7-8, as far as the card has outputs.
                     for (d, pair) in o.chunks_exact_mut(2).enumerate().take(self.decks.len()) {
                         let b = &self.deck_bufs[d];
-                        let (mut l, mut r) = (b[f * 2], b[f * 2 + 1]);
-                        if d == 0 && self.sampler_free {
-                            l += self.sampler_buf[f * 2];
-                            r += self.sampler_buf[f * 2 + 1];
-                        }
-                        pair[0] = l.clamp(-1.0, 1.0);
-                        pair[1] = r.clamp(-1.0, 1.0);
+                        pair[0] = b[f * 2].clamp(-1.0, 1.0);
+                        pair[1] = b[f * 2 + 1].clamp(-1.0, 1.0);
                     }
                 }
             }
@@ -738,6 +820,7 @@ impl Core {
         }
         self.shared.recording.store(self.rec.is_some(), std::sync::atomic::Ordering::Relaxed);
         self.sampler.publish(&self.shared);
+        self.announcer.publish(&self.shared);
         self.shared.limiter_gain.fetch_min(
             self.limiter.min_gain.to_bits(),
             std::sync::atomic::Ordering::Relaxed,
@@ -757,6 +840,7 @@ struct Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::announce::AnnounceCmd;
     use crate::sampler::{PadSettings, SamplerCmd};
     use crate::track::Beatgrid;
 
@@ -1796,6 +1880,349 @@ mod tests {
         sandbox_run(&mut c, 1);
         let d = c.shared.snapshot().decks[0].clone();
         assert!(d.scratch.is_none() && d.no_reverse && d.beat_hold, "the helpers stay as the window has them");
+    }
+
+    /// A phrase of `secs` at `level`, to be said.
+    fn say(tx: &mut rtrb::Producer<Command>, level: f32, secs: f64, phones: bool, over: Over) -> u64 {
+        let sample = Arc::new(Track::new(48000, vec![level; (secs * 48000.0) as usize * 2]));
+        let id = sample.id;
+        tx.push(Command::Announce(AnnounceCmd::Play { sample, phones, over, duck: 0.25, volume: 1.0 })).ok();
+        id
+    }
+
+    /// `secs` of output, one channel of `ch`.
+    fn listen(c: &mut Core, secs: f64, ch: usize, of: usize) -> Vec<f32> {
+        let mut out = vec![0.0; (secs * 48000.0) as usize * of];
+        c.process(&mut out);
+        out.chunks_exact(of).map(|f| f[ch]).collect()
+    }
+
+    fn steepest(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn music_makes_way_for_an_announcement() {
+        let (mut c, mut tx, mut g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let full = *listen(&mut c, 0.5, 0, 2).last().unwrap();
+        assert!((full - 0.08).abs() < 1e-3, "0.1 at the master volume: {full}");
+        // Nothing but silence is said: how the music goes is heard alone.
+        let id = say(&mut tx, 0.0, 1.0, false, Over::Duck);
+        let mut x = listen(&mut c, 0.16, 0, 2);
+        assert!((x.last().unwrap() - full * 0.25).abs() < 1e-4, "down in time: {}", x.last().unwrap());
+        let snap = c.shared.snapshot().announce;
+        assert!(snap.playing && !snap.phones && (snap.progress - 0.16).abs() < 0.02, "{snap:?}");
+        x.extend(listen(&mut c, 0.8, 0, 2));
+        assert!((x.last().unwrap() - full * 0.25).abs() < 1e-4, "and stays there");
+        x.extend(listen(&mut c, 0.54, 0, 2));
+        assert!((x.last().unwrap() - full).abs() < 1e-4, "back after it: {}", x.last().unwrap());
+        assert!(steepest(&x) < 0.001, "smoothly: {}", steepest(&x));
+        assert_eq!(c.shared.snapshot().announce, Default::default());
+        assert!(std::iter::from_fn(|| g.pop().ok()).any(|x| matches!(x, Garbage::Track(t) if t.id == id)), "freed off the audio thread");
+
+        // Said for real, it is in the master and in the recording of it.
+        let (rtx, mut rrx) = rtrb::RingBuffer::<f32>::new(1 << 17);
+        tx.push(Command::Record(Some(rtx))).ok();
+        say(&mut tx, 0.5, 1.0, false, Over::Duck);
+        let y = listen(&mut c, 0.3, 0, 2);
+        assert!((y.last().unwrap() - 0.8 * (0.5 + 0.1 * 0.25)).abs() < 1e-3, "{}", y.last().unwrap());
+        let taken: Vec<f32> = (0..y.len()).map(|_| (rrx.pop().unwrap(), rrx.pop().unwrap()).0).collect();
+        assert_eq!(taken, y);
+        // Its own volume (a fader's), and none of it once stopped.
+        tx.push(Command::Announce(AnnounceCmd::Volume(0.5))).ok();
+        let y = listen(&mut c, 0.1, 0, 2);
+        assert!((y.last().unwrap() - 0.8 * (0.5 * 0.25 + 0.1 * 0.25)).abs() < 1e-3, "{}", y.last().unwrap());
+        tx.push(Command::Announce(AnnounceCmd::Stop)).ok();
+        let y = listen(&mut c, 0.5, 0, 2);
+        assert!((y.last().unwrap() - full).abs() < 1e-4 && steepest(&y) < 0.002);
+        // «As it is»: nothing makes way.
+        say(&mut tx, 0.0, 0.3, false, Over::None);
+        assert!(listen(&mut c, 0.3, 0, 2).iter().all(|v| (v - full).abs() < 1e-4));
+    }
+
+    #[test]
+    fn an_announcement_can_be_heard_in_the_headphones_first() {
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::MasterHeadphones);
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let full = *listen(&mut c, 0.5, 0, 4).last().unwrap();
+        say(&mut tx, 0.4, 1.0, true, Over::Duck);
+        let mut out = vec![0.0; 48000 / 4 * 4];
+        c.process(&mut out);
+        for f in out.chunks_exact(4) {
+            assert!((f[0] - full).abs() < 1e-4, "the hall hears none of it: {}", f[0]);
+            assert!((f[2] - 0.4 * 0.8).abs() < 1e-3, "the headphones do: {}", f[2]);
+        }
+        let snap = c.shared.snapshot().announce;
+        assert!(snap.playing && snap.phones);
+    }
+
+    /// 440 Hz in the middle (a voice, to the stems) over a 55 Hz bass.
+    fn voice_and_bass(c: &mut Core, tx: &mut rtrb::Producer<Command>, split: bool) {
+        use std::f64::consts::TAU;
+        let tune = |i: usize| (0.2 * (TAU * 440.0 * i as f64 / 48000.0).sin() + 0.3 * (TAU * 55.0 * i as f64 / 48000.0).sin()) as f32;
+        let t = Arc::new(Track::new(48000, (0..48000 * 5).flat_map(|i| [tune(i); 2]).collect()));
+        tx.push(Command::Deck(0, DeckCmd::Load(t.clone()))).ok();
+        if split {
+            tx.push(Command::Deck(0, DeckCmd::SetStems(Arc::new(crate::stems::separate(&t, 2, &crate::stems::Job::default()).unwrap())))).ok();
+        }
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        listen(c, 1.0, 0, c.channels);
+    }
+
+    /// How much of `freq` there is (a whole number of its periods).
+    fn tone(x: &[f32], freq: f64) -> f64 {
+        let n = ((x.len() as f64 * freq / 48000.0).floor() * 48000.0 / freq) as usize;
+        let w = std::f64::consts::TAU * freq / 48000.0;
+        let (s, c) = x[..n].iter().enumerate().fold((0.0, 0.0), |(s, c), (i, &v)| (s + v as f64 * (w * i as f64).sin(), c + v as f64 * (w * i as f64).cos()));
+        2.0 * s.hypot(c) / n as f64
+    }
+
+    #[test]
+    fn only_the_voice_makes_way_when_the_track_is_split() {
+        let (mut c, mut tx, _g) = core();
+        voice_and_bass(&mut c, &mut tx, true);
+        let before = listen(&mut c, 0.4, 0, 2);
+        say(&mut tx, 0.0, 1.0, false, Over::Voice);
+        let turn = listen(&mut c, 0.2, 0, 2);
+        let under = listen(&mut c, 0.4, 0, 2);
+        assert!(tone(&under, 440.0) < 0.15 * tone(&before, 440.0), "{} of {}", tone(&under, 440.0), tone(&before, 440.0));
+        assert!(tone(&under, 55.0) > 0.9 * tone(&before, 55.0), "the bass plays on");
+        assert!(steepest(&turn) < 0.03, "no click: {}", steepest(&turn));
+        listen(&mut c, 0.5, 0, 2);
+        assert!(tone(&listen(&mut c, 0.4, 0, 2), 440.0) > 0.9 * tone(&before, 440.0), "and the voice is back");
+        // The levels the window shows are still the DJ's.
+        assert_eq!(c.shared.snapshot().decks[0].stem_gains, crate::stems::ALL_ON);
+
+        // Beside a track that is not split, all of the music goes down; one
+        // nobody hears does not matter.
+        load(&mut tx, 1, 120.0);
+        tx.push(Command::Deck(1, DeckCmd::SetVolume(0.0))).ok();
+        tx.push(Command::Deck(1, DeckCmd::Play)).ok();
+        listen(&mut c, 0.1, 0, 2);
+        say(&mut tx, 0.0, 1.5, false, Over::Voice);
+        listen(&mut c, 0.2, 0, 2);
+        assert!(tone(&listen(&mut c, 0.2, 0, 2), 55.0) > 0.9 * tone(&before, 55.0));
+        tx.push(Command::Deck(1, DeckCmd::SetVolume(1.0))).ok();
+        listen(&mut c, 0.2, 0, 2);
+        let both = listen(&mut c, 0.2, 0, 2);
+        assert!((tone(&both, 55.0) / tone(&before, 55.0) - 0.25).abs() < 0.05, "{}", tone(&both, 55.0) / tone(&before, 55.0));
+        // (The voice stays out of what is said.)
+        assert!(tone(&both, 440.0) < 0.05 * tone(&before, 440.0), "{}", tone(&both, 440.0) / tone(&before, 440.0));
+
+        // Not split at all: quieter.
+        let (mut c, mut tx, _g) = core();
+        voice_and_bass(&mut c, &mut tx, false);
+        say(&mut tx, 0.0, 1.0, false, Over::Voice);
+        listen(&mut c, 0.2, 0, 2);
+        let under = listen(&mut c, 0.4, 0, 2);
+        assert!((tone(&under, 440.0) / tone(&before, 440.0) - 0.25).abs() < 0.03 && (tone(&under, 55.0) / tone(&before, 55.0) - 0.25).abs() < 0.03);
+    }
+
+    #[test]
+    fn the_voice_goes_without_a_click_under_key_lock_too() {
+        for tempo in [0.0, 0.03, -0.05] {
+            let (mut c, mut tx, _g) = core();
+            tx.push(Command::Deck(0, DeckCmd::SetKeyLock(true))).ok();
+            tx.push(Command::Deck(0, DeckCmd::SetTempo(tempo))).ok();
+            voice_and_bass(&mut c, &mut tx, true);
+            let before = listen(&mut c, 0.4, 0, 2);
+            say(&mut tx, 0.0, 0.8, false, Over::Voice);
+            let mut x = listen(&mut c, 0.3, 0, 2);
+            let under = listen(&mut c, 0.4, 0, 2);
+            assert!(tone(&under, 440.0) < 0.15 * tone(&before, 440.0), "{tempo}: {} of {}", tone(&under, 440.0), tone(&before, 440.0));
+            x.extend(under);
+            x.extend(listen(&mut c, 0.4, 0, 2));
+            assert!(tone(&listen(&mut c, 0.4, 0, 2), 440.0) > 0.9 * tone(&before, 440.0), "{tempo}: the voice is back");
+            assert!(steepest(&x) < 0.03, "{tempo}: a click: {}, the music alone {}", steepest(&x), steepest(&before));
+        }
+    }
+
+    #[test]
+    fn sound_with_no_voice_to_lose_goes_quieter() {
+        // A sample (a level, told from the tones by the mean), alone and
+        // beside a track that is split.
+        for beside in [false, true] {
+            let (mut c, mut tx, _g) = core();
+            if beside {
+                voice_and_bass(&mut c, &mut tx, true);
+            }
+            let t = Arc::new(Track::new(48000, vec![0.3; 48000 * 2 * 3]));
+            tx.push(Command::Sampler(SamplerCmd::Load { pad: 0, sample: Some(t), settings: PadSettings::default() })).ok();
+            tx.push(Command::Sampler(SamplerCmd::PadDown(0))).ok();
+            listen(&mut c, 0.2, 0, 2);
+            let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+            let before = mean(&listen(&mut c, 0.2, 0, 2));
+            assert!(before > 0.1, "it plays: {before}");
+            say(&mut tx, 0.0, 1.0, false, Over::Voice);
+            listen(&mut c, 0.2, 0, 2);
+            let under = mean(&listen(&mut c, 0.2, 0, 2));
+            assert!((under / before - 0.25).abs() < 0.02, "{under} of {before}, a track beside it: {beside}");
+            // Turned down to nothing, it is in nobody's way.
+            if beside {
+                tx.push(Command::Sampler(SamplerCmd::Volume(0.0))).ok();
+                listen(&mut c, 0.45, 0, 2);
+                let bass = tone(&listen(&mut c, 0.1, 0, 2), 55.0);
+                assert!((bass / 0.24 - 1.0).abs() < 0.1, "the bass plays on: {bass}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_track_under_the_hand_makes_way_as_a_playing_one() {
+        // Not split into stems, on a deck that is stopped.
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Seek(2.0))).ok();
+        tx.push(Command::Deck(0, DeckCmd::ScratchTouch(true))).ok();
+        let mut scratched = |c: &mut Core, said: bool| {
+            if said {
+                say(&mut tx, 0.0, 1.0, false, Over::Voice);
+            }
+            let mut last = 0.0;
+            for _ in 0..30 {
+                tx.push(Command::Deck(0, DeckCmd::ScratchMove(0.01))).ok();
+                last = *listen(c, 0.01, 0, 2).last().unwrap();
+            }
+            last
+        };
+        let before = scratched(&mut c, false);
+        assert!((before - 0.08).abs() < 1e-3, "it is heard: {before}");
+        let under = scratched(&mut c, true);
+        assert!((under / before - 0.25).abs() < 0.01, "{under} of {before}");
+    }
+
+    #[test]
+    fn the_cue_keeps_its_voice() {
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::MasterHeadphones);
+        tx.push(Command::Deck(0, DeckCmd::SetVolume(0.0))).ok();
+        tx.push(Command::Deck(0, DeckCmd::SetPfl(true))).ok();
+        voice_and_bass(&mut c, &mut tx, true);
+        let before = tone(&listen(&mut c, 0.4, 2, 4), 440.0);
+        assert!(before > 0.1);
+        say(&mut tx, 0.0, 1.0, false, Over::Voice);
+        listen(&mut c, 0.2, 2, 4);
+        let under = tone(&listen(&mut c, 0.2, 2, 4), 440.0);
+        assert!((under / before - 1.0).abs() < 0.03, "{under} of {before}");
+        // Brought into the hall meanwhile, it loses it.
+        tx.push(Command::Deck(0, DeckCmd::SetVolume(1.0))).ok();
+        listen(&mut c, 0.1, 0, 4);
+        let hall = tone(&listen(&mut c, 0.2, 0, 4), 440.0);
+        assert!(hall < 0.15 * before, "{hall} of {before}");
+    }
+
+    #[test]
+    fn an_announcement_in_the_sandbox_is_for_the_hall() {
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::MasterHeadphones);
+        voice_and_bass(&mut c, &mut tx, true);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        let both = |c: &mut Core, secs: f64| {
+            let mut out = vec![0.0; (secs * 48000.0) as usize * 4];
+            c.process(&mut out);
+            let ch = |k: usize| out.chunks_exact(4).map(|f| f[k]).collect::<Vec<f32>>();
+            (ch(0), ch(2))
+        };
+        let (hall, phones) = both(&mut c, 0.4);
+        assert!(c.shared.snapshot().sandbox.is_some());
+        // Quieter in the hall; the rehearsal goes on as it was.
+        say(&mut tx, 0.2, 1.0, false, Over::Duck);
+        both(&mut c, 0.2);
+        let (h, p) = both(&mut c, 0.4);
+        assert!((tone(&h, 55.0) / tone(&hall, 55.0) - 0.25).abs() < 0.03);
+        assert!((h.iter().sum::<f32>() / h.len() as f32 - 0.16).abs() < 0.01, "the hall hears what is said");
+        assert!((tone(&p, 55.0) / tone(&phones, 55.0) - 1.0).abs() < 0.03 && (tone(&p, 440.0) / tone(&phones, 440.0) - 1.0).abs() < 0.03);
+        assert!((p.iter().sum::<f32>() / p.len() as f32).abs() < 0.01, "the headphones do not");
+        // Without its voice, the same.
+        tx.push(Command::Announce(AnnounceCmd::Stop)).ok();
+        both(&mut c, 0.5);
+        say(&mut tx, 0.0, 1.0, false, Over::Voice);
+        both(&mut c, 0.2);
+        let (h, p) = both(&mut c, 0.4);
+        assert!(tone(&h, 440.0) < 0.15 * tone(&hall, 440.0) && tone(&h, 55.0) > 0.9 * tone(&hall, 55.0));
+        assert!((tone(&p, 440.0) / tone(&phones, 440.0) - 1.0).abs() < 0.03);
+    }
+
+    #[test]
+    fn an_external_mixer_gets_the_announcement_on_the_first_pair() {
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::ExternalMixer);
+        for d in 0..2 {
+            load(&mut tx, d, 120.0);
+            // (The program's faders are not in use there.)
+            tx.push(Command::Deck(d, DeckCmd::SetVolume(0.0))).ok();
+            tx.push(Command::Deck(d, DeckCmd::Play)).ok();
+        }
+        listen(&mut c, 0.3, 0, 4);
+        say(&mut tx, 0.4, 1.0, false, Over::Duck);
+        let mut out = vec![0.0; 48000 / 5 * 4];
+        c.process(&mut out);
+        let f = &out[out.len() - 4..];
+        assert!((f[0] - 0.425).abs() < 1e-3 && (f[1] - 0.425).abs() < 1e-3, "deck A and what is said: {f:?}");
+        assert!((f[2] - 0.025).abs() < 1e-3 && (f[3] - 0.025).abs() < 1e-3, "deck B, quieter: {f:?}");
+        // A track with no stems counts here whatever our faders say.
+        tx.push(Command::Announce(AnnounceCmd::Stop)).ok();
+        listen(&mut c, 0.5, 0, 4);
+        say(&mut tx, 0.0, 1.0, false, Over::Voice);
+        assert!((listen(&mut c, 0.2, 2, 4).last().unwrap() - 0.025).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_external_mixer_hears_no_clipping_under_an_announcement() {
+        use std::f64::consts::TAU;
+        let sine = |hz: f64, level: f64, secs: usize| {
+            let v = (0..48000 * secs).flat_map(|i| [((TAU * hz * i as f64 / 48000.0).sin() * level) as f32; 2]).collect();
+            Arc::new(Track::new(48000, v))
+        };
+        let (mut c, mut tx, _g) = core();
+        c.set_format(48000.0, 4);
+        c.set_routing(Routing::ExternalMixer);
+        tx.push(Command::Deck(0, DeckCmd::Load(sine(100.0, 0.9, 6)))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let before = listen(&mut c, 0.5, 0, 4);
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((peak(&before) - 0.9).abs() < 0.01);
+        tx.push(Command::Announce(AnnounceCmd::Play { sample: sine(330.0, 0.62, 1), phones: false, over: Over::None, duck: 0.25, volume: 1.0 })).ok();
+        let x = listen(&mut c, 1.0, 0, 4);
+        assert!(peak(&x) < 0.98, "{}", peak(&x));
+        // Held down, not cut off: the two tones, and next to nothing else.
+        let x = &x[24000..];
+        let (music, said) = (tone(x, 100.0), tone(x, 330.0));
+        assert!((said / music - 0.62 / 0.9).abs() < 0.02 && music > 0.5, "{music} {said}");
+        for other in [230.0, 430.0, 560.0, 760.0] {
+            assert!(tone(x, other) < 0.01, "{other} Hz: {}", tone(x, other));
+        }
+        // After it, deck A goes out as it is again.
+        listen(&mut c, 1.5, 0, 4);
+        let out = listen(&mut c, 0.5, 0, 4);
+        assert!((peak(&out) - 0.9).abs() < 0.01, "{}", peak(&out));
+    }
+
+    #[test]
+    fn announcements_leave_the_audio_thread_to_be_freed() {
+        let (mut c, mut tx, mut g) = core();
+        // Three in one block, a stop, and one that runs out.
+        let mut ids: Vec<u64> = (0..3).map(|_| say(&mut tx, 0.1, 1.0, false, Over::Duck)).collect();
+        c.process(&mut vec![0.0; 512]);
+        tx.push(Command::Announce(AnnounceCmd::Stop)).ok();
+        listen(&mut c, 0.02, 0, 2);
+        ids.push(say(&mut tx, 0.1, 0.05, false, Over::Duck));
+        // (Nor does an empty one stay.)
+        listen(&mut c, 0.1, 0, 2);
+        ids.push(say(&mut tx, 0.1, 0.0, false, Over::Duck));
+        listen(&mut c, 0.01, 0, 2);
+        let mut freed: Vec<u64> = std::iter::from_fn(|| g.pop().ok()).filter_map(|x| if let Garbage::Track(t) = x { Some(t.id) } else { None }).collect();
+        freed.sort_unstable();
+        assert_eq!(freed, ids);
+        assert!(!c.shared.snapshot().announce.playing);
     }
 
     #[test]

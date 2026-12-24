@@ -174,6 +174,8 @@ pub(crate) struct Deck {
     stems: Option<Arc<Stems>>,
     stem_gains: Gains,
     stem_to: Gains,
+    /// The voice is quiet for now: an announcement is said over it.
+    hush: bool,
     /// Parts let go of, to be freed off the audio thread.
     stems_out: Option<Arc<Stems>>,
     /// Karaoke censoring of the track, the one let go of (to be freed off
@@ -283,6 +285,7 @@ impl Deck {
             stems: None,
             stem_gains: stems::ALL_ON,
             stem_to: stems::ALL_ON,
+            hush: false,
             stems_out: None,
             censor: None,
             censor_out: None,
@@ -1609,19 +1612,24 @@ impl Deck {
         match (self.track.clone(), self.stems.clone()) {
             // The parts come again, split better: fade from the old ones at
             // the levels they play at. From the whole track, a muted voice
-            // would burst out. (Under key lock the stretcher's overlapping
-            // windows smooth the change.)
-            (Some(track), Some(old)) => {
-                if !self.kl.active && self.prev_v != 0.0 {
-                    let src = Source::new(&track, Some(&old), self.stem_gains);
-                    self.capture_from(&src, self.pos, self.prev_v, self.xf_len);
-                }
-            }
+            // would burst out.
+            (Some(track), Some(old)) => self.leave_parts(&Source::new(&track, Some(&old), self.stem_gains)),
             // Until now the whole track was heard: the next block fades from
             // it to the levels already asked for.
             _ => self.stem_gains = stems::ALL_ON,
         }
         self.stems_out = self.stems.replace(s);
+    }
+
+    /// The parts change, or their levels: fade from `old`, what was heard
+    /// till now.
+    fn leave_parts(&mut self, old: &Source) {
+        if self.kl.active {
+            let (step, lp) = (self.track_sr() / self.out_sr, self.active_loop());
+            self.kl.leave(old, step, lp);
+        } else if self.prev_v != 0.0 {
+            self.capture_from(old, self.pos, self.prev_v, self.xf_len);
+        }
     }
 
     fn let_go_of_stems(&mut self) {
@@ -1641,6 +1649,23 @@ impl Deck {
         self.censor_out.take()
     }
 
+    /// Something of the track is heard, or would be at the next move of the
+    /// hand: it plays, or it is scratched.
+    pub fn sounding(&self) -> bool {
+        self.playing || self.scratching || self.moving() || !self.voice.idle()
+    }
+
+    /// Without the voice, while an announcement is said over the track (if
+    /// it is split into stems).
+    pub fn set_hush(&mut self, on: bool) {
+        self.hush = on;
+    }
+
+    /// The voice of what is on the deck can go quiet on its own.
+    pub fn voice_apart(&self) -> bool {
+        self.track.as_ref().is_none_or(|t| self.stems_ready(t.id))
+    }
+
     fn stems_ready(&self, id: u64) -> bool {
         self.stems.as_ref().is_some_and(|p| p.track_id == id)
     }
@@ -1653,10 +1678,10 @@ impl Deck {
     }
 
     /// The parts' levels to play: as asked, without the voice in a
-    /// censored stretch.
+    /// censored stretch or under an announcement.
     fn stem_levels(&self, id: u64, at: f64) -> stems::Gains {
         let mut g = self.stem_to;
-        if self.censored(id, at) == Some(true) {
+        if self.censored(id, at) == Some(true) || (self.hush && self.stems_ready(id)) {
             g[stems::VOCAL] = 0.0;
         }
         g
@@ -1685,12 +1710,7 @@ impl Deck {
         let parts = self.stems.clone();
         let want = self.stem_levels(track.id, self.pos / track.sample_rate as f64);
         if want != self.stem_gains {
-            // Fade from the old mix of parts. Under key lock the stretcher's
-            // overlapping windows already smooth the change.
-            if !self.kl.active && self.prev_v != 0.0 {
-                let old = Source::new(&track, parts.as_deref(), self.stem_gains);
-                self.capture_from(&old, self.pos, self.prev_v, self.xf_len);
-            }
+            self.leave_parts(&Source::new(&track, parts.as_deref(), self.stem_gains));
             self.stem_gains = want;
         }
         if track.is_streamed() {
@@ -2343,6 +2363,43 @@ mod tests {
             let left: Vec<f32> = x.chunks_exact(2).map(|f| f[0]).skip(2048).collect();
             let jump = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
             assert!(jump < 0.03, "a click: {jump}");
+        }
+    }
+
+    #[test]
+    fn parts_change_without_a_click_under_key_lock() {
+        use std::f64::consts::TAU;
+        let bass = |t: f64| 0.3 * (TAU * 55.0 * t).sin();
+        let tune = move |t: f64| (0.2 * (TAU * 440.0 * t).sin() + bass(t)) as f32;
+        for shift in [0.0, 2.0] {
+            let mut d = deck_with(6.0, tune);
+            let track = d.track.clone().unwrap();
+            let split = |t: &Track| stems::separate(t, 2, &stems::Job::default()).unwrap();
+            d.handle(DeckCmd::SetStems(Arc::new(split(&track))));
+            d.handle(DeckCmd::SetKeyLock(true));
+            d.handle(DeckCmd::SetKeyShift(shift));
+            d.handle(DeckCmd::Seek(2.0));
+            d.handle(DeckCmd::Play);
+            let mut x = raw(&mut d, 0.3);
+            // The voice off, on, off again before that fade is over; then
+            // other parts (these ones find no voice), heard without a rest.
+            for (voice, secs) in [(0.0, 0.3), (1.0, 0.002), (0.0, 0.002), (1.0, 0.3), (0.5, 0.3)] {
+                let mut g = stems::ALL_ON;
+                g[stems::VOCAL] = voice;
+                d.handle(DeckCmd::SetStemGains(g));
+                let (mut buf, mut left) = (vec![0.0f32; 96 * 2], (secs * SR) as usize);
+                while left > 0 {
+                    d.render_track(&track, &mut buf);
+                    x.extend(buf.chunks_exact(2).map(|f| f[0]));
+                    left = left.saturating_sub(96);
+                }
+            }
+            let mut other = split(&deck_with(6.0, move |t| bass(t) as f32).track.clone().unwrap());
+            other.track_id = track.id;
+            d.handle(DeckCmd::SetStems(Arc::new(other)));
+            x.extend(raw(&mut d, 0.3));
+            assert!(d.kl.active);
+            assert!(largest_step(&x) < 0.03, "a click, key moved by {shift}: {}", largest_step(&x));
         }
     }
 

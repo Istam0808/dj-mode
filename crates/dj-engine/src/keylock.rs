@@ -19,22 +19,61 @@ pub const CHUNK: usize = 256;
 /// Most the feed may speed up or slow down to stay locked to the playhead
 /// after a tempo change (fraction of nominal input per block).
 const MAX_CORRECTION: f64 = 0.08;
-/// Crossfade at loop wraps inside the feed (declick).
-const WRAP_XFADE_SECS: f64 = 0.004;
+/// Crossfade inside the feed (declick): at loop wraps, and where the parts
+/// of the track change.
+const XFADE_SECS: f64 = 0.004;
+
+/// Where the feed reads.
+#[derive(Clone, Copy, Default)]
+struct Head {
+    /// Source frame of the next input sample.
+    pos: f64,
+    /// Past the loop's end, fading out after a wrap.
+    xf_pos: f64,
+    xf_left: u32,
+}
+
+impl Head {
+    /// The next input sample, wrapping (with a crossfade of `xf_len`) at the
+    /// loop end.
+    #[inline]
+    fn next(&mut self, src: &Source, step: f64, lp: Option<(f64, f64)>, xf_len: u32) -> (f32, f32) {
+        let (mut l, mut r) = read(src, self.pos);
+        if self.xf_left > 0 {
+            let g = self.xf_left as f32 / xf_len as f32;
+            let (ol, or) = read(src, self.xf_pos);
+            l = l * (1.0 - g) + ol * g;
+            r = r * (1.0 - g) + or * g;
+            self.xf_pos += step;
+            self.xf_left -= 1;
+        }
+        let prev = self.pos;
+        self.pos += step;
+        if let Some((a, b)) = lp {
+            if prev < b && self.pos >= b {
+                self.xf_pos = self.pos;
+                self.xf_left = xf_len;
+                self.pos -= b - a;
+            }
+        }
+        (l, r)
+    }
+}
 
 pub(crate) struct KeyLock {
     st: Stretcher,
     /// True while the stretcher's output is what the deck plays.
     pub active: bool,
-    /// Source frame of the next input sample.
-    feed: f64,
+    head: Head,
     /// How far the feed runs ahead of the playhead, in source frames,
     /// measured along the playing path (through loop wraps).
     ahead: f64,
     frac: f64,
-    xf_pos: f64,
-    xf_left: u32,
     xf_len: u32,
+    /// What the feed would have gone on with had the parts not changed,
+    /// `xf_len` frames of it; and how far the fade out of it got.
+    was: Vec<f32>,
+    was_at: usize,
     transpose: f32,
     input: Vec<f32>,
     scratch: Vec<f32>,
@@ -53,15 +92,16 @@ impl KeyLock {
             .max((out_latency as f64 * MAX_SPEED) as usize)
             .max((CHUNK as f64 * MAX_SPEED * (1.0 + MAX_CORRECTION)) as usize)
             + 64;
+        let xf_len = ((XFADE_SECS * sr) as u32).max(1);
         KeyLock {
             st,
             active: false,
-            feed: 0.0,
+            head: Head::default(),
             ahead: 0.0,
             frac: 0.0,
-            xf_pos: 0.0,
-            xf_left: 0,
-            xf_len: ((WRAP_XFADE_SECS * sr) as u32).max(1),
+            xf_len,
+            was: vec![0.0; xf_len as usize * 2],
+            was_at: xf_len as usize,
             transpose: 1.0,
             input: vec![0.0; max_in * 2],
             scratch: vec![0.0; out_latency.max(CHUNK) * 2],
@@ -90,11 +130,11 @@ impl KeyLock {
     /// output rate); `speed` is the playback speed.
     pub fn seek(&mut self, src: &Source, pos: f64, step: f64, speed: f64, lp: Option<(f64, f64)>) {
         self.st.reset();
-        self.xf_left = 0;
+        self.was_at = self.xf_len as usize;
         self.frac = 0.0;
         // The stretcher processes `in_latency` samples behind its newest
         // input, so prime it with audio ending that far past `pos`.
-        self.feed = pos + (self.in_latency as f64 - self.preroll as f64) * step;
+        self.head = Head { pos: pos + (self.in_latency as f64 - self.preroll as f64) * step, ..Head::default() };
         let n = self.preroll;
         self.fill(src, n, step, lp);
         self.st.seek(&self.input[..n * 2], speed);
@@ -146,31 +186,42 @@ impl KeyLock {
         self.active = false;
     }
 
-    /// Read `n` input samples from the feed into `self.input`, wrapping
-    /// (with a short crossfade) at the loop end.
+    /// The parts of the track change from here on (their levels, or the
+    /// parts themselves): fade from `old`, what was fed till now. The
+    /// stretcher does not smooth it: a step in what it is fed is a step in
+    /// what it plays.
+    pub fn leave(&mut self, old: &Source, step: f64, lp: Option<(f64, f64)>) {
+        let mut head = self.head;
+        for k in 0..self.xf_len as usize {
+            let x = head.next(old, step, lp, self.xf_len);
+            // A fade still going on is folded in. (Reads ahead of where it
+            // writes: safe in place.)
+            let (l, r) = self.faded(self.was_at + k, x);
+            self.was[k * 2] = l;
+            self.was[k * 2 + 1] = r;
+        }
+        self.was_at = 0;
+    }
+
+    /// Input sample `x`, `at` samples into the fade from what was fed before
+    /// (as it is, once that is over).
+    #[inline]
+    fn faded(&self, at: usize, (l, r): (f32, f32)) -> (f32, f32) {
+        if at >= self.xf_len as usize {
+            return (l, r);
+        }
+        let g = 1.0 - (at as f32 + 0.5) / self.xf_len as f32;
+        (l * (1.0 - g) + self.was[at * 2] * g, r * (1.0 - g) + self.was[at * 2 + 1] * g)
+    }
+
+    /// Read `n` input samples from the feed into `self.input`.
     fn fill(&mut self, src: &Source, n: usize, step: f64, lp: Option<(f64, f64)>) {
-        let inv = 1.0 / self.xf_len as f32;
         for i in 0..n {
-            let (mut l, mut r) = read(src, self.feed);
-            if self.xf_left > 0 {
-                let g = self.xf_left as f32 * inv;
-                let (ol, or) = read(src, self.xf_pos);
-                l = l * (1.0 - g) + ol * g;
-                r = r * (1.0 - g) + or * g;
-                self.xf_pos += step;
-                self.xf_left -= 1;
-            }
+            let x = self.head.next(src, step, lp, self.xf_len);
+            let (l, r) = self.faded(self.was_at, x);
+            self.was_at = (self.was_at + 1).min(self.xf_len as usize);
             self.input[i * 2] = l;
             self.input[i * 2 + 1] = r;
-            let prev = self.feed;
-            self.feed += step;
-            if let Some((a, b)) = lp {
-                if prev < b && self.feed >= b {
-                    self.xf_pos = self.feed;
-                    self.xf_left = self.xf_len;
-                    self.feed -= b - a;
-                }
-            }
         }
     }
 }
