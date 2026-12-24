@@ -315,7 +315,7 @@ fn error(app: &AppHandle, message: impl Into<String>) {
 // ------------------------------------------------------------ loading --
 
 fn decode_sample(path: &Path) -> CmdResult<Track> {
-    let t = decode_file(path).map_err(|e| e.to_string())?;
+    let t = decode_file(path).map_err(|e| crate::commands::decode_error(&e))?;
     if t.duration() > MAX_SECS {
         return Err(format!("Сэмпл длиннее {} секунд — такие файлы лучше играть с деки", MAX_SECS as u32));
     }

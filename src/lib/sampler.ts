@@ -7,7 +7,7 @@ import type { RecordSource, SampleMode, Trigger } from "./types";
 
 export const SAMPLER_PADS = 8;
 export const REC_BEATS = [1, 2, 4, 8, 16];
-export const AUDIO_EXTENSIONS = ["mp3", "wav", "wave", "flac", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff", "aifc", "caf"];
+export const AUDIO_EXTENSIONS = ["mp3", "wav", "wave", "flac", "ogg", "oga", "opus", "m4a", "mp4", "webm", "mkv", "mka", "aac", "aif", "aiff", "aifc", "caf"];
 
 export const MODES: { id: SampleMode; label: string; help: string }[] = [
   { id: "drop", label: "DROP", help: "Играет один раз, со своей скоростью" },

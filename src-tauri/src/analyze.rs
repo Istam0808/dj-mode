@@ -100,7 +100,7 @@ fn run(app: &AppHandle, jobs: Vec<(String, f64)>, cancel: &AtomicBool) {
                     // and carry on with the rest.
                     Err(_) => {
                         log::error!("analysis failed on {path}");
-                        st.db.set_analysis(path, None, None, None);
+                        st.db.set_analysis(path, 0.0, None, None, None);
                         failed.fetch_add(1, Relaxed);
                     }
                 }
@@ -143,18 +143,18 @@ pub(crate) fn single(app: &AppHandle, path: String) {
 
 fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) -> Result<(), DecodeError> {
     let p = Path::new(path);
-    let analysis = match cache::load_analysis(&st.paths.cache, p) {
-        Some(a) => a,
+    let (analysis, waveform) = match cache::load(&st.paths.cache, p) {
+        Some(had) => had,
         None => match analyze_file(p, &|| cancel.load(Relaxed)) {
             Ok((a, wf)) => {
                 cache::store(&st.paths.cache, p, &a, &wf);
                 crate::suggest::remember(st, path, &a, &wf);
-                a
+                (a, wf)
             }
             // A file that cannot be decoded is not tried again; a missing
             // one (an unplugged drive) is.
-            Err(e @ (DecodeError::Format(_) | DecodeError::NoAudio)) => {
-                st.db.set_analysis(path, None, None, None);
+            Err(e @ (DecodeError::Format(_) | DecodeError::Codec(_) | DecodeError::NoAudio)) => {
+                st.db.set_analysis(path, 0.0, None, None, None);
                 return Err(e);
             }
             Err(e) => return Err(e),
@@ -162,7 +162,7 @@ fn analyze_one(app: &AppHandle, st: &AppState, path: &str, cancel: &AtomicBool) 
     };
     let bpm = cues::load_grid(&st.paths.data, p).map(|g| g.bpm).or(analysis.grid.map(|g| g.bpm));
     let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
-    if let Some(t) = st.db.set_analysis(path, bpm, key, camelot) {
+    if let Some(t) = st.db.set_analysis(path, waveform.secs(), bpm, key, camelot) {
         let _ = app.emit("library-track-updated", t);
     }
     Ok(())

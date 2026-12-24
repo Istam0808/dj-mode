@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useCanvas } from "../lib/hooks";
+import { pal } from "../lib/palette";
 
 interface Props {
   /** Returns the latest linear peak (0…1+), or null if nothing new. */
@@ -43,8 +44,8 @@ export function VuMeter({ read, stereo = false, className = "" }: Props) {
       for (let i = 0; i < SEGMENTS; i++) {
         const y = h - (i + 1) * segH - i * gap;
         const on = i < lit || i === hold;
-        const color = i >= SEGMENTS - 2 ? "#ff4d5e" : i >= SEGMENTS - 5 ? "#ffc23d" : "#3ee08f";
-        ctx.fillStyle = on ? color : "rgba(255,255,255,0.06)";
+        const color = i >= SEGMENTS - 2 ? pal.red : i >= SEGMENTS - 5 ? pal.yellow : pal.green;
+        ctx.fillStyle = on ? color : pal.inkA[6];
         ctx.fillRect(x, y, colW, segH);
       }
     }

@@ -377,13 +377,15 @@ impl Db {
     }
 
     /// Record analysis results; `bpm` is the tempo to show (a grid set by
-    /// hand wins over the detected one). Returns the updated track.
-    pub fn set_analysis(&self, path: &str, bpm: Option<f64>, key: Option<String>, camelot: Option<String>) -> Option<LibraryTrack> {
+    /// hand wins over the detected one), `secs` the length as counted, for a
+    /// file that does not say it. Returns the updated track.
+    pub fn set_analysis(&self, path: &str, secs: f64, bpm: Option<f64>, key: Option<String>, camelot: Option<String>) -> Option<LibraryTrack> {
         let n = self.run("analysis", |c| {
             c.execute(
-                "UPDATE tracks SET analyzed = 1, bpm = COALESCE(?2, bpm), key = COALESCE(?3, key), camelot = COALESCE(?4, camelot)
+                "UPDATE tracks SET analyzed = 1, bpm = COALESCE(?2, bpm), key = COALESCE(?3, key), camelot = COALESCE(?4, camelot),
+                    duration = CASE WHEN duration > 0 THEN duration ELSE ?5 END
                  WHERE path = ?1",
-                params![path, bpm, key, camelot],
+                params![path, bpm, key, camelot, secs],
             )
         })?;
         (n > 0).then(|| self.track(path)).flatten()
@@ -956,13 +958,18 @@ pub(crate) mod tests {
         db.merge_folder("/m", &[track("/m/a.mp3", "/m"), track("/m/long.mp3", "/m")]);
         db.run("long", |c| c.execute("UPDATE tracks SET duration = 900 WHERE path = '/m/long.mp3'", []));
         assert_eq!(db.unanalyzed(), [("/m/a.mp3".to_string(), 200.0), ("/m/long.mp3".to_string(), 900.0)]);
-        let t = db.set_analysis("/m/a.mp3", Some(124.0), Some("Am".into()), Some("8A".into())).unwrap();
+        let t = db.set_analysis("/m/a.mp3", 199.0, Some(124.0), Some("Am".into()), Some("8A".into())).unwrap();
         assert!(t.analyzed);
+        assert_eq!(t.duration, 200.0, "the length the file gives stays");
         assert_eq!((t.bpm, t.camelot.as_deref()), (Some(124.0), Some("8A")));
         assert_eq!(db.unanalyzed().len(), 1);
-        assert!(db.set_analysis("/nowhere.mp3", None, None, None).is_none());
+        assert!(db.set_analysis("/nowhere.mp3", 0.0, None, None, None).is_none());
         assert!(db.set_bpm("/m/a.mp3", 124.0).is_none(), "no change, no event");
         assert_eq!(db.set_bpm("/m/a.mp3", 125.5).unwrap().bpm, Some(125.5));
+        // A recording made live, which does not say how long it is.
+        db.merge_folder("/m", &[LibraryTrack { duration: 0.0, ..track("/m/live.webm", "/m") }]);
+        assert_eq!(db.set_analysis("/m/live.webm", 0.0, None, None, None).unwrap().duration, 0.0, "not decoded");
+        assert_eq!(db.set_analysis("/m/live.webm", 61.5, None, None, None).unwrap().duration, 61.5);
     }
 
     #[test]
@@ -1044,8 +1051,8 @@ pub(crate) mod tests {
         assert_eq!(next.len(), 2);
 
         db.merge_folder("/m", &[track("/m/a.mp3", "/m"), track("/m/b.mp3", "/m")]);
-        db.set_analysis("/m/a.mp3", Some(124.0), None, None);
-        db.set_analysis("/m/b.mp3", Some(126.0), None, None);
+        db.set_analysis("/m/a.mp3", 200.0, Some(124.0), None, None);
+        db.set_analysis("/m/b.mp3", 200.0, Some(126.0), None, None);
         let s = Sound { energy: 6.5, low: 0.5, mid: 0.3, high: 0.2, density: 0.25 };
         db.set_sound("/m/a.mp3", &s);
         assert_eq!(db.sounds().get("/m/a.mp3"), Some(&s));

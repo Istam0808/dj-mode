@@ -3,7 +3,8 @@
 //! Scripts run here, next to the engine, so a controller keeps working
 //! while the window is hidden; what only the window can do (browsing, pad
 //! pages) goes to it as `control-ui` events, and mixer values the window
-//! shows come back to it as `control-mixer`.
+//! shows come back to it as `control-mixer`. An action that did not work
+//! out says why in a `control-note` (see [`note`]).
 
 pub mod clock;
 pub mod midi;
@@ -362,6 +363,12 @@ impl Runtime {
     }
 }
 
+/// Nobody waits for the answer of a script or a controller: when an action
+/// fails, the window tells the user in a toast (`text` is shown as it is).
+pub(crate) fn note(app: &AppHandle, text: impl Into<String>) {
+    let _ = app.emit("control-note", text.into());
+}
+
 /// Send what scripts did to the engine and the window.
 pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
     if effects.is_empty() {
@@ -375,7 +382,9 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 if matches!(a, crate::commands::DeckAction::SetStemGains(_)) {
                     crate::stems::wanted(app, d);
                 }
-                let _ = crate::commands::send_deck(&st, d, a);
+                if crate::commands::send_deck(&st, d, a).is_err() {
+                    note(app, "Дека не отвечает — проверьте звуковую карту в настройках");
+                }
             }
             Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
             Effect::Shown(s) => shown.push(s),

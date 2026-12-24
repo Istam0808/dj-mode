@@ -2,6 +2,16 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // The theme before the first paint: the app leaves it for the main window
+      // (look.rs); the windows for the screen and the singer never have one.
+      (function () {
+        var look = window.__DJ_LOOK__, root = document.documentElement;
+        if (!look) return;
+        root.setAttribute("data-theme", look.base);
+        for (var k in look.vars) root.style.setProperty("--" + k, look.vars[k]);
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>DJ Mode</title>
   </head>

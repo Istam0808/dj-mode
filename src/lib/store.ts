@@ -8,6 +8,8 @@ import { watchUpdates } from "./update";
 import { watchSchedule } from "./schedule";
 import { colorFxDef, DEFAULT_MASTER_FX, defaultSlots, sendFx, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
+import { cleanLook, RESONANCE, type Layout, type LookSettings, type Theme } from "./look";
+import { saveLook, takeSavedLook } from "./theme";
 import type {
   AudioStatus,
   AutomixState,
@@ -41,7 +43,8 @@ import type {
 } from "./types";
 
 export const DECKS = 4;
-export const DECK_COLORS = ["#35c8ff", "#ff9f2e", "#4ee6b0", "#ff6fa8"];
+/** For DOM and SVG styles; canvases take `pal.deck`. */
+export const DECK_COLORS = ["var(--deck-a)", "var(--deck-b)", "var(--deck-c)", "var(--deck-d)"];
 export const DECK_NAMES = ["A", "B", "C", "D"];
 
 /** What the sandbox puts back when it ends: the mixer as the audience heard
@@ -79,6 +82,9 @@ export const live = {
   status: null as EngineSnapshot | null,
   receivedAt: 0,
 };
+
+/** Which of the lower two decks (C, D) play: they cannot be put away then. */
+export const lowerPlaying = () => [2, 3].filter((d) => live.status?.decks[d]?.playing);
 
 /** Playhead (seconds), extrapolated between status updates. */
 export function livePosition(deck: number, now = performance.now()): number {
@@ -172,6 +178,8 @@ export interface DeckUi {
   jumpBeats: number;
   vinyl: boolean;
   padPage: PadPage;
+  /** The second row of pads, in the layout «Выступление». */
+  padPage2: PadPage;
   /** Slicer step, in beats. */
   sliceBeats: number;
   /** Cue loop length, in beats. */
@@ -246,6 +254,14 @@ interface State {
   phonesVolume: number;
   phonesMix: number;
   waveZoom: number;
+
+  /** Theme, layout, library font and clock (theme.ts puts them on the page). */
+  look: LookSettings;
+  /** The user's own themes. */
+  themes: Theme[];
+  /** The theme editor is open on this one (id "": a new one). */
+  themeEdit: Theme | null;
+  setLayout(l: Layout): void;
 
   library: Library;
   scanning: string | null;
@@ -326,7 +342,7 @@ interface State {
 export const useStore = create<State>()((set, get) => ({
   status: null,
   decks: Array.from({ length: DECKS }, emptyDeck),
-  channels: Array.from({ length: DECKS }, (_, i) => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: 0.2, xf: (i % 2 === 0 ? "left" : "right") as XfAssign })),
+  channels: Array.from({ length: DECKS }, (_, i) => ({ volume: 1, gainDb: 0, eq: [0, 0, 0], filter: 0, colorFx: "filter" as ColorFx, resonance: RESONANCE, xf: (i % 2 === 0 ? "left" : "right") as XfAssign })),
   fourDecks: localStorage.getItem(FOUR_KEY) === "1",
   sandbox: null,
   async sandboxStart() {
@@ -396,13 +412,26 @@ export const useStore = create<State>()((set, get) => ({
     set({ mixFx: kind });
     api.mixer({ type: "mixFx", value: kind });
   },
-  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false, fx: defaultSlots() })),
+  deckUi: Array.from({ length: DECKS }, () => ({ pitchRange: 0.08, loopBeats: 4, jumpBeats: 4, vinyl: true, padPage: "cues" as PadPage, padPage2: "roll" as PadPage, sliceBeats: 1, cueLoopBeats: 4, keycueCue: 0, keycueBase: -3, gridEdit: false, fx: defaultSlots() })),
   crossfader: 0,
   curve: "full",
   masterVolume: 0.8,
   phonesVolume: 0.8,
   phonesMix: 0,
   waveZoom: 8,
+
+  // The backend leaves it for the page, so nothing jumps after the start.
+  look: cleanLook((globalThis as { __DJ_LOOK__?: unknown }).__DJ_LOOK__),
+  themes: [],
+  themeEdit: null,
+  setLayout(layout) {
+    if (layout === "simple" && get().fourDecks) {
+      get().setFourDecks(false);
+      // Refused, with a toast of its own: a deck of the lower two plays.
+      if (get().fourDecks) return;
+    }
+    saveLook({ layout });
+  },
 
   library: { folders: [], tracks: [] },
   scanning: null,
@@ -485,7 +514,7 @@ export const useStore = create<State>()((set, get) => ({
   },
   setFourDecks(on) {
     // A hidden deck would play on with nothing to stop it.
-    const playing = on ? [] : [2, 3].filter((d) => live.status?.decks[d]?.playing);
+    const playing = on ? [] : lowerPlaying();
     if (playing.length) {
       get().notify(`Дека ${playing.map((d) => DECK_NAMES[d]).join(" и ")} играет — остановите, чтобы оставить две деки`);
       return;
@@ -595,6 +624,12 @@ export async function startBridge() {
   useStore.getState().deckUi.forEach((ui, deck) => syncFx(deck, ui.fx));
   syncFx("master", useStore.getState().masterFx);
   api.fxPresets().then((fxPresets) => useStore.setState({ fxPresets }), console.warn);
+  const { look } = useStore.getState();
+  api.lookGet().then((v) => {
+    useStore.setState({ themes: v.themes });
+    // Unless it was changed while the answer was on its way.
+    if (useStore.getState().look === look) takeSavedLook(v.look);
+  }, console.warn);
 
   let frame = 0;
   // Autostart: when music starts (not while it already plays, so stopping
@@ -764,6 +799,8 @@ export async function startBridge() {
   });
   await listen<AutomixState>("automix", (e) => useStore.setState({ automix: e.payload }));
   await listen<ControlShown[]>("control-mixer", (e) => showControlled(e.payload));
+  // An action from a key, a pad or a controller did not work out: why.
+  await listen<string>("control-note", (e) => useStore.getState().notify(e.payload));
   await listen<MidiDevice[]>("midi-devices", (e) => useStore.setState({ midiDevices: e.payload }));
   await listen<(boolean | null)[][]>("control-pad-lights", (e) => useStore.setState({ padLights: e.payload }));
   // Automix moves the crossfader and the bass: show it without sending it back.

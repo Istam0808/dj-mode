@@ -4,6 +4,7 @@ import { formatPoint, formatTime } from "../lib/format";
 import { beatAt, bpmAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
 import { adviceLine, barsLabel, whyText } from "../lib/mixTiming";
+import { pal } from "../lib/palette";
 import { DECK_COLORS, useStore } from "../lib/store";
 import type { MixAdvice, TransitionInfo, TransitionSide } from "../lib/types";
 import { drawBands, drawSections } from "./waveDraw";
@@ -95,7 +96,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
 
   const ref = useCanvas((ctx, w, h) => {
     const { info, out, inn } = view.current;
-    ctx.fillStyle = "#0c0f15";
+    ctx.fillStyle = pal.waveBg;
     ctx.fillRect(0, 0, w, h);
     if (!info) return;
     const len = info.len;
@@ -106,7 +107,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
     const r = rateIn(info, out, inn);
 
     // The mix itself, across both lanes.
-    ctx.fillStyle = "rgba(255, 210, 61, 0.10)";
+    ctx.fillStyle = pal.mixA[10];
     ctx.fillRect(xAt(0), 0, Math.max(2, xAt(len) - xAt(0)), h);
 
     const sides: [TransitionSide, number, number][] = [
@@ -126,12 +127,12 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
         const rateBins = side.waveformRate;
         drawBands(ctx, wf, 0, w, 1, (x) => at(t0 + (x / w) * span) * rateBins, y + lane / 2, lane / 2 - 6, 0.9);
       } else {
-        ctx.fillStyle = "#5b6577";
+        ctx.fillStyle = pal.partGrey;
         ctx.font = "12px system-ui, sans-serif";
         ctx.fillText("Не проанализирован — волны нет", 10, y + lane / 2 + 4);
       }
       // Before the start and past the end of the file.
-      ctx.fillStyle = "rgba(12,15,21,0.75)";
+      ctx.fillStyle = pal.waveBgA[75];
       const x0 = xAt(-pt / rate);
       if (x0 > 0) ctx.fillRect(0, y, x0, lane);
       const x1 = xAt((side.duration - pt) / rate);
@@ -139,7 +140,7 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
       // Bars, and phrases taller and brighter.
       const g = gridOf(side);
       if (g) {
-        ctx.fillStyle = "rgba(255,255,255,0.12)";
+        ctx.fillStyle = pal.inkA[12];
         const first = Math.ceil(beatAt(g, at(t0)) / 4);
         for (let b = first; b - first < 1000; b++) {
           const x = xAt((timeOf(g, b * 4) - pt) / rate);
@@ -149,15 +150,15 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
       }
       const st = side.structure;
       if (st) {
-        ctx.fillStyle = "rgba(255,255,255,0.38)";
+        ctx.fillStyle = pal.inkA[38];
         for (const p of st.phrases) {
           const x = xAt((p - pt) / rate);
           if (x >= -2 && x <= w) ctx.fillRect(Math.round(x), y + 2, 2, 14);
         }
-        drawSections(ctx, st.parts, (t) => xAt((t - pt) / rate), y + lane - 4, 4, DECK_COLORS[k], w);
+        drawSections(ctx, st.parts, (t) => xAt((t - pt) / rate), y + lane - 4, 4, pal.deck[k], w);
       }
       // Level through the mix: the outgoing one goes down, the other up.
-      ctx.strokeStyle = DECK_COLORS[k];
+      ctx.strokeStyle = pal.deck[k];
       ctx.lineWidth = 2;
       ctx.beginPath();
       const top = y + 10;
@@ -176,9 +177,9 @@ export function TransitionEditor({ from, to, onClose }: { from: string; to: stri
       ctx.stroke();
       ctx.restore();
     });
-    ctx.fillStyle = "#2a3140";
+    ctx.fillStyle = pal.waveLine;
     ctx.fillRect(0, lane, w, 1);
-    ctx.fillStyle = "#ffd23d";
+    ctx.fillStyle = pal.mix;
     ctx.fillRect(Math.round(xAt(0)), 0, 2, h);
   });
 

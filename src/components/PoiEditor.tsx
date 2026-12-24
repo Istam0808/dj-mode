@@ -2,16 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { formatPoint, parseTime } from "../lib/format";
 import { useCanvas } from "../lib/hooks";
+import { pal } from "../lib/palette";
 import { useStore } from "../lib/store";
 import type { CueLabel, Poi, PoiInfo } from "../lib/types";
-import { drawBands, HOT_CUE_COLORS, hotCueColor, hotCueName } from "./waveDraw";
+import { drawBands, HOT_CUE_COLORS, hotCueColor, hotCueName, ON_DATA } from "./waveDraw";
 
 /** Which point a click on the waveform places. */
 type Slot = { kind: "cue" } | { kind: "hot"; i: number } | { kind: "loop"; i: number } | { kind: "mixIn" } | { kind: "mixOut" };
 
+/** The points of the mix, coloured like hot cues. */
 const MIX_IN = "#35e0d0";
 const MIX_OUT = "#ff5bd1";
-const LOOP = "#3ee08f";
 
 const sameSlot = (a: Slot, b: Slot) => a.kind === b.kind && (a as { i?: number }).i === (b as { i?: number }).i;
 
@@ -83,7 +84,7 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
 
   const ref = useCanvas((ctx, w, h) => {
     const { poi, slot, info, hover } = view.current;
-    ctx.fillStyle = "#0c0f15";
+    ctx.fillStyle = pal.waveBg;
     ctx.fillRect(0, 0, w, h);
     if (!info || !poi || info.duration <= 0) return;
     const d = info.duration;
@@ -93,14 +94,14 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
       const bins = wf.length / 4;
       drawBands(ctx, wf, 0, w, 1, (x) => (x / w) * bins, h / 2 + 6, h / 2 - 10, 0.85);
     } else {
-      ctx.fillStyle = "#2a3140";
+      ctx.fillStyle = pal.waveLine;
       ctx.fillRect(0, h / 2 + 6, w, 1);
     }
     // Bars, faintly, when there is a grid.
     if (info.grid) {
       const bar = (60 / info.grid[0]) * 4;
       if (w / (d / bar) > 3) {
-        ctx.fillStyle = "rgba(255,255,255,0.06)";
+        ctx.fillStyle = pal.inkA[6];
         for (let t = info.grid[1] % bar; t < d; t += bar) ctx.fillRect(Math.round(xAt(t)), 12, 1, h - 12);
       }
     }
@@ -108,27 +109,27 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
       if (!l) return;
       const a = xAt(l[0]);
       const sel = slot.kind === "loop" && slot.i === i;
-      ctx.fillStyle = sel ? "rgba(62,224,143,0.4)" : "rgba(62,224,143,0.2)";
+      ctx.fillStyle = sel ? pal.greenA[40] : pal.greenA[20];
       ctx.fillRect(a, 12, Math.max(2, xAt(l[1]) - a), h - 12);
-      ctx.fillStyle = LOOP;
+      ctx.fillStyle = pal.green;
       ctx.font = "10px var(--font-num), monospace";
       ctx.fillText(`L${i + 1}`, a + 2, 22);
     });
-    const flag = (t: number, color: string, label: string, selected: boolean) => {
+    const flag = (t: number, color: string, label: string, selected: boolean, text = ON_DATA) => {
       const x = Math.round(xAt(t));
       ctx.fillStyle = color;
       ctx.fillRect(x - (selected ? 1 : 0), 0, selected ? 3 : 1, h);
       ctx.fillRect(x, 0, 14, 11);
-      ctx.fillStyle = "#0c0f15";
+      ctx.fillStyle = text;
       ctx.font = "bold 9px system-ui, sans-serif";
       ctx.fillText(label, x + 2, 9);
     };
     if (poi.mixIn != null) flag(poi.mixIn, MIX_IN, "IN", slot.kind === "mixIn");
     if (poi.mixOut != null) flag(poi.mixOut, MIX_OUT, "OUT", slot.kind === "mixOut");
-    if (poi.cue != null) flag(poi.cue, "#ffffff", "C", slot.kind === "cue");
+    if (poi.cue != null) flag(poi.cue, pal.ink, "C", slot.kind === "cue", pal.waveBg);
     poi.hotCues.forEach((t, i) => t != null && flag(t, hotCueColor(poi.hotLabels, i), String(i + 1), slot.kind === "hot" && slot.i === i));
     if (hover != null) {
-      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.fillStyle = pal.inkA[50];
       ctx.fillRect(Math.round(hover), 12, 1, h - 12);
     }
   });
@@ -228,7 +229,7 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
                 row(
                   { kind: "loop", i },
                   `L${i + 1}`,
-                  LOOP,
+                  "var(--green)",
                   l?.[0] ?? null,
                   (v) => {
                     const savedLoops = [...poi.savedLoops];
@@ -250,7 +251,7 @@ export function PoiEditor({ path, onClose }: { path: string; onClose: () => void
             </div>
             <div>
               <h3>Загрузка и Automix</h3>
-              {row({ kind: "cue" }, "Cue", "#ffffff", poi.cue, (v) => set({ cue: v }))}
+              {row({ kind: "cue" }, "Cue", "var(--ink)", poi.cue, (v) => set({ cue: v }))}
               {row({ kind: "mixIn" }, "Mix in", MIX_IN, poi.mixIn, (v) => set({ mixIn: v }))}
               {row({ kind: "mixOut" }, "Mix out", MIX_OUT, poi.mixOut, (v) => set({ mixOut: v }))}
               <small className="poi-note">

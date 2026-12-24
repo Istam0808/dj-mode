@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { COLOR_FX, colorFxDef, MIX_FX } from "../lib/fx";
+import { inUse, RESONANCE, shows } from "../lib/look";
 import { DECK_COLORS, DECK_NAMES, externalPairs, live, shownDecks, useStore } from "../lib/store";
 import type { CrossfaderCurve, XfAssign } from "../lib/types";
 import { Fader } from "./Fader";
@@ -12,6 +13,7 @@ import { VuMeter } from "./VuMeter";
 function ColorFxPick({ deck }: { deck: number }) {
   const current = useStore((s) => s.channels[deck].colorFx);
   const resonance = useStore((s) => s.channels[deck].resonance);
+  const shown = useStore((s) => shows(s.look.layout, "colorFx", inUse.colorFx(s.channels[deck])));
   const setChannel = useStore((s) => s.setChannel);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -23,6 +25,9 @@ function ColorFxPick({ deck }: { deck: number }) {
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
+  // Not while the menu is open: the resonance on its way through the usual
+  // value would take the slider out of the hand.
+  if (!shown && !open) return null;
   return (
     <div className="color-fx" ref={box}>
       <button className="color-fx-name" onClick={() => setOpen(!open)} title="Что делает ручка фильтра (Color FX)" aria-haspopup="menu" aria-expanded={open}>
@@ -55,7 +60,7 @@ function ColorFxPick({ deck }: { deck: number }) {
               step={0.01}
               value={resonance}
               onChange={(e) => setChannel(deck, { resonance: Number(e.target.value) })}
-              onDoubleClick={() => setChannel(deck, { resonance: 0.2 })}
+              onDoubleClick={() => setChannel(deck, { resonance: RESONANCE })}
             />
           </label>
         </div>
@@ -203,7 +208,7 @@ function Channel({ deck, four }: { deck: number; four: boolean }) {
       defaultValue={0}
       bipolar
       size={knob}
-      color={ch.eq[band] <= -0.99 ? "#ff4d5e" : color}
+      color={ch.eq[band] <= -0.99 ? "var(--red)" : color}
       onChange={(v) => {
         const next = [...ch.eq] as [number, number, number];
         next[band] = v;
@@ -240,7 +245,7 @@ function Channel({ deck, four }: { deck: number; four: boolean }) {
           defaultValue={0}
           bipolar
           size={knob}
-          color="#b06bff"
+          color="var(--violet)"
           onChange={(v) => setChannel(deck, { filter: Math.abs(v) < 0.02 ? 0 : v })}
           title={`${colorFxDef(ch.colorFx).help}. В центре — выключено, двойной клик — в центр`}
         />
@@ -285,6 +290,9 @@ export function Mixer() {
   const fxOn = useStore((s) => s.status?.masterFxOn?.some(Boolean) ?? false);
   const external = useStore((s) => s.externalMixer);
   const four = useStore((s) => s.fourDecks);
+  const layout = useStore((s) => s.look.layout);
+  const pickMaster = useStore((s) => shows(s.look.layout, "masterFx", inUse.masterFx(s.status, s.masterFxOpen)));
+  const mixFx = useStore((s) => s.mixFx);
   const st = useStore.getState();
   // Four decks: C A · master · B D, the outer channels for the lower decks.
   return (
@@ -299,14 +307,13 @@ export function Mixer() {
           <div className={`limiter ${limiting ? "on" : ""}`} title="Лимитер мастера: горит, когда сигнал сжимается">
             LIMIT
           </div>
-          <Knob label="MASTER" value={master} min={0} max={1.2} defaultValue={0.8} color="#3ee08f" onChange={st.setMasterVolume} />
+          <Knob label="MASTER" value={master} min={0} max={1.2} defaultValue={0.8} color="var(--green)" onChange={st.setMasterVolume} />
           <Knob
             label="PHONES"
             value={phonesVol}
             min={0}
             max={1.2}
             defaultValue={0.8}
-            color="#e8edf5"
             onChange={(v) => st.setPhones(v, phonesMix)}
             title="Громкость наушников"
           />
@@ -316,24 +323,25 @@ export function Mixer() {
             min={0}
             max={1}
             defaultValue={0}
-            color="#e8edf5"
             onChange={(v) => st.setPhones(phonesVol, v)}
             title="Наушники: влево — только CUE, вправо — только мастер"
           />
-          <button
-            className={`master-fx-btn ${fxOn ? "on" : ""} ${fxOpen ? "open" : ""}`}
-            onClick={() => useStore.setState({ masterFxOpen: !fxOpen })}
-            title={`Мастер-эффекты${fxOn ? " (сейчас включены)" : ""}: ${fxOpen ? "свернуть" : "показать"}`}
-            aria-expanded={fxOpen}
-          >
-            FX
-          </button>
+          {pickMaster && (
+            <button
+              className={`master-fx-btn ${fxOn ? "on" : ""} ${fxOpen ? "open" : ""}`}
+              onClick={() => useStore.setState({ masterFxOpen: !fxOpen })}
+              title={`Мастер-эффекты${fxOn ? " (сейчас включены)" : ""}: ${fxOpen ? "свернуть" : "показать"}`}
+              aria-expanded={fxOpen}
+            >
+              FX
+            </button>
+          )}
         </div>
         <Channel deck={1} four={four} />
         {four && <Channel deck={3} four />}
       </div>
       {external > 0 && (
-        <div className="external-note" title="Настройки звука → Схема подключения. Фейдеры и кроссфейдер здесь влияют только на запись микса">
+        <div className="external-note" title="Настройки → Схема подключения. Фейдеры и кроссфейдер здесь влияют только на запись микса">
           Внешний микшер: {externalPairs(external, shownDecks(four))}
           {four && external < 8 && ` · ${external < 6 ? "C и D" : "D"} не звучат: у карты ${external} выходов`}
         </div>
@@ -352,8 +360,9 @@ export function Mixer() {
           title="Кроссфейдер (двойной клик — в центр)"
         />
         <XfLabel side="right" four={four} />
-        <MixFxPick />
+        {shows(layout, "mixFx", inUse.mixFx(mixFx)) && <MixFxPick />}
         {(() => {
+          if (!shows(layout, "curve", inUse.curve(curve))) return null;
           // One button cycles the curves, to leave the crossfader its length.
           const i = Math.max(0, CURVES.findIndex((c) => c.id === curve));
           const next = CURVES[(i + 1) % CURVES.length];

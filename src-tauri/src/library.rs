@@ -123,6 +123,11 @@ pub fn read_tracks(paths: &[PathBuf], folder: &str, cache_dir: &Path, data_dir: 
                             };
                             if let Some(a) = cache::load_analysis(cache_dir, p) {
                                 apply_analysis(&mut t, &a);
+                                // (A file that does not say how long it is:
+                                // as counted then.)
+                                if t.duration <= 0.0 {
+                                    t.duration = cache::load(cache_dir, p).map_or(0.0, |(_, w)| w.secs());
+                                }
                             }
                             if let Some(g) = crate::cues::load_grid(data_dir, p) {
                                 t.bpm = Some(g.bpm);
@@ -165,5 +170,26 @@ pub fn apply_analysis(t: &mut LibraryTrack, a: &dj_engine::analysis::Analysis) {
     if let Some(k) = a.key {
         t.key = Some(k.name());
         t.camelot = Some(k.camelot());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dj_engine::analysis::{Analysis, Waveform};
+
+    #[test]
+    fn a_length_counted_once_outlives_a_new_scan() {
+        let dir = std::env::temp_dir().join(format!("djmode-scan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Like a recording made live: it does not say how long it is.
+        let file = dir.join("Kora - Live.mka");
+        std::fs::write(&file, "no length here").unwrap();
+        let scan = || read_tracks(std::slice::from_ref(&file), "/m", &dir, &dir).remove(0);
+        assert_eq!((scan().duration, scan().analyzed), (0.0, false));
+        let a = Analysis { grid: None, key: None, first_sound: 0.0, loudness_db: -9.0 };
+        cache::store(&dir, &file, &a, &Waveform { rate: 10.0, data: vec![0; 4 * 615] });
+        assert_eq!((scan().duration, scan().analyzed), (61.5, true));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

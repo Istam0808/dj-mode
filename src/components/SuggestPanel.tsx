@@ -195,8 +195,8 @@ export function SuggestPanel({ deck }: { deck: number }) {
     }
     if (job?.state === "running") {
       return (
-        <span className="sg-progress" title="Скачивается">
-          <span className="sg-bar" style={{ "--p": `${job.progress}%` } as React.CSSProperties} />
+        <span className="sg-dl-state" title="Скачивается">
+          <span className="sg-dl-bar" style={{ "--p": `${job.progress}%` } as React.CSSProperties} />
           {Math.round(job.progress)}%
           <button className="sg-x" title="Остановить" onClick={() => api.downloadCancel(String(t.id)).catch(fail)}>
             ✕

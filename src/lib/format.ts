@@ -14,6 +14,14 @@ export function fileStamp(d = new Date()) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}`;
 }
 
+/** The clock in the top bar: as the system shows time, or 24 or 12 hours
+ * whatever the system does. */
+export function formatClock(d: Date, mode: "system" | "24" | "12"): string {
+  // "h23", not `hour12: false`: that one says 24:05 after midnight in places.
+  const cycle = mode === "24" ? { hourCycle: "h23" as const } : mode === "12" ? { hourCycle: "h12" as const } : {};
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...cycle });
+}
+
 export function formatTime(secs: number, tenths = false): string {
   if (!Number.isFinite(secs) || secs < 0) secs = 0;
   const m = Math.floor(secs / 60);

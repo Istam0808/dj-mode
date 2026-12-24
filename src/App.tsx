@@ -17,13 +17,14 @@ import { Controllers } from "./components/Controllers";
 import { DownloadsTray } from "./components/DownloadsTray";
 import { LinkCard, useLinkPaste } from "./components/LinkCard";
 import { Settings } from "./components/Settings";
+import { ThemeEditor } from "./components/ThemeEditor";
 import { TopBar } from "./components/TopBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ScheduleWindow } from "./components/SchedulePanel";
 import { WaveformStrip } from "./components/WaveformStrip";
 
 /** Files a deck plays: audio, video clips, karaoke ZIPs. */
-const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|m4a|mp4|m4v|mov|aac|aif|aiff|aifc|caf|alac|zip)$/i;
+const AUDIO_RE = /\.(mp3|wav|wave|flac|ogg|oga|opus|m4a|mp4|m4v|mov|webm|mkv|mka|aac|aif|aiff|aifc|caf|alac|zip)$/i;
 
 /** Files dropped from Finder / Explorer: onto a deck loads, elsewhere adds folders. */
 function useOsDrop() {
@@ -76,6 +77,7 @@ function Decks() {
 export default function App() {
   const toast = useStore((s) => s.toast);
   const sandbox = useStore((s) => s.status?.sandbox != null);
+  const layout = useStore((s) => s.look.layout);
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
     startVideoFeed().catch((e) => console.error(e));
@@ -104,7 +106,7 @@ export default function App() {
   useLinkPaste();
 
   return (
-    <div className={`app ${sandbox ? "sandbox" : ""}`} onContextMenu={(e) => e.preventDefault()}>
+    <div className={`app ${sandbox ? "sandbox" : ""}`} data-layout={layout} onContextMenu={(e) => e.preventDefault()}>
       <TopBar />
       <WaveformStrip />
       <Decks />
@@ -114,6 +116,7 @@ export default function App() {
       </div>
       <DragGhost />
       <Settings />
+      <ThemeEditor />
       <Help />
       <Controllers />
       <ScheduleWindow />

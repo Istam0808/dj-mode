@@ -25,6 +25,18 @@ export function useCanvas(
   const ref = useRef<HTMLCanvasElement>(null);
   const size = useRef({ w: 0, h: 0, dpr: 1 });
 
+  const paint = (now: number) => {
+    const c = ref.current;
+    const { w, h, dpr } = size.current;
+    if (!c || w === 0 || h === 0) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw(ctx, w, h, now);
+  };
+  const latest = useRef(paint);
+  latest.current = paint;
+
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
@@ -35,20 +47,15 @@ export function useCanvas(
       size.current = { w, h, dpr };
       c.width = Math.max(1, Math.round(w * dpr));
       c.height = Math.max(1, Math.round(h * dpr));
+      // A new size empties the canvas: without this it blinks when a panel
+      // around it comes or goes.
+      latest.current(performance.now());
     });
     ro.observe(c);
     return () => ro.disconnect();
   }, []);
 
-  useAnimationFrame((now) => {
-    const c = ref.current;
-    const { w, h, dpr } = size.current;
-    if (!c || w === 0 || h === 0) return;
-    const ctx = c.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw(ctx, w, h, now);
-  });
+  useAnimationFrame(paint);
 
   return ref;
 }

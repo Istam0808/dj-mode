@@ -31,7 +31,7 @@ function arc(cx: number, cy: number, r: number, a0: number, a1: number) {
   return `M ${x0} ${y0} A ${r} ${r} 0 ${large} ${sweep} ${x1} ${y1}`;
 }
 
-export function Knob({ value, min, max, defaultValue, onChange, label, color = "#e8edf5", size = 38, bipolar, title }: Props) {
+export function Knob({ value, min, max, defaultValue, onChange, label, color = "var(--text)", size = 38, bipolar, title }: Props) {
   const t = (value - min) / (max - min);
   const angle = START + t * SWEEP;
   const from = bipolar ? START + ((defaultValue - min) / (max - min)) * SWEEP : START;
@@ -61,7 +61,7 @@ export function Knob({ value, min, max, defaultValue, onChange, label, color = "
       >
         <circle cx={c} cy={c} r={r} className="knob-body" />
         <path d={arc(c, c, r, START, START + SWEEP)} className="knob-track" />
-        {!atDefault && <path d={arc(c, c, r, Math.min(from, angle), Math.max(from, angle))} stroke={color} className="knob-value" />}
+        {!atDefault && <path d={arc(c, c, r, Math.min(from, angle), Math.max(from, angle))} style={{ stroke: color }} className="knob-value" />}
         <line x1={c} y1={c} x2={px} y2={py} className="knob-pointer" />
       </svg>
       <span className="knob-label">{label}</span>

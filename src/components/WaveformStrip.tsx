@@ -1,20 +1,17 @@
 import { useRef } from "react";
 import { beatAt, timeOf, type Grid } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
+import { pal } from "../lib/palette";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, shownDecks, useStore } from "../lib/store";
-import { drawBands, drawFlag, drawSections, fitText, FLAG_FONT, hotCueColor, hotCueName, label, MIX_IN_COLOR, MIX_OUT_COLOR, MIX_SPAN_FILL, type Label } from "./waveDraw";
+import { drawBands, drawFlag, drawSections, fitText, FLAG_FONT, hotCueColor, hotCueName, label, ON_DATA, type Label } from "./waveDraw";
 import { formatTime } from "../lib/format";
 import { mixLine, partLabel } from "../lib/mixTiming";
 import { useMix } from "../lib/mixwatch";
 import type { MixAdvice, Part, TrackStructure } from "../lib/types";
 
-/** Marks of a floating grid's anchors. */
-const ANCHOR_COLOR = "#ffb547";
-
 const PARTS: Part[] = ["intro", "main", "break", "drop", "outro"];
 /** Section names, measured once. */
 const PART_LABELS = Object.fromEntries(PARTS.map((p) => [p, label(partLabel(p))])) as Record<Part, Label>;
-const PART_TEXT: Record<Part, string> = { intro: "#9aa3b5", outro: "#9aa3b5", break: "#a990ff", main: "", drop: "" };
 const DROP = label("ДРОП");
 const SMALL_FONT = "600 9px Inter, \"Segoe UI\", system-ui, sans-serif";
 
@@ -32,22 +29,22 @@ interface Marks {
 
 /** Scrolling waveform of one deck, playhead in the middle, beat grid behind. */
 function ScrollingWave({ deck }: { deck: number }) {
-  const color = DECK_COLORS[deck];
   const marks = useRef<Marks>({ advice: null, structure: null, out: null, entry: null, nums: [] });
 
   const ref = useCanvas((ctx, w, h, now) => {
     const st = useStore.getState();
     const info = st.decks[deck];
     const snap = live.status?.decks[deck];
+    const color = pal.deck[deck];
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "#0c0f15";
+    ctx.fillStyle = pal.waveBg;
     ctx.fillRect(0, 0, w, h);
 
     const mid = h / 2;
     const center = Math.round(w / 2);
 
     if (!info.waveform || !snap?.loaded || snap.trackId !== info.trackId) {
-      ctx.fillStyle = "rgba(255,255,255,0.25)";
+      ctx.fillStyle = pal.inkA[25];
       ctx.font = "12px Inter, \"Segoe UI\", system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -69,7 +66,7 @@ function ScrollingWave({ deck }: { deck: number }) {
     if (snap.loop) {
       const a = xAt(snap.loop.start);
       const b = xAt(snap.loop.end);
-      ctx.fillStyle = snap.loop.active ? "rgba(62,224,143,0.16)" : "rgba(255,255,255,0.06)";
+      ctx.fillStyle = snap.loop.active ? pal.greenA[16] : pal.inkA[6];
       ctx.fillRect(a, 0, b - a, h);
     }
 
@@ -84,7 +81,7 @@ function ScrollingWave({ deck }: { deck: number }) {
       for (let b = b0; b <= b1 && b - b0 < 2000; b++) {
         const x = Math.round(xAt(timeOf(grid, b))) + 0.5;
         const bar = ((b % 4) + 4) % 4 === 0;
-        ctx.fillStyle = bar ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.09)";
+        ctx.fillStyle = bar ? pal.inkA[28] : pal.inkA[9];
         ctx.fillRect(x, 0, 1, h);
         if (bar) ctx.fillRect(x - 2, 0, 5, 3);
       }
@@ -98,7 +95,7 @@ function ScrollingWave({ deck }: { deck: number }) {
     }
     // Phrase lines: over the bar lines, under the waveform.
     if (struct) {
-      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.fillStyle = pal.inkA[50];
       for (let i = 0; i < struct.phrases.length; i++) {
         const x = Math.round(xAt(struct.phrases[i]));
         if (x >= -2 && x <= w) ctx.fillRect(x, 0, 2, h);
@@ -123,9 +120,9 @@ function ScrollingWave({ deck }: { deck: number }) {
       const x0 = xAt(out.outAt);
       const x1 = xAt(out.outAt + out.len);
       if (x1 >= 0 && x0 <= w) {
-        ctx.fillStyle = MIX_SPAN_FILL;
+        ctx.fillStyle = pal.mixA[18];
         ctx.fillRect(x0, 0, x1 - x0, h);
-        ctx.fillStyle = MIX_OUT_COLOR;
+        ctx.fillStyle = pal.mix;
         ctx.globalAlpha = 0.6;
         ctx.fillRect(Math.round(x1), 0, 1, h);
         ctx.globalAlpha = 1;
@@ -137,7 +134,7 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.font = SMALL_FONT;
-      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      ctx.fillStyle = pal.inkA[60];
       for (let i = 0; i < struct.phrases.length; i++) {
         const x = Math.round(xAt(struct.phrases[i]));
         if (x >= -24 && x <= w) ctx.fillText(m.nums[i], x + 5, 8);
@@ -156,28 +153,28 @@ function ScrollingWave({ deck }: { deck: number }) {
           let x = Math.max(xa, 0);
           if (x + l.w > xb - 2) x = xb - 2 - l.w;
           if (x < xa || x > w || x + l.w < 0) continue;
-          ctx.fillStyle = "rgba(12,15,21,0.75)";
+          ctx.fillStyle = pal.waveBgA[75];
           ctx.fillRect(x, h - 18, l.w, 13);
-          ctx.fillStyle = PART_TEXT[p.part] || color;
+          ctx.fillStyle = p.part === "intro" || p.part === "outro" ? pal.ruler : p.part === "break" ? pal.ruler2 : color;
           ctx.fillText(l.text, x + 4, h - 11);
         }
       }
     }
 
     // Already played: dim.
-    ctx.fillStyle = "rgba(12,15,21,0.45)";
+    ctx.fillStyle = pal.waveBgA[45];
     ctx.fillRect(0, 0, center, h);
 
     // Flags stay bright on the played side too.
-    if (out && m.out) drawFlag(ctx, m.out, xAt(out.outAt), MIX_OUT_COLOR, w, h, true);
+    if (out && m.out) drawFlag(ctx, m.out, xAt(out.outAt), pal.mix, w, h, true);
     if (into && m.entry) {
-      if (into.dropIn != null && struct?.mainAt != null) drawFlag(ctx, DROP, xAt(struct.mainAt), MIX_IN_COLOR, w, h, false);
-      drawFlag(ctx, m.entry, xAt(into.inAt!), MIX_IN_COLOR, w, h, true);
+      if (into.dropIn != null && struct?.mainAt != null) drawFlag(ctx, DROP, xAt(struct.mainAt), pal.green, w, h, false);
+      drawFlag(ctx, m.entry, xAt(into.inAt!), pal.green, w, h, true);
     }
 
     // A floating grid's anchors: a line through the beat they hold, and a
     // mark at its foot.
-    ctx.fillStyle = ANCHOR_COLOR;
+    ctx.fillStyle = pal.anchor;
     for (const [, t] of floating ? info.anchors : []) {
       const x = Math.round(xAt(t));
       if (x < -6 || x > w + 6) continue;
@@ -194,7 +191,7 @@ function ScrollingWave({ deck }: { deck: number }) {
 
     // Cue and hot cues.
     const cx = xAt(snap.cue);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = pal.ink;
     ctx.beginPath();
     ctx.moveTo(cx - 5, 0);
     ctx.lineTo(cx + 5, 0);
@@ -208,20 +205,21 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.fillStyle = col;
       ctx.fillRect(x, 0, 2, h);
       ctx.fillRect(x, h - 14, 14, 14);
-      ctx.fillStyle = "#000";
+      ctx.fillStyle = ON_DATA;
       ctx.font = "bold 10px Inter, \"Segoe UI\", system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(String(i + 1), x + 7, h - 7);
-      // Its name, on a dark tab after the flag.
+      // Its name, on a tab of the ground after the flag. A cue's colour is
+      // too pale to read on a light one.
       const name = hotCueName(info.hotLabels, i);
       if (name) {
         ctx.font = "600 10px Inter, \"Segoe UI\", system-ui, sans-serif";
         ctx.textAlign = "left";
         const text = fitText(ctx, name, 140);
-        ctx.fillStyle = "rgba(12,15,21,0.8)";
+        ctx.fillStyle = pal.waveBgA[80];
         ctx.fillRect(x + 14, h - 14, ctx.measureText(text).width + 8, 14);
-        ctx.fillStyle = col;
+        ctx.fillStyle = pal.light ? pal.ink : col;
         ctx.fillText(text, x + 18, h - 7);
       }
     });
@@ -230,7 +228,7 @@ function ScrollingWave({ deck }: { deck: number }) {
     const ghost = liveSlipPosition(deck, now);
     if (ghost != null) {
       const x = Math.round(xAt(ghost));
-      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.fillStyle = pal.inkA[75];
       for (let y = 0; y < h; y += 6) ctx.fillRect(x, y, 2, 3);
       ctx.fillStyle = color;
       ctx.beginPath();
@@ -243,13 +241,13 @@ function ScrollingWave({ deck }: { deck: number }) {
     // Playhead.
     ctx.fillStyle = color;
     ctx.fillRect(center - 1, 0, 2, h);
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillStyle = pal.shadowA[60];
     ctx.fillRect(center - 3, 0, 2, h);
     ctx.fillRect(center + 1, 0, 2, h);
   });
 
   return (
-    <div className="wave-row" style={{ "--deck": color } as React.CSSProperties}>
+    <div className="wave-row" style={{ "--deck": DECK_COLORS[deck] } as React.CSSProperties}>
       <span className="wave-tag">{DECK_NAMES[deck]}</span>
       <canvas
         ref={ref}

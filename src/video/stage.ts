@@ -6,6 +6,7 @@ import type { DeckMedia, DeckSnapshot, KaraokeState, VideoSettings } from "../li
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
 import { DECKS, deckFeed, deckPosition } from "./feed";
 import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
+import { filmFailure, mediaStep } from "./media";
 import { audioMix, beatPhase, fit, pickSides, syncStep } from "./mixer";
 import { EFFECTS, FRAGMENT, KIND, TRANSITIONS, VERTEX, VISUALS } from "./shader";
 
@@ -131,13 +132,34 @@ export class Stage {
     for (let i = 0; i < DECKS; i++) {
       const m = media[i] ?? null;
       const s = this.sources[i];
-      if (s && m && s.media.trackId === m.trackId && s.media.path === m.path) continue;
+      if (s && m && this.update(i, s, m)) continue;
       if (s) this.drop(i);
       if (m) this.sources[i] = this.open(i, m);
     }
   }
 
   // ------------------------------------------------------------ sources --
+
+  /** News of the track shown already (its lyrics were edited or censored,
+   *  someone sings it now): take them up, the film plays on. */
+  private update(deck: number, s: Source, media: DeckMedia): boolean {
+    const step = mediaStep(s.media, media);
+    if (step.kind === "open") return false;
+    s.media = media;
+    if (step.lyrics) s.lyrics = media.lyrics ? parseLrc(media.lyrics) : [];
+    if (step.cover) {
+      s.cover?.close();
+      s.cover = null;
+      if (s.holds === "cover") s.holds = "none";
+      if (media.cover) this.loadCover(deck, s);
+    }
+    if (step.title && this.titleKey === titleKey(deck, media)) {
+      // A new singer: the title comes up again; else only its words change.
+      if (step.singer) this.titleKey = "";
+      else this.fillTitle(media);
+    }
+    return true;
+  }
 
   private open(deck: number, media: DeckMedia): Source {
     const s: Source = {
@@ -155,7 +177,7 @@ export class Stage {
       level: 0,
       gone: false,
     };
-    const name = media.title || media.path.split(/[\\/]/).pop() || "";
+    const name = nameOf(media);
     if (media.video) {
       const v = document.createElement("video");
       v.muted = true;
@@ -178,8 +200,7 @@ export class Stage {
       v.addEventListener("error", () => {
         if (s.gone) return;
         s.videoOk = false;
-        const code = v.error?.code;
-        this.note(`деке ${"ABCD"[deck]}: видео не открылось${code === 4 ? " (кодек не поддерживается системой)" : code ? ` (ошибка ${code})` : ""} — ${name}`);
+        this.note(filmFailure(deck, media.path, name, v.error?.code, navigator.userAgent.includes("Mac")));
       });
       const frames = (v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback;
       if (frames) {
@@ -204,17 +225,21 @@ export class Stage {
         })
         .catch((e) => this.note(`деке ${"ABCD"[deck]}: CD+G не прочитался (${e}) — ${name}`));
     }
-    if (media.cover) {
-      api
-        .deckCover(deck, media.trackId)
-        .then((b) => createImageBitmap(new Blob([b])))
-        .then((img) => {
-          if (s.gone) img.close();
-          else s.cover = img;
-        })
-        .catch((e) => this.note(`деке ${"ABCD"[deck]}: обложка не открылась (${e}) — ${name}`));
-    }
+    if (media.cover) this.loadCover(deck, s);
     return s;
+  }
+
+  private loadCover(deck: number, s: Source) {
+    const { media } = s;
+    api
+      .deckCover(deck, media.trackId)
+      .then((b) => createImageBitmap(new Blob([b])))
+      .then((img) => {
+        // (Taken away meanwhile, or asked for twice.)
+        if (s.gone || !s.media.cover || s.cover) img.close();
+        else s.cover = img;
+      })
+      .catch((e) => this.note(`деке ${"ABCD"[deck]}: обложка не открылась (${e}) — ${nameOf(media)}`));
   }
 
   private drop(deck: number) {
@@ -477,19 +502,22 @@ export class Stage {
     this.nowEl.style.setProperty("--sung", `${(part * 100).toFixed(1)}%`);
 
     if (set?.titles !== false && s && d?.playing && d.outGain > 0.05) {
-      const k = `${lead}:${s.media.trackId}`;
+      const k = titleKey(lead, s.media);
       if (k !== this.titleKey) {
         this.titleKey = k;
-        const t = s.media.title || s.media.path.split(/[\\/]/).pop() || "";
-        this.titleEl.replaceChildren();
-        if (s.media.singer) div(this.titleEl, "vo-singer").textContent = `Поёт: ${s.media.singer}`;
-        if (s.media.artist) div(this.titleEl, "vo-artist").textContent = s.media.artist;
-        div(this.titleEl, "vo-name").textContent = t;
+        this.fillTitle(s.media);
         this.titleUntil = now + TITLE_MS;
       }
     }
     this.titleEl.classList.toggle("on", set?.titles !== false && now < this.titleUntil);
     this.drawSingers();
+  }
+
+  private fillTitle(m: DeckMedia) {
+    this.titleEl.replaceChildren();
+    if (m.singer) div(this.titleEl, "vo-singer").textContent = `Поёт: ${m.singer}`;
+    if (m.artist) div(this.titleEl, "vo-artist").textContent = m.artist;
+    div(this.titleEl, "vo-name").textContent = nameOf(m);
   }
 
   /** Between songs, who sings next (the karaoke queue). */
@@ -514,6 +542,16 @@ export class Stage {
     }
     this.singersEl.classList.toggle("on", show);
   }
+}
+
+/** What to call a track: its title, or its file. */
+function nameOf(m: DeckMedia): string {
+  return m.title || m.path.split(/[\\/]/).pop() || "";
+}
+
+/** Whose title was shown last. */
+function titleKey(deck: number, m: DeckMedia): string {
+  return `${deck}:${m.trackId}`;
 }
 
 function div(parent: HTMLElement, cls: string): HTMLDivElement {

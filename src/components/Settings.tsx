@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store";
+import { LookSection } from "./LookSection";
 import { UpdateSection } from "./UpdateBanner";
 import type {
   AudioConfig,
@@ -23,7 +24,7 @@ import type {
 const FORMAT_LABELS: Record<RecordFormat, string> = {
   flac: "FLAC — без потерь, вдвое меньше",
   wav: "WAV — без потерь",
-  mp3: "MP3 — кодер Windows",
+  mp3: "MP3",
   aac: "AAC (.m4a) — кодер системы",
   ogg: "OGG Vorbis",
 };
@@ -93,12 +94,15 @@ export function Settings() {
     <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <div className="modal">
         <header>
-          <h2>Настройки звука и записи</h2>
+          <h2>Настройки</h2>
           <button className="icon-btn" onClick={close}>
             ×
           </button>
         </header>
 
+        <LookSection />
+
+        <h3>Звук</h3>
         <label>
           Устройство вывода
           <select
@@ -192,7 +196,7 @@ export function Settings() {
 const CAST_FORMATS: Record<CastFormat, string> = {
   ogg: "Ogg Vorbis",
   aac: "AAC — кодер системы",
-  mp3: "MP3 — кодер Windows",
+  mp3: "MP3",
 };
 
 const CAST_TARGETS: { id: CastTarget; label: string }[] = [
@@ -304,7 +308,6 @@ function BroadcastSection() {
           </select>
         </label>
       </div>
-      {s.target === "shoutcast" && formats.length === 0 && <p className="error">Shoutcast принимает AAC или MP3, а их кодеров на этой системе нет.</p>}
       {!server && (
         <>
           {num("port", "Порт для слушателей")}
@@ -459,7 +462,10 @@ function RecordSection() {
         Треклист рядом с записью (.cue и .txt)
       </label>
       {(s.format === "aac" || s.format === "mp3") && (
-        <small>AAC и MP3 пишет кодер системы на 44,1 или 48 кГц (звук на других частотах пересчитывается). Если программа закроется аварийно, такой файл может не открыться — для долгих сетов надёжнее FLAC.</small>
+        <small>
+          {s.format === "aac" ? "AAC" : "MP3"} пишется на 44,1 или 48 кГц (звук на других частотах пересчитывается).
+          {s.format === "aac" && " Если программа закроется аварийно, такой файл может не открыться — для долгих сетов надёжнее FLAC или MP3."}
+        </small>
       )}
       {recording && <small>Изменения подействуют со следующей записи.</small>}
     </section>

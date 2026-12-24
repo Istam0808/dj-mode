@@ -1,7 +1,8 @@
 import { useRef } from "react";
 import { api } from "../lib/api";
 import { useCanvas } from "../lib/hooks";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore } from "../lib/store";
+import { pal } from "../lib/palette";
+import { DECK_NAMES, live, livePosition, useStore } from "../lib/store";
 
 /** 33⅓ rpm: one platter turn is 1.8 s of audio. */
 const SECS_PER_TURN = 1.8;
@@ -12,13 +13,13 @@ const FONT = '600 13px "Inter", "Segoe UI", system-ui, sans-serif';
  * ring (or the whole platter in CD mode) nudges the tempo while turned.
  */
 export function JogWheel({ deck }: { deck: number }) {
-  const color = DECK_COLORS[deck];
   const touch = useRef<{ mode: "scratch" | "nudge"; angle: number; time: number } | null>(null);
   const nudgeTimer = useRef(0);
   const box = useRef<HTMLDivElement>(null);
 
   const ref = useCanvas((ctx, w, h, now) => {
     const snap = live.status?.decks[deck];
+    const color = pal.deck[deck];
     const s = Math.min(w, h);
     const cx = w / 2;
     const cy = h / 2;
@@ -28,7 +29,7 @@ export function JogWheel({ deck }: { deck: number }) {
     // Outer ring with track progress.
     ctx.beginPath();
     ctx.arc(cx, cy, R - 3, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.strokeStyle = pal.inkA[8];
     ctx.lineWidth = 6;
     ctx.stroke();
     if (snap?.loaded && snap.duration > 0) {
@@ -36,26 +37,28 @@ export function JogWheel({ deck }: { deck: number }) {
       const f = pos / snap.duration;
       ctx.beginPath();
       ctx.arc(cx, cy, R - 3, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
-      ctx.strokeStyle = snap.duration - pos < 30 && snap.playing ? "#ff4d5e" : color;
+      ctx.strokeStyle = snap.duration - pos < 30 && snap.playing ? pal.red : color;
       ctx.stroke();
     }
 
     // Platter.
     const pr = R - 12;
     const grad = ctx.createRadialGradient(cx, cy - pr * 0.3, pr * 0.1, cx, cy, pr);
-    grad.addColorStop(0, "#272c37");
-    grad.addColorStop(1, "#14171e");
+    grad.addColorStop(0, pal.jog1);
+    grad.addColorStop(1, pal.jog2);
     ctx.beginPath();
     ctx.arc(cx, cy, pr, 0, Math.PI * 2);
     ctx.fillStyle = grad;
     ctx.fill();
+    ctx.strokeStyle = pal.ink;
+    ctx.globalAlpha = 0.025;
+    ctx.lineWidth = 1;
     for (let r = pr * 0.45; r < pr - 4; r += 5) {
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(255,255,255,0.025)";
-      ctx.lineWidth = 1;
       ctx.stroke();
     }
+    ctx.globalAlpha = 1;
 
     // Spinning marker.
     const pos = snap?.loaded ? livePosition(deck, now) : 0;
@@ -71,12 +74,12 @@ export function JogWheel({ deck }: { deck: number }) {
     // Label.
     ctx.beginPath();
     ctx.arc(cx, cy, pr * 0.36, 0, Math.PI * 2);
-    ctx.fillStyle = touch.current?.mode === "scratch" ? color : "#0d1016";
+    ctx.fillStyle = touch.current?.mode === "scratch" ? color : pal.jogLabel;
     ctx.fill();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.fillStyle = touch.current?.mode === "scratch" ? "#0d1016" : color;
+    ctx.fillStyle = touch.current?.mode === "scratch" ? pal.jogLabel : color;
     ctx.font = FONT;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

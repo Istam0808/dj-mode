@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
+import { rowHeight } from "../lib/look";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, shownDecks, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
 import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../lib/types";
@@ -22,7 +23,6 @@ import { barsLabel } from "../lib/mixTiming";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 
-const ROW = 28;
 /** "Already played" means within the last 12 hours. */
 const SESSION_SECS = 12 * 3600;
 
@@ -146,6 +146,8 @@ export function Browser() {
   const selected = useStore((s) => s.selected);
   const selection = useStore((s) => s.selection);
   const fourDecks = useStore((s) => s.fourDecks);
+  /** Height of a row, as `--lib-row` in the styles. */
+  const row = rowHeight(useStore((s) => s.look.libraryFont));
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const picked = useMemo(() => new Set(selection), [selection]);
@@ -199,10 +201,10 @@ export function Browser() {
     const el = list.current;
     const i = tracks.findIndex((t) => t.path === selected);
     if (!el || i < 0) return;
-    const top = i * ROW;
+    const top = i * row;
     if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + ROW > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW - el.clientHeight;
-  }, [selected, tracks]);
+    else if (top + row > el.scrollTop + el.clientHeight) el.scrollTop = top + row - el.clientHeight;
+  }, [selected, tracks, row]);
 
   useEffect(() => {
     const focus = () => searchBox.current?.focus();
@@ -210,8 +212,8 @@ export function Browser() {
     return () => window.removeEventListener("dj-focus-search", focus);
   }, []);
 
-  const first = Math.max(0, Math.floor(scroll / ROW) - 5);
-  const last = Math.min(rows.length, Math.ceil((scroll + height) / ROW) + 5);
+  const first = Math.max(0, Math.floor(scroll / row) - 5);
+  const last = Math.min(rows.length, Math.ceil((scroll + height) / row) + 5);
 
   const addFolder = async () => {
     const dir = await open({ directory: true, multiple: false, title: "Добавить папку с музыкой" });
@@ -411,7 +413,7 @@ export function Browser() {
                 )}
               </div>
             ) : (
-              <div style={{ height: rows.length * ROW, position: "relative" }}>
+              <div style={{ height: rows.length * row, position: "relative" }}>
                 {rows.slice(first, last).map((r, k) => {
                   const { t } = r;
                   const i = first + k;
@@ -436,7 +438,7 @@ export function Browser() {
                       key={`${t.path}#${r.pos}`}
                       data-row={t.path}
                       className={cls}
-                      style={{ top: i * ROW, height: ROW, ...(t.color ? ({ "--row-color": t.color } as React.CSSProperties) : {}) }}
+                      style={{ top: i * row, ...(t.color ? ({ "--row-color": t.color } as React.CSSProperties) : {}) }}
                       onPointerDown={(e) => {
                         if (e.button === 0) pick(e, t);
                         startDrag(e, t);

@@ -6,6 +6,7 @@ import type { DeckMedia, KaraokeState } from "../lib/types";
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
 import { deckFeed, deckPosition } from "./feed";
 import { parseLrc, type LrcLine } from "./lrc";
+import { takeNews } from "./media";
 import { COUNT, clock, lyricView, singerDeck } from "./singer";
 
 /** Lines shown under the one being sung. */
@@ -14,7 +15,6 @@ const BELOW = 2;
 const THEN = 4;
 
 interface Song {
-  key: string;
   deck: number;
   media: DeckMedia;
   lines: LrcLine[];
@@ -90,12 +90,22 @@ export class SingerScreen {
   /** Follow the song on `deck` (none: between songs). */
   private follow(deck: number | null) {
     const m = deck != null ? this.media[deck] : null;
-    const key = deck != null && m ? `${deck}:${m.trackId}:${m.path}` : "";
-    if (this.song?.key === key) return;
-    if (this.song) this.song.gone = true;
+    const was = this.song;
+    if (was && m && was.deck === deck) {
+      if (was.media === m) return;
+      const { lines } = was;
+      if (takeNews(was, m)) {
+        // Edited or censored words: the lines on the screen are drawn anew.
+        if (was.lines !== lines) this.textKey = "";
+        return;
+      }
+    }
+    if (was) was.gone = true;
     this.song = null;
+    // (The key holds line numbers, which two songs may share.)
+    this.textKey = "";
     if (deck == null || !m) return;
-    const song: Song = { key, deck, media: m, lines: m.lyrics ? parseLrc(m.lyrics) : [], cdg: null, image: null, failed: false, gone: false };
+    const song: Song = { deck, media: m, lines: m.lyrics ? parseLrc(m.lyrics) : [], cdg: null, image: null, failed: false, gone: false };
     this.song = song;
     if (m.cdg) {
       api

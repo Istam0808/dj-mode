@@ -298,6 +298,15 @@ struct DeckLoading {
     meta: TrackMeta,
 }
 
+/// Why a file does not open, for the screen: a film whose sound is of a kind
+/// not decoded here is not a broken file, and says so in Russian.
+pub(crate) fn decode_error(e: &DecodeError) -> String {
+    match e {
+        DecodeError::Codec(name) => format!("Звук в этом файле — {name}, его программа не читает"),
+        e => e.to_string(),
+    }
+}
+
 /// Decode and analyse in the background. Events, in order:
 /// `deck-loading`, `deck-loaded` (playable), `deck-analyzed` (grid, key,
 /// waveform ready), or `deck-error`.
@@ -336,7 +345,7 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 Err(DecodeError::Cancelled) => return,
                 Err(e) => {
                     st.decks.lock().unwrap()[deck].failed = Some(path.clone());
-                    let _ = app.emit("deck-error", DeckError { deck, path, message: e.to_string() });
+                    let _ = app.emit("deck-error", DeckError { deck, path, message: decode_error(&e) });
                     return;
                 }
             };
@@ -443,6 +452,7 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         loudness_db: analysis.loudness_db,
         structure: crate::phrases::view_if(grid, settled.structure.as_deref()),
     };
+    let secs = waveform.secs();
     {
         let mut decks = st.decks.lock().unwrap();
         let slot = &mut decks[deck];
@@ -453,9 +463,10 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
     }
     let _ = app.emit("deck-analyzed", event);
 
-    // Keep the browser's BPM / key columns in step.
+    // Keep the browser's BPM / key columns in step (and the length, if the
+    // file does not say it).
     let bpm = grid.map(|g| g.bpm);
-    if let Some(t) = st.db.set_analysis(path, bpm, key, camelot) {
+    if let Some(t) = st.db.set_analysis(path, secs, bpm, key, camelot) {
         let _ = app.emit("library-track-updated", t);
     }
     true
@@ -658,6 +669,29 @@ mod tests {
         assert_eq!(c.routing, dj_engine::Routing::ExternalMixer);
         assert_eq!(c.routing.channels(), 8);
         assert_eq!(serde_json::to_value(dj_engine::Routing::MasterHeadphones).unwrap(), "masterHeadphones");
+    }
+
+    #[test]
+    fn a_film_with_other_sound_says_which() {
+        assert_eq!(decode_error(&DecodeError::Codec("AC-3".into())), "Звук в этом файле — AC-3, его программа не читает");
+        assert_eq!(decode_error(&DecodeError::NoAudio), DecodeError::NoAudio.to_string());
+    }
+
+    /// The window has lists of its own, for files dropped on it and for the
+    /// file dialogs.
+    #[test]
+    fn the_window_takes_the_files_the_decks_play() {
+        let list = |file: &'static str, name: &str| -> Vec<&'static str> {
+            let line = file.lines().find(|l| l.contains(name)).unwrap();
+            line.split(|c: char| !c.is_ascii_alphanumeric()).collect()
+        };
+        let dropped = list(include_str!("../../src/App.tsx"), "const AUDIO_RE =");
+        let picked = list(include_str!("../../src/lib/sampler.ts"), "const AUDIO_EXTENSIONS =");
+        for ext in decode::AUDIO_EXTENSIONS {
+            assert!(dropped.contains(ext), "drag and drop: {ext}");
+            // (Films of Apple's kind are added where films make sense.)
+            assert!(picked.contains(ext) || ["alac", "m4v", "mov"].contains(ext), "file dialogs: {ext}");
+        }
     }
 
     fn cmd(json: &str) -> DeckCmd {

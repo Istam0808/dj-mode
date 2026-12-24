@@ -22,6 +22,7 @@ import {
 } from "../lib/clean";
 import { formatPoint, formatTime } from "../lib/format";
 import { useCanvas } from "../lib/hooks";
+import { pal } from "../lib/palette";
 import { DECK_NAMES, livePosition, shownDecks, useStore } from "../lib/store";
 import type { CleanExported, CleanInfo, PoiInfo } from "../lib/types";
 import { drawBands } from "./waveDraw";
@@ -181,7 +182,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
         ctx.strokeRect(a + 0.75, top + 0.75, Math.max(2, b - a) - 1.5, h - 1.5);
       }
       if (labels && b - a > 26) {
-        ctx.fillStyle = color;
+        ctx.fillStyle = pal.light ? pal.ink : color;
         ctx.font = "bold 10px system-ui, sans-serif";
         const tag = e.kind === "cut" ? "✂" : e.kind === "repeat" ? `×${e.times}` : e.how === "reverse" ? "◀" : e.how === "voice" ? "♪̸" : "∅";
         ctx.fillText(tag, a + 4, top + 12);
@@ -191,7 +192,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
 
   const overview = useCanvas((ctx, w, h) => {
     const { info, win, deck } = view.current;
-    ctx.fillStyle = "#0c0f15";
+    ctx.fillStyle = pal.waveBg;
     ctx.fillRect(0, 0, w, h);
     if (!info || info.duration <= 0) return;
     const d = info.duration;
@@ -200,18 +201,18 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
     if (wf) drawBands(ctx, wf, 0, w, 1, (x) => (x / w) * (wf.length / 4), h / 2, h / 2 - 3, 0.7);
     paintZones(ctx, xAt, 0, h, false);
     // The close view's stretch.
-    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.strokeStyle = pal.inkA[75];
     ctx.lineWidth = 1;
     ctx.strokeRect(Math.round(xAt(win.start)) + 0.5, 0.5, Math.max(3, xAt(win.len)) - 1, h - 1);
     if (deck >= 0) {
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = pal.ink;
       ctx.fillRect(Math.round(xAt(livePosition(deck))), 0, 1, h);
     }
   });
 
   const detail = useCanvas((ctx, w, h) => {
     const { info, win, deck, drag, hover, tool } = view.current;
-    ctx.fillStyle = "#0c0f15";
+    ctx.fillStyle = pal.waveBg;
     ctx.fillRect(0, 0, w, h);
     if (!info || info.duration <= 0) return;
     const xAt = (t: number) => ((t - win.start) / win.len) * w;
@@ -220,7 +221,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
       const rate = info.waveformRate;
       drawBands(ctx, wf, 0, w, 1, (x) => (win.start + (x / w) * win.len) * rate, h / 2 + 4, h / 2 - 10, 0.9);
     } else {
-      ctx.fillStyle = "#2a3140";
+      ctx.fillStyle = pal.waveLine;
       ctx.fillRect(0, h / 2 + 4, w, 1);
     }
     // Beats and bars.
@@ -231,10 +232,10 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
         const t = info.grid[1] + n * b;
         if (t > win.start + win.len) break;
         const bar = ((n % 4) + 4) % 4 === 0;
-        ctx.fillStyle = bar ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.07)";
+        ctx.fillStyle = bar ? pal.inkA[22] : pal.inkA[7];
         ctx.fillRect(Math.round(xAt(t)), 14, 1, h - 14);
         if (bar) {
-          ctx.fillStyle = "rgba(255,255,255,0.4)";
+          ctx.fillStyle = pal.inkA[40];
           ctx.font = "10px var(--font-num), monospace";
           ctx.fillText(String(Math.floor(n / 4) + 1), Math.round(xAt(t)) + 3, 10);
         }
@@ -250,12 +251,12 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
       ctx.globalAlpha = 1;
     }
     if (hover != null && !drag) {
-      ctx.fillStyle = "rgba(255,255,255,0.45)";
+      ctx.fillStyle = pal.inkA[45];
       ctx.fillRect(Math.round(hover), 14, 1, h - 14);
     }
     if (deck >= 0) {
       const x = Math.round(xAt(livePosition(deck)));
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = pal.ink;
       ctx.fillRect(x - 1, 0, 2, h);
     }
   });

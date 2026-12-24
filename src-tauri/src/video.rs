@@ -20,7 +20,7 @@ use crate::commands::{check_deck, CmdResult};
 use crate::{AppState, UI_DECKS};
 
 /// Files whose picture the window plays (their sound goes through the engine).
-pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov"];
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv"];
 pub const TRANSITIONS: &[&str] = &["fade", "wipe", "slide", "blinds", "pixelate", "dissolve", "zoom", "iris"];
 pub const EFFECTS: &[&str] = &["negative", "mono", "blur", "strobe", "shake", "boom", "mirror"];
 pub const VISUALS: &[&str] = &["rings", "tunnel", "bars"];
@@ -553,7 +553,10 @@ mod tests {
         assert!(m.cdg.as_deref().is_some_and(|c| c.to_lowercase().ends_with("song.cdg")));
         assert_eq!(m.lyrics.as_deref(), Some("[00:01.00]Hello\n"));
         assert!(!m.video && !m.cover);
-        assert!(media_of(&dir.join("Clip.MOV"), 1, "", "").video);
+        for clip in ["Clip.MOV", "Clip.webm", "Clip.mkv"] {
+            assert!(media_of(&dir.join(clip), 1, "", "").video, "{clip}");
+        }
+        assert!(!media_of(&dir.join("Song.mka"), 1, "", "").video, "sound alone");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

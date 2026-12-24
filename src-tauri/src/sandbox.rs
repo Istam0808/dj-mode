@@ -22,7 +22,7 @@ pub fn refusal(routing: Routing, outputs: u16, automix: bool, snap: &EngineSnaps
     };
     if !phones {
         return Some(
-            "Sandbox слышно только в наушниках: «Настройки звука» → схема «Мастер + наушники» (карта с 4 выходами) или «Сплит-кабель»"
+            "Sandbox слышно только в наушниках: «Настройки» → «Звук» → «Схема подключения»: «Колонки + наушники» (карта с 4 выходами) или «Сплит-кабель (моно)»"
                 .into(),
         );
     }
@@ -128,6 +128,11 @@ mod tests {
         assert_eq!(ok(Routing::SplitMono, 2, &one), None);
         assert!(ok(Routing::MasterHeadphones, 2, &one).unwrap().contains("наушниках"));
         assert!(ok(Routing::Master, 2, &one).unwrap().contains("наушниках"));
+        // It names things as the settings do.
+        let settings = include_str!("../../src/components/Settings.tsx");
+        for name in ok(Routing::Master, 2, &one).unwrap().split('«').skip(1).map(|s| s.split('»').next().unwrap()) {
+            assert!(settings.contains(name), "no «{name}» in the settings");
+        }
         assert!(refusal(Routing::SplitMono, 2, true, &one).unwrap().contains("Automix"));
         assert!(ok(Routing::SplitMono, 2, &snap(vec![quiet.clone(); 4])).unwrap().contains("запустите"));
         assert!(ok(Routing::SplitMono, 2, &snap(vec![playing.clone(), playing.clone()])).unwrap().contains("больше одного"));

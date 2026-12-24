@@ -14,6 +14,7 @@ import {
   shiftedKey,
 } from "../lib/format";
 import { useAnimationFrame } from "../lib/hooks";
+import { inUse, shows } from "../lib/look";
 import {
   CUE_LOOP_SIZES,
   currentSlice,
@@ -98,6 +99,8 @@ function DeckHeader({ deck }: { deck: number }) {
   const matchShift = keyMatchShift(info.camelot, pitch, other.camelot, otherPitch);
   const setShift = (v: number) => api.deck(deck, { type: "setKeyShift", value: Math.max(-12, Math.min(12, v)) });
   const hasKey = !!info.camelot;
+  const layout = useStore((s) => s.look.layout);
+  const keySteps = shows(layout, "keyShift", inUse.keyShift(pitch.keyShift));
   const gridEdit = useStore((s) => s.deckUi[deck].gridEdit);
   const setDeckUi = useStore((s) => s.setDeckUi);
   const incoming = useDownloads((s) => Object.values(s.jobs).find((j) => j.state === "running" && j.deck === deck) ?? null);
@@ -117,9 +120,11 @@ function DeckHeader({ deck }: { deck: number }) {
       </div>
       <div className="deck-key">
         <div className="key-row">
-          <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) - 1)} title="Тональность на полтона ниже">
-            ♭
-          </button>
+          {keySteps && (
+            <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) - 1)} title="Тональность на полтона ниже">
+              ♭
+            </button>
+          )}
           <button
             className={`key-badge ${keyMatch ? "match" : ""} ${pitch.keyShift ? "shifted" : ""}`}
             disabled={!hasKey || matchShift == null}
@@ -132,9 +137,11 @@ function DeckHeader({ deck }: { deck: number }) {
           >
             {heard?.camelot ?? info.meta?.key ?? "—"}
           </button>
-          <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) + 1)} title="Тональность на полтона выше">
-            ♯
-          </button>
+          {keySteps && (
+            <button className="key-step" disabled={!info.meta} onClick={() => setShift(Math.round(pitch.keyShift) + 1)} title="Тональность на полтона выше">
+              ♯
+            </button>
+          )}
         </div>
         <span className="key-name">
           {heard?.name ?? ""}
@@ -366,14 +373,16 @@ function padHandlers(deck: number, page: PadPage, i: number) {
   };
 }
 
-function Pads({ deck }: { deck: number }) {
-  const page = useStore((s) => s.deckUi[deck].padPage);
+/** `slot`: the block's own page. Keys and controllers play the first one's. */
+function Pads({ deck, slot = "padPage" }: { deck: number; slot?: "padPage" | "padPage2" }) {
+  const page = useStore((s) => s.deckUi[deck][slot]);
+  const more = useStore((s) => shows(s.look.layout, "padParams", false));
   const setDeckUi = useStore((s) => s.setDeckUi);
   const [menu, setMenu] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const idx = PAD_PAGES.findIndex((p) => p.id === page);
   const info = PAD_PAGES[idx];
-  const go = (d: number) => setDeckUi(deck, { padPage: PAD_PAGES[(idx + d + PAD_PAGES.length) % PAD_PAGES.length].id });
+  const go = (d: number) => setDeckUi(deck, { [slot]: PAD_PAGES[(idx + d + PAD_PAGES.length) % PAD_PAGES.length].id });
 
   // Close the page menu on any click outside it.
   useEffect(() => {
@@ -388,16 +397,20 @@ function Pads({ deck }: { deck: number }) {
   return (
     <div className="pad-block" ref={box}>
       <div className="pad-head">
-        <button className="pad-nav" onClick={() => go(-1)} title="Предыдущая страница пэдов" aria-label="Предыдущая страница пэдов">
-          ‹
-        </button>
+        {more && (
+          <button className="pad-nav" onClick={() => go(-1)} title="Предыдущая страница пэдов" aria-label="Предыдущая страница пэдов">
+            ‹
+          </button>
+        )}
         <button className="pad-page" onClick={() => setMenu(!menu)} title={info.help} aria-haspopup="menu" aria-expanded={menu}>
           {info.label} ▾
         </button>
-        <button className="pad-nav" onClick={() => go(1)} title="Следующая страница пэдов" aria-label="Следующая страница пэдов">
-          ›
-        </button>
-        <PadParams deck={deck} page={page} />
+        {more && (
+          <button className="pad-nav" onClick={() => go(1)} title="Следующая страница пэдов" aria-label="Следующая страница пэдов">
+            ›
+          </button>
+        )}
+        {more && <PadParams deck={deck} page={page} />}
       </div>
       {menu && (
         <div className="pad-menu" role="menu">
@@ -408,7 +421,7 @@ function Pads({ deck }: { deck: number }) {
               aria-checked={p.id === page}
               className={p.id === page ? "on" : ""}
               onClick={() => {
-                setDeckUi(deck, { padPage: p.id });
+                setDeckUi(deck, { [slot]: p.id });
                 setMenu(false);
               }}
               title={p.help}
@@ -514,8 +527,8 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
       return (
         <>
           <button
-            className="pad-param"
-            style={cueSet ? { color: hotCueColor(labels, ui.keycueCue) } : undefined}
+            className={`pad-param ${cueSet ? "tinted" : ""}`}
+            style={cueSet ? ({ "--pad": hotCueColor(labels, ui.keycueCue) } as React.CSSProperties) : undefined}
             onClick={(e) => setDeckUi(deck, { keycueCue: (ui.keycueCue + (e.shiftKey ? 7 : 1)) % 8 })}
             title="Какой хот-кью играют пэды (Shift — назад). Если он пуст, первый пэд его поставит"
           >
@@ -550,7 +563,7 @@ function SamplerPads({ deck }: { deck: number }) {
           <button
             key={i}
             className={`pad sampler-pad ${p ? "set" : ""} ${playing[i] ? "on" : ""} ${rec ? "rec" : ""}`}
-            style={p ? ({ "--pad": p.color ?? "#b48cff" } as React.CSSProperties) : undefined}
+            style={p ? ({ "--pad": p.color ?? "var(--sampler)" } as React.CSSProperties) : undefined}
             {...padHandlers(deck, "sampler", i)}
             title={p ? `${p.name} (Shift — стоп)` : emptyPadHelp(bank?.builtIn ?? true, deck)}
           >
@@ -796,6 +809,7 @@ function Loops({ deck }: { deck: number }) {
   const ui = useStore((s) => s.deckUi[deck]);
   const setDeckUi = useStore((s) => s.setDeckUi);
   const active = !!loop?.active;
+  const more = useStore((s) => shows(s.look.layout, "loops", inUse.loops(s.status?.decks[deck])));
   const resize = (f: number) => {
     const b = Math.max(1 / 32, Math.min(128, ui.loopBeats * f));
     setDeckUi(deck, { loopBeats: b });
@@ -818,6 +832,18 @@ function Loops({ deck }: { deck: number }) {
           ×2
         </button>
       </div>
+      {more && <LoopRows deck={deck} loop={!!loop} active={active} />}
+    </div>
+  );
+}
+
+/** IN, OUT, RELOOP and the jumps. */
+function LoopRows({ deck, loop, active }: { deck: number; loop: boolean; active: boolean }) {
+  const jump = useStore((s) => s.deckUi[deck].jumpBeats);
+  const jumps = useStore((s) => shows(s.look.layout, "jump", false));
+  const setDeckUi = useStore((s) => s.setDeckUi);
+  return (
+    <>
       <div className="loop-row">
         <button className="small" onClick={() => api.deck(deck, { type: "loopIn" })}>
           IN
@@ -833,25 +859,27 @@ function Loops({ deck }: { deck: number }) {
           {active ? "EXIT" : "RELOOP"}
         </button>
       </div>
-      <div className="loop-row">
-        <button className="small" onClick={() => api.deck(deck, { type: "beatJump", value: -ui.jumpBeats })} title="Прыжок назад">
-          ◀
-        </button>
-        <button
-          className="small jump-size"
-          onClick={() => {
-            const i = JUMP_SIZES.indexOf(ui.jumpBeats);
-            setDeckUi(deck, { jumpBeats: JUMP_SIZES[(i + 1) % JUMP_SIZES.length] });
-          }}
-          title="Размер прыжка (в долях)"
-        >
-          JUMP {ui.jumpBeats}
-        </button>
-        <button className="small" onClick={() => api.deck(deck, { type: "beatJump", value: ui.jumpBeats })} title="Прыжок вперёд">
-          ▶
-        </button>
-      </div>
-    </div>
+      {jumps && (
+        <div className="loop-row">
+          <button className="small" onClick={() => api.deck(deck, { type: "beatJump", value: -jump })} title="Прыжок назад">
+            ◀
+          </button>
+          <button
+            className="small jump-size"
+            onClick={() => {
+              const i = JUMP_SIZES.indexOf(jump);
+              setDeckUi(deck, { jumpBeats: JUMP_SIZES[(i + 1) % JUMP_SIZES.length] });
+            }}
+            title="Размер прыжка (в долях)"
+          >
+            JUMP {jump}
+          </button>
+          <button className="small" onClick={() => api.deck(deck, { type: "beatJump", value: jump })} title="Прыжок вперёд">
+            ▶
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -874,6 +902,7 @@ function Transport({ deck }: { deck: number }) {
   );
   const vinyl = useStore((st) => st.deckUi[deck].vinyl);
   const setDeckUi = useStore((st) => st.setDeckUi);
+  const opts = useStore((st) => shows(st.look.layout, "transportOpts", inUse.transportOpts(s, vinyl)));
   return (
     <div className="transport">
       <button
@@ -900,35 +929,37 @@ function Transport({ deck }: { deck: number }) {
       >
         SYNC
       </button>
-      <div className="transport-opts">
-        <button
-          className={`tiny ${s.slip ? "on" : ""} ${s.slipping ? "engaged" : ""}`}
-          onClick={() => api.deck(deck, { type: "setSlip", value: !s.slip })}
-          title={`Slip (${SLIP_KEYS[deck]}): скретч, хот-кью и лупы временные, трек идёт дальше в фоне`}
-        >
-          SLIP
-        </button>
-        <button
-          className={`tiny ${s.keyLock ? "on" : ""}`}
-          onClick={() => api.deck(deck, { type: "setKeyLock", value: !s.keyLock })}
-          title={`Key Lock (${KEY_LOCK_KEYS[deck]}): темп меняется, тональность — нет`}
-        >
-          KEY
-        </button>
-        <button
-          className={`tiny ${s.quantize ? "on" : ""}`}
-          onClick={() => api.deck(deck, { type: "setQuantize", value: !s.quantize })}
-          title="Квантизация: кью и лупы прилипают к долям"
-        >
-          Q
-        </button>
-        <button className={`tiny ${vinyl ? "on" : ""}`} onClick={() => setDeckUi(deck, { vinyl: !vinyl })} title="Режим джога: винил (скретч) / CD">
-          VINYL
-        </button>
-        <button className="tiny" onClick={() => api.eject(deck)} disabled={s.playing} title="Выгрузить трек">
-          ⏏
-        </button>
-      </div>
+      {opts && (
+        <div className="transport-opts">
+          <button
+            className={`tiny ${s.slip ? "on" : ""} ${s.slipping ? "engaged" : ""}`}
+            onClick={() => api.deck(deck, { type: "setSlip", value: !s.slip })}
+            title={`Slip (${SLIP_KEYS[deck]}): скретч, хот-кью и лупы временные, трек идёт дальше в фоне`}
+          >
+            SLIP
+          </button>
+          <button
+            className={`tiny ${s.keyLock ? "on" : ""}`}
+            onClick={() => api.deck(deck, { type: "setKeyLock", value: !s.keyLock })}
+            title={`Key Lock (${KEY_LOCK_KEYS[deck]}): темп меняется, тональность — нет`}
+          >
+            KEY
+          </button>
+          <button
+            className={`tiny ${s.quantize ? "on" : ""}`}
+            onClick={() => api.deck(deck, { type: "setQuantize", value: !s.quantize })}
+            title="Квантизация: кью и лупы прилипают к долям"
+          >
+            Q
+          </button>
+          <button className={`tiny ${vinyl ? "on" : ""}`} onClick={() => setDeckUi(deck, { vinyl: !vinyl })} title="Режим джога: винил (скретч) / CD">
+            VINYL
+          </button>
+          <button className="tiny" onClick={() => api.eject(deck)} disabled={s.playing} title="Выгрузить трек">
+            ⏏
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -947,8 +978,10 @@ function Stems({ deck }: { deck: number }) {
   );
   const mode = useStore((st) => st.stemsMode);
   const ev = useStore((st) => st.stems[deck]);
+  const layout = useStore((st) => st.look.layout);
   if (mode === "off") return null;
   const gains = s.gains.split(",").map(Number);
+  if (!shows(layout, "stems", inUse.stems(gains))) return null;
   const mine = ev && ev.trackId === s.trackId ? ev : null;
   const working = !s.ready && mine?.state === "working";
   const long = mine?.state === "long";
@@ -1004,8 +1037,16 @@ function Controls({ deck }: { deck: number }) {
   );
 }
 
+/** The deck's effects. */
+function DeckFx({ deck }: { deck: number }) {
+  const show = useStore((s) => shows(s.look.layout, "fx", inUse.fx(s.status?.decks[deck])));
+  return show ? <FxRack target={deck} /> : null;
+}
+
 export function Deck({ deck }: { deck: number }) {
   const dropTarget = useStore((s) => s.drag != null);
+  // «Выступление»: a second block of pads, where the window has room for it.
+  const second = useStore((s) => s.look.layout === "live" && !s.fourDecks);
   return (
     <section
       className={`deck deck-${deck % 2 === 0 ? "left" : "right"} ${dropTarget ? "drop-ready" : ""}`}
@@ -1018,11 +1059,16 @@ export function Deck({ deck }: { deck: number }) {
       <div className="deck-body">
         <PitchColumn deck={deck} />
         <JogWheel deck={deck} />
+        {second && (
+          <div className="deck-pads2">
+            <Pads deck={deck} slot="padPage2" />
+          </div>
+        )}
         <div className="deck-controls">
           <Controls deck={deck} />
         </div>
       </div>
-      <FxRack target={deck} />
+      <DeckFx deck={deck} />
       <Stems deck={deck} />
       <Transport deck={deck} />
     </section>

@@ -2,7 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <!-- What macOS shows when it asks the user. Releases are signed with the
+       hardened runtime, where these alone are not enough: without the two
+       keys of Entitlements.plist macOS refuses without asking. (Nothing
+       else is needed there: the web view compiles its scripts in a process
+       of Apple's own, and the app loads no libraries but the system's.) -->
+  <key>NSCameraUsageDescription</key>
+  <string>DJ Mode показывает камеру на экране видео, в видеозаписи и в прямом эфире, когда вы выбираете её как картинку.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>DJ Mode records from the microphone when you ask it to: onto a sampler pad, or into your mix recording.</string>
+  <string>DJ Mode слушает микрофон или линейный вход, когда вы это включаете: для записи на пэд, в запись микса, в эфир и для пластинок с таймкодом.</string>
 </dict>
 </plist>

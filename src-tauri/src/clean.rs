@@ -27,7 +27,7 @@ fn why_not(path: &Path, duration: f64) -> Option<&'static str> {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     match ext.as_str() {
         "zip" => Some("Караоке в ZIP не правится: графика CD+G не пойдёт за правками"),
-        "mp4" | "m4v" | "mov" => Some("Видео не правится: картинка не пойдёт за правками"),
+        "mp4" | "m4v" | "mov" | "webm" | "mkv" => Some("Видео не правится: картинка не пойдёт за правками"),
         _ if duration > STREAM_AFTER_SECS => Some("Треки длиннее 20 минут не правятся"),
         _ => None,
     }
@@ -418,5 +418,7 @@ mod tests {
         assert!(why_not(Path::new("/m/a.zip"), 100.0).is_some());
         assert!(why_not(Path::new("/m/a.mp3"), 30.0 * 60.0).is_some());
         assert!(why_not(Path::new("/m/a.m4a"), 200.0).is_none());
+        assert!(why_not(Path::new("/m/a.opus"), 200.0).is_none());
+        assert!(why_not(Path::new("/m/a.WebM"), 200.0).is_some_and(|w| w.starts_with("Видео")));
     }
 }

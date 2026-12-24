@@ -17,7 +17,7 @@ import {
 import { DECK_COLORS, useStore } from "../lib/store";
 import { Knob } from "./Knob";
 
-export const MASTER_COLOR = "#3ee08f";
+export const MASTER_COLOR = "var(--green)";
 
 export function FxRack({ target }: { target: FxTarget }) {
   return (

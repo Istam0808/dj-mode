@@ -5,9 +5,10 @@ import { listen } from "@tauri-apps/api/event";
 import { loadToFreeDeck, visibleTracks } from "../components/Browser";
 import { api } from "./api";
 import { fxDef } from "./fx";
+import { layoutFrom } from "./look";
 import { PAD_PAGES, padDown, padUp } from "./pads";
 import { samplerPadDown, samplerPadUp } from "./sampler";
-import { useStore, type PadPage } from "./store";
+import { lowerPlaying, useStore, type PadPage } from "./store";
 import type { ControlUi } from "./types";
 
 /** Move the browser selection by `d` rows. */
@@ -87,6 +88,11 @@ export function handleControlUi(u: ControlUi) {
       return u.on ? s.sandboxStart() : s.sandboxEnd();
     case "broadcast":
       return (u.on ? api.broadcastStart() : api.broadcastStop()).catch((e) => s.notify(String(e)));
+    case "layout": {
+      const next = layoutFrom(s.look.layout, u.name, s.fourDecks && lowerPlaying().length > 0);
+      if (next) s.setLayout(next);
+      return;
+    }
     case "load":
       if (s.selected) s.loadTrack(u.deck, s.selected);
       return;

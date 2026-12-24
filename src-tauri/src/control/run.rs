@@ -248,6 +248,8 @@ pub enum Ui {
     Browse { by: i32 },
     Load { deck: usize },
     LoadFree,
+    /// The window's layout: simple, normal, live or next.
+    Layout { name: String },
     /// This file onto the deck (from the phone remote).
     LoadPath { deck: usize, path: String },
     /// Sandbox on or off (the window keeps what to put back).
@@ -741,6 +743,10 @@ impl Run<'_> {
             "pad_page" if press => {
                 let page = args.first().and_then(Arg::word).unwrap_or("next").to_string();
                 self.emit(Effect::Ui(Ui::PadPage { deck: d, page }));
+            }
+            "layout" if press => {
+                let name = args.first().and_then(Arg::word).unwrap_or("next").to_string();
+                self.emit(Effect::Ui(Ui::Layout { name }));
             }
             "sampler" if press => {
                 let index = index(args);
@@ -1298,6 +1304,11 @@ mod tests {
         assert_eq!(run(&mut w, "browse", 0, Input::Rel(-3.0)).0, [Effect::Ui(Ui::Browse { by: -3 })]);
         assert_eq!(run(&mut w, "browse -10", 0, Input::Press).0, [Effect::Ui(Ui::Browse { by: -10 })]);
         assert_eq!(run(&mut w, "B load", 0, Input::Press).0, [Effect::Ui(Ui::Load { deck: 1 })]);
+        let (e, rel) = run(&mut w, "layout live", 0, Input::Press);
+        assert_eq!(e, [Effect::Ui(Ui::Layout { name: "live".into() })]);
+        assert!(rel.is_empty(), "stays when the key is let go");
+        assert!(run(&mut w, "layout next", 0, Input::Abs(0.5)).0.is_empty(), "a turning knob does not flip through them");
+        assert_eq!(serde_json::to_string(&Ui::Layout { name: "next".into() }).unwrap(), r#"{"kind":"layout","name":"next"}"#);
     }
 
     #[test]
@@ -1344,6 +1355,7 @@ mod tests {
         w.decks[1].sync = true;
         assert_eq!(light_of(&w, s, 1), Some(true));
         assert_eq!(light_of(&w, "browse +1", 0), None);
+        assert_eq!(light_of(&w, "layout live", 0), None);
         assert_eq!(light_of(&w, "nothing; slip", 0), Some(false));
     }
 }

@@ -1,0 +1,216 @@
+/* Colours of the app, one block per theme. Every theme sets every token
+   (src/lib/look.ts lists them, src/styles.test.ts checks), each as a plain
+   #rrggbb: canvases and the theme editor read the values as written.
+   The blocks hang on [data-theme], not on :root alone, so a tile in the
+   settings can show another theme in its own colours. */
+
+/* The same in all themes: text on a colour the user or the data chose (a
+   hot cue, a track's colour, a sampler pad). */
+:root {
+  --on-data: #0a0c10;
+}
+
+/* «Ночь»: the default, and the only one the output windows ever have (nothing sets data-theme there). */
+:root,
+[data-theme="night"] {
+  color-scheme: dark;
+  --bg: #08090d;
+  --panel: #11141b;
+  --panel-2: #161a23;
+  --raised: #1d222d;
+  --line: #242a37;
+  --text: #e8edf5;
+  --muted: #7f8aa0;
+  --dim: #4b5466;
+  --green: #3ee08f;
+  --red: #ff4d5e;
+  --yellow: #ffc23d;
+  --deck-a: #35c8ff;
+  --deck-b: #ff9f2e;
+  --deck-c: #4ee6b0;
+  --deck-d: #ff6fa8;
+  --on-accent: #0a0c10;
+  --ink: #ffffff;
+  --shadow: #000000;
+  --mix: #ffd23d;
+  --selected: #253047;
+  --violet: #b06bff;
+  --violet-text: #c9a2ff;
+  --video: #9b7bff;
+  --video-text: #d9ceff;
+  --sampler: #b48cff;
+  --pink: #ff7ab8;
+  --orange: #ff8a3d;
+  --orange-text: #ffd3b0;
+  --knob: #232935;
+  --knob-edge: #0b0d12;
+  --slot: #07080b;
+  --thumb-1: #3a4150;
+  --thumb-2: #262c37;
+  --wave-bg: #0c0f15;
+  --wave-line: #2a3140;
+  --wave-low: #4f6bff;
+  --wave-mid: #ff9a3c;
+  --wave-high: #eaf2ff;
+  --part-grey: #5b6577;
+  --part-break: #8a6cff;
+  --ruler: #9aa3b5;
+  --ruler-2: #a990ff;
+  --anchor: #ffb547;
+  --jog-1: #272c37;
+  --jog-2: #14171e;
+  --jog-label: #0d1016;
+}
+
+/* «Контраст»: black, white text and lines that show from a distance. */
+[data-theme="contrast"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --panel: #0a0a0c;
+  --panel-2: #141418;
+  --raised: #24242b;
+  --line: #5a5f6e;
+  --text: #ffffff;
+  --muted: #c9d0dd;
+  --dim: #9aa3b5;
+  --green: #4dffa0;
+  --red: #ff6b78;
+  --yellow: #ffd24d;
+  --deck-a: #4dd2ff;
+  --deck-b: #ffb04d;
+  --deck-c: #5cffc4;
+  --deck-d: #ff8cbd;
+  --on-accent: #000000;
+  --ink: #ffffff;
+  --shadow: #000000;
+  --mix: #ffe04d;
+  --selected: #1f3f66;
+  --violet: #c79bff;
+  --violet-text: #e2ccff;
+  --video: #b9a3ff;
+  --video-text: #e6deff;
+  --sampler: #cbb0ff;
+  --pink: #ff9ccb;
+  --orange: #ffa261;
+  --orange-text: #ffe2cb;
+  --knob: #2b2b33;
+  --knob-edge: #000000;
+  --slot: #000000;
+  --thumb-1: #6a7080;
+  --thumb-2: #3c404c;
+  --wave-bg: #000000;
+  --wave-line: #5a5f6e;
+  --wave-low: #6f88ff;
+  --wave-mid: #ffb04d;
+  --wave-high: #ffffff;
+  --part-grey: #9aa3b5;
+  --part-break: #b3a0ff;
+  --ruler: #ffffff;
+  --ruler-2: #cbb0ff;
+  --anchor: #ffd24d;
+  --jog-1: #30303a;
+  --jog-2: #141418;
+  --jog-label: #000000;
+}
+
+/* «День»: light, for playing in bright light. */
+[data-theme="day"] {
+  color-scheme: light;
+  --bg: #dfe3ea;
+  --panel: #f4f6f9;
+  --panel-2: #ffffff;
+  --raised: #e6eaf1;
+  --line: #c3cad6;
+  --text: #141922;
+  --muted: #4d5768;
+  --dim: #737d8f;
+  --green: #0a7d45;
+  --red: #c8182c;
+  --yellow: #8f5a00;
+  --deck-a: #0069a8;
+  --deck-b: #b04a00;
+  --deck-c: #00775a;
+  --deck-d: #b81e66;
+  --on-accent: #ffffff;
+  --ink: #0b1220;
+  --shadow: #3a4560;
+  --mix: #8a6100;
+  --selected: #cfe0f5;
+  --violet: #7a35c9;
+  --violet-text: #6426ad;
+  --video: #5b3bd6;
+  --video-text: #4a2fb5;
+  --sampler: #6d3fc0;
+  --pink: #b3246f;
+  --orange: #b34700;
+  --orange-text: #8a3600;
+  --knob: #ffffff;
+  --knob-edge: #aab3c2;
+  --slot: #c9d0dc;
+  --thumb-1: #ffffff;
+  --thumb-2: #d5dbe5;
+  --wave-bg: #eef1f6;
+  --wave-line: #c3cad6;
+  --wave-low: #2f55d8;
+  --wave-mid: #c96500;
+  --wave-high: #39424f;
+  --part-grey: #6b7585;
+  --part-break: #6a45d6;
+  --ruler: #566074;
+  --ruler-2: #6a45d6;
+  --anchor: #a85b00;
+  --jog-1: #ffffff;
+  --jog-2: #d5dbe5;
+  --jog-label: #eef1f6;
+}
+
+/* «Янтарь»: warm, easy on the eyes in a dark booth. */
+[data-theme="amber"] {
+  color-scheme: dark;
+  --bg: #0d0906;
+  --panel: #17110c;
+  --panel-2: #1e1711;
+  --raised: #2a2018;
+  --line: #392c21;
+  --text: #f3e4d2;
+  --muted: #a89077;
+  --dim: #6b5846;
+  --green: #a8c94a;
+  --red: #ff6a45;
+  --yellow: #ffb52e;
+  --deck-a: #ffc14d;
+  --deck-b: #ff7a4d;
+  --deck-c: #c9d65c;
+  --deck-d: #e88fa0;
+  --on-accent: #140d07;
+  --ink: #ffe9cf;
+  --shadow: #000000;
+  --mix: #ffd061;
+  --selected: #3d2c1c;
+  --violet: #c79a6b;
+  --violet-text: #ecd2b4;
+  --video: #c79a6b;
+  --video-text: #ecd2b4;
+  --sampler: #d3a878;
+  --pink: #e88fa0;
+  --orange: #ff8a3d;
+  --orange-text: #ffd3b0;
+  --knob: #33271d;
+  --knob-edge: #0f0a06;
+  --slot: #0b0704;
+  --thumb-1: #55422f;
+  --thumb-2: #38291c;
+  --wave-bg: #110c08;
+  --wave-line: #3d2f23;
+  --wave-low: #b5572a;
+  --wave-mid: #ffab3d;
+  --wave-high: #ffeccf;
+  --part-grey: #7a6652;
+  --part-break: #c79a6b;
+  --ruler: #a89077;
+  --ruler-2: #d3a878;
+  --anchor: #ffb52e;
+  --jog-1: #33271d;
+  --jog-2: #1b140e;
+  --jog-label: #120d08;
+}

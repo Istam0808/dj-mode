@@ -1,0 +1,419 @@
+/* The window's layouts («Просто», «Обычный», «Выступление»: data-layout on
+   .app), the settings of the look and the theme editor. «Обычный» is the
+   window as styles.css has it, so it has no rules here. What «Просто» hides
+   is decided in the components (shows() in src/lib/look.ts). Loaded after
+   styles.css. */
+
+/* ----------------------------------------------------------- simple --- */
+
+/* 410px holds a deck with its effects, stems and loop buttons all out: they
+   come and go, and the rest of the window must not move with them. */
+.app[data-layout="simple"] {
+  grid-template-rows: 40px 160px minmax(400px, 410px) minmax(170px, 1fr);
+}
+
+/* The browser has the whole width while the sampler is put away. */
+.app[data-layout="simple"] .bottom:not(:has(> .sampler)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ------------------------------------------------------------- live --- */
+
+/* 425px is what a deck holds: with less, the effects cover the pitch and the
+   jumps. The waves give way first. */
+.app[data-layout="live"] {
+  grid-template-rows: 36px minmax(140px, 196px) 425px minmax(140px, 1fr);
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+
+/* Four decks have no height to spare: the waves get what the thinner gaps
+   and the top bar leave. */
+.app[data-layout="live"]:has(.decks.four) {
+  grid-template-rows: 36px 132px minmax(0, 1fr) minmax(132px, 19vh);
+}
+
+.app[data-layout="live"] .decks,
+.app[data-layout="live"] .bottom,
+.app[data-layout="live"] .browser {
+  gap: 4px;
+}
+
+.app[data-layout="live"] .deck {
+  gap: 4px;
+  padding: 6px 8px 8px;
+}
+
+/* The second block of pads: beside the first, toward the jog. The narrow
+   window has no room for it. */
+.deck-pads2 {
+  display: none;
+  grid-area: pads2;
+  align-content: center;
+}
+
+@media (min-width: 1430px) {
+  .app[data-layout="live"] .decks:not(.four) .deck-pads2 {
+    display: grid;
+  }
+
+  .app[data-layout="live"] .decks:not(.four) .deck-body {
+    grid-template-columns: 46px minmax(90px, 0.7fr) 176px 176px;
+    grid-template-areas: "pitch jog pads2 controls";
+    gap: 8px;
+  }
+
+  .app[data-layout="live"] .decks:not(.four) .deck-right .deck-body {
+    grid-template-columns: 176px 176px minmax(90px, 0.7fr) 46px;
+    grid-template-areas: "controls pads2 jog pitch";
+  }
+}
+
+@media (max-height: 800px) {
+  .app[data-layout="simple"] {
+    grid-template-rows: 40px minmax(102px, 130px) minmax(385px, 410px) minmax(129px, 1fr);
+  }
+
+  .app[data-layout="live"] {
+    grid-template-rows: 36px minmax(100px, 140px) 398px minmax(128px, 1fr);
+  }
+
+  /* Two decks as tall as they need to be here: everything a little lower. */
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .overview {
+    height: 32px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-controls {
+    gap: 4px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .pad-block .pad {
+    height: 26px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .loop-row .small {
+    height: 23px;
+  }
+
+  .app[data-layout="live"]:has(.decks.four) {
+    grid-template-rows: 36px 104px minmax(0, 1fr) 128px;
+  }
+}
+
+/* The narrowest windows: the jog gives way, so that nothing is cut off. */
+@media (max-width: 1180px) {
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-body {
+    grid-template-columns: 50px minmax(90px, 1fr) 176px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .deck-right .deck-body {
+    grid-template-columns: 176px minmax(90px, 1fr) 50px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .big {
+    min-width: 52px;
+    padding: 0 6px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .big.play {
+    min-width: 58px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport-opts,
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport {
+    gap: 3px;
+  }
+
+  .app:is([data-layout="simple"], [data-layout="live"]) .decks:not(.four) .transport-opts .tiny {
+    padding: 0 5px;
+  }
+}
+
+/* ---------------------------------------------- light ground (day) --- */
+
+/* Colours of cues and pads are made for a dark ground: as text on a light
+   one they need ink in them. */
+[data-theme="day"] .pad.set,
+[data-theme="day"] .pad-param.tinted {
+  color: color-mix(in srgb, var(--pad) 40%, var(--ink));
+}
+
+[data-theme="day"] .spad-tag {
+  color: color-mix(in srgb, var(--sampler) 40%, var(--ink));
+}
+
+[data-theme="day"] .wave-tag {
+  background: color-mix(in srgb, var(--wave-bg) 82%, transparent);
+}
+
+/* Two dots of light mix on black; two inks on paper. */
+[data-theme="day"] .logo-dot.b {
+  mix-blend-mode: multiply;
+}
+
+/* Scroll bars that can be found: in sunlight, and where contrast is the
+   point. The dark themes keep theirs quiet. */
+:is([data-theme="day"], [data-theme="contrast"]) ::-webkit-scrollbar-thumb {
+  background: var(--dim);
+}
+
+/* ------------------------------------------------- settings: the look --- */
+
+.look-settings {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.look-settings h3 {
+  margin: 0;
+}
+
+.lk-label,
+.lk-row > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lk-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lk-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.lk-tile:hover {
+  border-color: var(--dim);
+  color: var(--text);
+}
+
+.lk-tile.on {
+  border-color: var(--green);
+  box-shadow: inset 0 0 0 1px var(--green);
+  color: var(--text);
+}
+
+.lk-name {
+  padding: 0 3px 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inside, the variables are those of the theme shown. */
+.lk-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.lk-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 18px;
+  border-radius: 3px;
+  background: var(--wave-bg);
+}
+
+.lk-wave i {
+  width: 3px;
+  background: var(--wave-low);
+}
+
+.lk-wave i:nth-child(3n + 2) {
+  background: var(--wave-mid);
+}
+
+.lk-wave i:nth-child(3n) {
+  background: var(--wave-high);
+}
+
+.lk-decks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 4px;
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 10px;
+}
+
+.lk-decks i {
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.lk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lk-gap {
+  flex: 1;
+}
+
+.lk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.look-settings .lk-hint {
+  margin: -8px 0 0;
+  text-align: right;
+}
+
+.lk-seg {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.lk-seg button {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lk-seg button + button {
+  border-left: 1px solid var(--line);
+}
+
+.lk-seg button:hover {
+  color: var(--text);
+}
+
+.lk-seg button.on {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.lk-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lk-step b {
+  min-width: 18px;
+  text-align: center;
+  font-family: var(--font-num);
+}
+
+/* ------------------------------------------------------ theme editor --- */
+
+/* No backdrop: the app beside it is the preview. Over the popups of the
+   decks, but under every window (.modal-backdrop). */
+.theme-editor {
+  position: fixed;
+  top: 46px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 340px;
+  padding: 14px 16px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  /* It has a theme of its own (see ThemeEditor.tsx): not the page's text. */
+  color: var(--text);
+  box-shadow: 0 12px 40px color-mix(in srgb, var(--shadow) 55%, transparent);
+}
+
+.theme-editor header,
+.theme-editor footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-editor header {
+  justify-content: space-between;
+}
+
+.theme-editor footer {
+  justify-content: flex-end;
+  margin-top: auto;
+}
+
+.theme-editor h2,
+.theme-editor p {
+  margin: 0;
+}
+
+.theme-editor h2 {
+  font-size: 15px;
+}
+
+.te-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.te-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.te-color {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 78px 22px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.te-color input[type="color"] {
+  width: 34px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: none;
+}
+
+.te-hex {
+  height: 24px;
+  padding: 0 6px;
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
+.te-note {
+  color: var(--yellow);
+  font-size: 12px;
+}

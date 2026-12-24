@@ -1,5 +1,6 @@
 // Mirrors of the Rust types sent over IPC (serde camelCase).
 import type { FxKind } from "./fx";
+import type { Layout } from "./look";
 
 export interface LoopSnapshot {
   start: number;
@@ -792,6 +793,7 @@ export type ControlUi =
   | { kind: "loadPath"; deck: number; path: string }
   | { kind: "sandbox"; on: boolean }
   | { kind: "broadcast"; on: boolean }
+  | { kind: "layout"; name: Layout | "next" }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
 
 /** A phone or tablet connected as a remote. */

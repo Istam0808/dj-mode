@@ -246,6 +246,7 @@ pub static VERBS: &[Verb] = &[
     g("browse", Sig::OptNum, UI, "Браузер: browse +1 — вниз, -1 — вверх (энкодер — на сколько повернули)"),
     v("load", Sig::Bare, UI, "Загрузить выбранный трек на деку"),
     g("load_free", Sig::Bare, UI, "Загрузить выбранный трек на свободную деку"),
+    g("layout", Sig::Words(&["simple", "normal", "live", "next"]), UI, "Раскладка окна: layout simple — просто, normal — обычная, live — выступление, next — следующая"),
     g("sandbox", Sig::Switch, MIX, "Sandbox: репетиция перехода в наушниках, пока зал слышит трек как был; sandbox off — вернуться"),
     g("broadcast", Sig::Switch, MIX, "Трансляция с сохранёнными настройками: broadcast — вкл/выкл, broadcast on / off"),
     g("video", Sig::Switch, VIDEO, "Окно видео: открыть / закрыть (video on / off)"),
@@ -951,6 +952,9 @@ mod tests {
         assert!(e("play else pause").message.contains("без «if"));
         assert!(e("play & sync").message.contains("Лишний символ"));
         assert!(e("pad_page sideways").message.contains("next"));
+        assert!(parse("layout live").is_ok());
+        assert_eq!(e("layout foo").message, "У «layout» можно: simple, normal, live, next");
+        assert!(e("layout").message.contains("нужно одно из"));
     }
 
     #[test]

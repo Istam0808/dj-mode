@@ -1,9 +1,12 @@
 // Waveform drawing shared by the scrolling view and the track overview.
 // Data: [low, mid, high, peak] bytes per bin.
 
-import type { CueLabel, TrackStructure } from "../lib/types";
+import { pal } from "../lib/palette.ts";
+import type { CueLabel, TrackStructure } from "../lib/types.ts";
 
-export const BAND_COLORS = ["#4f6bff", "#ff9a3c", "#eaf2ff"];
+/** Text on a colour the user or the data chose: the same in every theme,
+ * as those colours are. */
+export const ON_DATA = "#0a0c10";
 export const HOT_CUE_COLORS = [
   "#ff4d5e",
   "#ff9f2e",
@@ -20,6 +23,18 @@ export const hotCueColor = (labels: CueLabel[] | undefined, i: number) => labels
 
 /** A hot cue's name ("" when it has none). */
 export const hotCueName = (labels: CueLabel[] | undefined, i: number) => labels?.[i]?.name ?? "";
+
+/** A hot cue on the overview: a tick at the top edge. Its colour is made for
+ * a dark ground and pale on a light one: there it gets an edge of ink. */
+export function drawTick(ctx: CanvasRenderingContext2D, x: number, color: string) {
+  const left = Math.round(x) - 1;
+  if (pal.light) {
+    ctx.fillStyle = pal.ink;
+    ctx.fillRect(left - 1, 0, 5, 7);
+  }
+  ctx.fillStyle = color;
+  ctx.fillRect(left, 0, 3, 6);
+}
 
 /** `text` cut with "…" to fit `max` pixels in the context's font. */
 export function fitText(ctx: CanvasRenderingContext2D, text: string, max: number): string {
@@ -71,20 +86,12 @@ export function drawBands(
   }
   ctx.globalAlpha = alpha;
   for (let b = 0; b < 3; b++) {
-    ctx.fillStyle = BAND_COLORS[b];
+    ctx.fillStyle = pal.bands[b];
     ctx.globalAlpha = alpha * (b === 2 ? 0.9 : 1);
     ctx.fill(paths[b]);
   }
   ctx.globalAlpha = 1;
 }
-
-/** The mix to come: its span on the deck mixed from, the entry on the deck mixed into. */
-export const MIX_OUT_COLOR = "#ffd23d";
-export const MIX_SPAN_FILL = "rgba(255,210,61,0.18)";
-export const MIX_IN_COLOR = "#3ee08f";
-
-const PART_GREY = "#5b6577";
-const PART_BREAK = "#8a6cff";
 
 /**
  * A track's parts as a band `bh` px tall at `y`: intro and outro grey, a
@@ -105,7 +112,7 @@ export function drawSections(
     const b = Math.min(w, Math.round(xAt(p.to)));
     if (b <= a) continue;
     ctx.globalAlpha = p.part === "main" ? 0.35 : p.part === "drop" ? 0.85 : 1;
-    ctx.fillStyle = p.part === "intro" || p.part === "outro" ? PART_GREY : p.part === "break" ? PART_BREAK : deckColor;
+    ctx.fillStyle = p.part === "intro" || p.part === "outro" ? pal.partGrey : p.part === "break" ? pal.partBreak : deckColor;
     // A pixel's gap keeps two parts of one colour apart.
     ctx.fillRect(a, y, Math.max(1, b - a - 1), bh);
   }
@@ -124,7 +131,7 @@ export const FLAG_FONT = "700 10px Inter, \"Segoe UI\", system-ui, sans-serif";
 
 /**
  * A flag on the top edge at `x` with a line down from it: a filled tab
- * with dark text (`solid`) or a dark tab with coloured text. Near the
+ * with text of the ground (`solid`) or a tab of the ground with coloured text. Near the
  * right edge it hangs to the left of its line, so it shows once the line does.
  */
 export function drawFlag(ctx: CanvasRenderingContext2D, l: Label, x: number, color: string, w: number, h: number, solid: boolean) {
@@ -136,9 +143,9 @@ export function drawFlag(ctx: CanvasRenderingContext2D, l: Label, x: number, col
   ctx.globalAlpha = 0.75;
   ctx.fillRect(Math.round(x), 0, 1, h);
   ctx.globalAlpha = 1;
-  ctx.fillStyle = solid ? color : "rgba(12,15,21,0.85)";
+  ctx.fillStyle = solid ? color : pal.waveBgA[85];
   ctx.fillRect(fx, 0, l.w, 14);
-  ctx.fillStyle = solid ? "#0c0f15" : color;
+  ctx.fillStyle = solid ? pal.waveBg : color;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(l.text, fx + 4, 7.5);

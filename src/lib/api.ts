@@ -2,6 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Edit } from "./clean";
 import type { FxPreset } from "./fx";
+import type { LookSettings, Theme } from "./look";
 import type {
   AudioConfig,
   AudioStatus,
@@ -516,6 +517,26 @@ export const api = {
 
   sampler(action: SamplerAction) {
     invoke("sampler_action", { action }).catch(report);
+  },
+  lookGet() {
+    return invoke<{ look: LookSettings; themes: Theme[] }>("look_get");
+  },
+  lookSet(look: LookSettings) {
+    return invoke<void>("look_set", { look });
+  },
+  /** An empty id: kept as a new theme. Comes back with its id. */
+  themeSave(theme: Theme) {
+    return invoke<Theme>("theme_save", { theme });
+  },
+  themeDelete(id: string) {
+    return invoke<void>("theme_delete", { id });
+  },
+  /** From a file, always as a new theme. */
+  themeImport(path: string) {
+    return invoke<Theme>("theme_import", { path });
+  },
+  themeExport(id: string, path: string) {
+    return invoke<void>("theme_export", { id, path });
   },
   samplerGet() {
     return invoke<SamplerView>("sampler_get");

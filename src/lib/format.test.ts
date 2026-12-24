@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatPoint, parseTime, tracksLabel } from "./format.ts";
+import { formatClock, formatPoint, parseTime, tracksLabel } from "./format.ts";
 
 test("points are shown and read back to the millisecond", () => {
   assert.equal(formatPoint(83.4567), "1:23.457");
@@ -21,4 +21,14 @@ test("times are read the way people type them", () => {
 test("track counts read right in Russian", () => {
   const cases: [number, string][] = [[1, "1 трек"], [2, "2 трека"], [5, "5 треков"], [11, "11 треков"], [12, "12 треков"], [21, "21 трек"], [22, "22 трека"], [111, "111 треков"], [0, "0 треков"]];
   for (const [n, s] of cases) assert.equal(tracksLabel(n), s);
+});
+
+test("the clock: 24 or 12 hours whatever the system does", () => {
+  const night = new Date(2026, 0, 1, 0, 5);
+  const day = new Date(2026, 0, 1, 15, 7);
+  assert.equal(formatClock(night, "24"), "00:05");
+  assert.equal(formatClock(day, "24"), "15:07");
+  assert.match(formatClock(night, "12"), /12:05/);
+  assert.match(formatClock(day, "12"), /0?3:07/);
+  assert.equal(formatClock(day, "system"), day.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 });

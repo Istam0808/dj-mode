@@ -15,6 +15,7 @@ mod karaoke;
 mod library;
 mod link;
 mod lists;
+mod look;
 mod lyrics;
 mod mixplan;
 mod net;
@@ -154,6 +155,8 @@ pub fn run() {
             std::fs::create_dir_all(&cache)?;
 
             let settings = settings::load(&data);
+            // Before anything slow: the window is there at once.
+            look::open_main(app.handle(), &settings.look.cleaned())?;
             let mut automix = automix::Runtime::default();
             automix.automix.settings = settings.automix.cleaned();
             let db = db::Db::open(&data);
@@ -337,6 +340,12 @@ pub fn run() {
             sampler::sampler_action,
             presets::fx_presets,
             presets::set_fx_presets,
+            look::look_get,
+            look::look_set,
+            look::theme_save,
+            look::theme_delete,
+            look::theme_import,
+            look::theme_export,
             recorder::record_start,
             broadcast::broadcast_start,
             broadcast::broadcast_stop,
@@ -404,4 +413,22 @@ pub fn run() {
                 remote::shutdown(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// Releases are signed with the hardened runtime: there macOS refuses a
+    /// device without asking, unless the bundle has both its entitlement
+    /// and the words for the question.
+    #[test]
+    fn the_mac_app_may_ask_for_the_microphone_and_the_camera() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["bundle"]["macOS"]["entitlements"], "Entitlements.plist");
+        let read = |b: &[u8]| plist::from_bytes::<plist::Dictionary>(b).unwrap();
+        let (may, info) = (read(include_bytes!("../Entitlements.plist")), read(include_bytes!("../Info.plist")));
+        for (device, words) in [("audio-input", "NSMicrophoneUsageDescription"), ("camera", "NSCameraUsageDescription")] {
+            assert_eq!(may.get(&format!("com.apple.security.device.{device}")).and_then(|v| v.as_boolean()), Some(true), "{device}");
+            assert!(info.get(words).and_then(|v| v.as_string()).is_some_and(|s| s.contains(|c| matches!(c, 'а'..='я'))), "{words}: in the language of the app");
+        }
+    }
 }

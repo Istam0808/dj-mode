@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { fileStamp, formatBytes, formatDuration, formatTime } from "../lib/format";
+import { fileStamp, formatBytes, formatClock, formatDuration, formatTime } from "../lib/format";
+import { inUse, shows } from "../lib/look";
+import { useSchedule } from "../lib/schedule";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import { VideoButton } from "../video/VideoPanel";
 import { UpdateButton } from "./UpdateBanner";
@@ -118,12 +120,13 @@ function CastButton() {
 }
 
 function Clock() {
+  const mode = useStore((s) => s.look.clock);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(t);
   }, []);
-  return <span className="clock">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>;
+  return <span className="clock">{formatClock(now, mode)}</span>;
 }
 
 /** Sandbox: a button, and while it is on, what the audience hears. */
@@ -196,6 +199,13 @@ export function TopBar() {
   const rate = useStore((s) => s.status?.sampleRate ?? 0);
   const xruns = useStore((s) => s.status?.xruns ?? 0);
   const pct = Math.min(100, Math.round(cpu * 100));
+  // In «Просто» each of these comes only while it is on.
+  const layout = useStore((s) => s.look.layout);
+  const sandbox = useStore((s) => shows(s.look.layout, "sandbox", inUse.sandbox(s.status)));
+  const cast = useStore((s) => shows(s.look.layout, "cast", inUse.cast(s.cast)));
+  const midi = useStore((s) => shows(s.look.layout, "midi", inUse.midi(s.midiDevices)));
+  const decks = useStore((s) => shows(s.look.layout, "decks", inUse.decks(s.fourDecks)));
+  const schedule = useSchedule((s) => shows(layout, "schedule", inUse.schedule(s.view)));
   return (
     <header className="topbar">
       <div className="logo">
@@ -206,7 +216,7 @@ export function TopBar() {
       <div className="topbar-mid">
         {!running && <span className="warn">Нет звука: {error ?? "аудиоустройство не открыто"}</span>}
         {running && error && <span className="warn">{error}</span>}
-        {running && !error && <SandboxBar />}
+        {running && !error && sandbox && <SandboxBar />}
       </div>
       <div className="topbar-right">
         {running && (
@@ -217,21 +227,21 @@ export function TopBar() {
         <span className="cpu" title="Загрузка аудиопотока">
           CPU
           <span className="cpu-bar">
-            <span style={{ width: `${pct}%`, background: pct > 70 ? "#ff4d5e" : pct > 40 ? "#ffc23d" : "#3ee08f" }} />
+            <span style={{ width: `${pct}%`, background: pct > 70 ? "var(--red)" : pct > 40 ? "var(--yellow)" : "var(--green)" }} />
           </span>
         </span>
         <UpdateButton />
         <RecButton />
-        <CastButton />
-        <ScheduleButton />
+        {cast && <CastButton />}
+        {schedule && <ScheduleButton />}
         <VideoButton />
-        <DecksSwitch />
+        {decks && <DecksSwitch />}
         <Clock />
-        <MidiButton />
+        {midi && <MidiButton />}
         <button className="icon-btn" title="Клавиатура" onClick={() => useStore.setState({ helpOpen: true })}>
           ?
         </button>
-        <button className="icon-btn" title="Настройки звука и записи" onClick={() => useStore.setState({ settingsOpen: true })}>
+        <button className="icon-btn" title="Настройки" onClick={() => useStore.setState({ settingsOpen: true })}>
           ⚙
         </button>
       </div>

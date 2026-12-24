@@ -1,6 +1,7 @@
 // The sampler panel: a bank of 8 pads beside the music browser.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { inUse, shows } from "../lib/look";
 import {
   chooseFile,
   emptyPadHelp,
@@ -17,7 +18,7 @@ import type { BankView, SamplerSnapshot } from "../lib/types";
 import { Knob } from "./Knob";
 import { SampleEditor } from "./SampleEditor";
 
-const SAMPLER_COLOR = "#b48cff";
+const SAMPLER_COLOR = "var(--sampler)";
 
 /** Close a popup on any pointer press outside `box`. */
 function useOutside(open: boolean, box: React.RefObject<HTMLElement | null>, close: () => void) {
@@ -38,7 +39,10 @@ export function Sampler() {
   const setSamplerUi = useStore((s) => s.setSamplerUi);
   const dragging = useStore((s) => s.drag != null);
   const [edit, setEdit] = useState<number | null>(null);
+  const recording = ui.arm != null || sampler?.recording != null;
+  const shown = useStore((s) => shows(s.look.layout, "sampler", inUse.sampler(s.status?.sampler, recording, edit != null)));
 
+  if (!shown) return null;
   if (!sampler) return <section className="sampler" aria-label="Сэмплер" />;
   const index = sampler.active;
   const bank = sampler.banks[index];
