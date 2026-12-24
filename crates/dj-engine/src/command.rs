@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::ColorFx;
 use crate::fx::FxKind;
 use crate::sampler::SamplerCmd;
+use crate::scratch::ScratchRun;
 use crate::track::{Beatgrid, Track};
 use crate::{HOT_CUES, SAVED_LOOPS};
 
@@ -42,6 +43,8 @@ pub enum Command {
     /// Copy this many beats of the master, from the next beat, into the
     /// ring buffer, then let it go (`None`: stop early).
     Capture(Option<(rtrb::Producer<f32>, f64)>),
+    /// Put deck `from`'s track on deck `to`: same place, same tempo, in sync.
+    CloneDeck { from: usize, to: usize },
 }
 
 /// A track's stored cue points, in seconds.
@@ -162,6 +165,21 @@ pub enum DeckCmd {
     ScratchTouch(bool),
     /// Platter movement while touched, in seconds of audio.
     ScratchMove(f64),
+    /// Play a scratch pattern: once, or over and over until its
+    /// `ScratchEnd`. The track carries on underneath, so afterwards it is
+    /// where it would have been. (Boxed: a pattern is big; the box is freed
+    /// off the audio thread.)
+    ScratchPlay(Box<ScratchRun>),
+    /// Let go of the scratch with this id: it finishes the pass it is in.
+    ScratchEnd(u32),
+    /// Stop the scratch now.
+    ScratchStop,
+    /// No sound while the record moves backwards (by hand, by a pattern or
+    /// under timecode; the Backspin effect stays as it is).
+    SetNoReverse(bool),
+    /// Keep the beat: after a hand scratch the deck is in phase again; with
+    /// sync on, a new tempo takes the leader along and a nudge ends in phase.
+    SetBeatHold(bool),
     SetVolume(f32),
     SetGainDb(f32),
     /// EQ band 0 = low, 1 = mid, 2 = high; knob -1 (kill) … 0 … +1.

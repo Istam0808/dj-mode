@@ -11,7 +11,7 @@ use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::common::Tier;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{well_known::*, FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSourceStream, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
 
@@ -82,12 +82,39 @@ pub fn decode_mono_with(
     cancelled: &dyn Fn() -> bool,
     f: &mut dyn FnMut(u32, &[f32]),
 ) -> Result<(), DecodeError> {
-    let mut src = Decoder::open(path)?;
+    stream(&mut Decoder::open(path)?, true, cancelled, &mut |rate, samples| {
+        f(rate, samples);
+        Ok(())
+    })
+}
+
+/// Decode `path` and hand its sound to `sink` (the sample rate, interleaved
+/// stereo) a piece at a time, as it decodes: a mix of many hours goes from
+/// file to file without being in memory. An error of `sink` ends it, as
+/// [`DecodeError::Io`]; and so does one of the disk it is read from: what is
+/// made here must not pass for all of it. Gives the length the file states,
+/// if it does: one cut short has less sound than that.
+pub fn stream_file(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(u32, &[f32]) -> std::io::Result<()>,
+) -> Result<Option<f64>, DecodeError> {
+    let mut src = Decoder { all_or_error: true, ..Decoder::open(path)? };
+    stream(&mut src, false, cancelled, sink)?;
+    Ok(src.stated_secs())
+}
+
+fn stream(
+    src: &mut Decoder,
+    mono: bool,
+    cancelled: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(u32, &[f32]) -> std::io::Result<()>,
+) -> Result<(), DecodeError> {
     let mut buf = Vec::new();
     let mut any = false;
-    while src.next(&mut buf, true, cancelled)? {
+    while src.next(&mut buf, mono, cancelled)? {
         if !buf.is_empty() && src.sample_rate != 0 {
-            f(src.sample_rate, &buf);
+            sink(src.sample_rate, &buf)?;
             any = true;
         }
         buf.clear();
@@ -287,12 +314,17 @@ struct Decoder {
     packets: u32,
     /// Something decoded already: a later error just ends the file.
     any: bool,
+    /// But not one of the disk: that is reported (see [`stream_file`]).
+    all_or_error: bool,
     path: PathBuf,
 }
 
 impl Decoder {
     fn open(path: &Path) -> Result<Decoder, DecodeError> {
-        let format = probe(path)?;
+        Self::over(probe(path)?, path)
+    }
+
+    fn over(format: Box<dyn FormatReader>, path: &Path) -> Result<Decoder, DecodeError> {
         let track = format
             .default_track(TrackType::Audio)
             .ok_or(DecodeError::NoAudio)?;
@@ -339,8 +371,16 @@ impl Decoder {
             tmp: Vec::new(),
             packets: 0,
             any: false,
+            all_or_error: false,
             path: path.to_path_buf(),
         })
+    }
+
+    /// The length the file states, seconds: not one guessed from the size of
+    /// its first packets, which is all a bare MP3 or AAC stream has.
+    fn stated_secs(&self) -> Option<f64> {
+        let guessed = matches!(self.format.format_info().format, FORMAT_ID_MP1 | FORMAT_ID_MP2 | FORMAT_ID_MP3 | FORMAT_ID_ADTS);
+        self.num_frames.filter(|_| !guessed && self.sample_rate != 0).map(|n| n as f64 / self.sample_rate as f64)
     }
 
     /// Decode the next packet of the track onto `out` (stereo, or mono when
@@ -409,6 +449,10 @@ impl Decoder {
         if !self.any {
             return Err(DecodeError::Format(e.to_string()));
         }
+        let e = match e {
+            SymError::IoError(e) if self.all_or_error && e.kind() != std::io::ErrorKind::UnexpectedEof => return Err(e.into()),
+            e => e,
+        };
         log::warn!("decode stopped early in {}: {e}", self.path.display());
         Ok(false)
     }
@@ -640,6 +684,80 @@ mod tests {
         assert_eq!(t.frames(), t.ready());
         assert!(t.frames() < 480_000);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_streams_as_it_decodes() {
+        let path = wav("stream", 44100, 6.0);
+        let whole = decode_file(&path).unwrap();
+        let (mut got, mut pieces, mut rates) = (Vec::new(), 0, Vec::new());
+        stream_file(&path, &|| false, &mut |rate, s| {
+            got.extend_from_slice(s);
+            pieces += 1;
+            rates.push(rate);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, whole.to_vec());
+        assert!(pieces > 20, "in {pieces} pieces");
+        assert!(rates.iter().all(|&r| r == 44100));
+
+        // Stopped from outside, and by the one who takes the sound.
+        assert!(matches!(stream_file(&path, &|| true, &mut |_, _| Ok(())), Err(DecodeError::Cancelled)));
+        let mut calls = 0;
+        let full = stream_file(&path, &|| false, &mut |_, _| {
+            calls += 1;
+            Err(std::io::Error::other("disk full"))
+        });
+        assert!(matches!(&full, Err(DecodeError::Io(e)) if e.to_string() == "disk full"), "{full:?}");
+        assert_eq!(calls, 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// A file on a disk that gives up after `left` bytes.
+    struct Failing(File, usize);
+
+    impl Read for Failing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.1);
+            if n == 0 {
+                return Err(std::io::Error::other("disk is gone"));
+            }
+            let n = self.0.read(&mut buf[..n])?;
+            self.1 -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_disk_that_fails_is_not_the_end_of_a_mix() {
+        for (format, name) in [(Format::Wav, "mix.wav"), (Format::Flac, "mix.flac")] {
+            let dir = std::env::temp_dir().join(format!("djmode-disk-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            let mut w = create(&path, format, 16, 44100).unwrap();
+            w.write(&(0..44100 * 20).map(|i| (i as f32 * 0.01).sin() * 0.5).collect::<Vec<_>>()).unwrap();
+            w.finish().unwrap();
+            let size = std::fs::metadata(&path).unwrap().len() as usize;
+            let read = |left: usize, all_or_error: bool| {
+                let source = ReadOnlySource::new(Failing(File::open(&path).unwrap(), left));
+                let mut hint = Hint::new();
+                hint.with_extension(name.rsplit('.').next().unwrap());
+                let stream_of = MediaSourceStream::new(Box::new(source), Default::default());
+                let format = symphonia::default::get_probe().probe(&hint, stream_of, FormatOptions::default(), MetadataOptions::default()).unwrap();
+                let mut src = Decoder { all_or_error, ..Decoder::over(format, &path).unwrap() };
+                let mut frames = 0;
+                (stream(&mut src, false, &|| false, &mut |_, s| { frames += s.len() / 2; Ok(()) }), frames)
+            };
+            let (end, frames) = read(size * 2 / 5, true);
+            assert!(matches!(&end, Err(DecodeError::Io(e)) if e.to_string() == "disk is gone"), "{name}: {end:?}");
+            assert!(frames > 100_000 && frames < 300_000, "{name}: {frames}");
+            // A deck and the analysis make do with what there is.
+            let (end, played) = read(size * 2 / 5, false);
+            assert!(end.is_ok() && played == frames, "{name}: {end:?}");
+            assert_eq!(read(size * 2, true).1, 441_000, "{name}: all of it");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

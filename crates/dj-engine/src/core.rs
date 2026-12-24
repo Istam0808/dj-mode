@@ -20,6 +20,7 @@ pub(crate) enum Garbage {
     Stems(#[allow(dead_code)] Arc<Stems>),
     Grid(#[allow(dead_code)] Box<crate::track::Beatgrid>),
     Censor(#[allow(dead_code)] Arc<crate::command::Censor>),
+    Scratch(#[allow(dead_code)] Box<crate::scratch::ScratchRun>),
 }
 
 /// Internal processing block, in frames.
@@ -217,12 +218,31 @@ impl Core {
                         let _ = self.garbage.push(Garbage::Grid(b));
                     }
                 }
+                Command::Deck(i, DeckCmd::ScratchPlay(run)) if i < self.decks.len() => {
+                    self.decks[i].scratch_play(&run);
+                    let _ = self.garbage.push(Garbage::Scratch(run));
+                }
+                Command::CloneDeck { from, to } => self.clone_deck(from, to),
                 Command::Deck(i, c) if i < self.decks.len() => {
                     let engage_sync = matches!(c, DeckCmd::SetSync(true));
                     let starts = matches!(c, DeckCmd::Play | DeckCmd::TogglePlay | DeckCmd::CueDown);
                     let was_playing = self.decks[i].playing;
-                    if let Some(old) = self.decks[i].handle(c) {
-                        self.dispose(old);
+                    // Keeping the beat: a hand or a nudge let go of.
+                    let d = &self.decks[i];
+                    let nudged = matches!(c, DeckCmd::SetBend(b) if b == 0.0) && d.bent();
+                    let released = matches!(c, DeckCmd::ScratchTouch(false)) && d.holding_beat();
+                    let in_phase = d.beat_hold && d.sync && (nudged || released);
+                    let together = match c {
+                        DeckCmd::SetTempo(t) if d.beat_hold && d.sync => self.move_together(i, t),
+                        _ => false,
+                    };
+                    if !together {
+                        if let Some(old) = self.decks[i].handle(c) {
+                            self.dispose(old);
+                        }
+                    }
+                    if in_phase && self.decks[i].playing {
+                        self.sync_deck(i, true);
                     }
                     let started = starts && !was_playing && self.decks[i].playing;
                     if self.decks[i].sync && (engage_sync || started) {
@@ -374,17 +394,55 @@ impl Core {
         let m = Self::multiplier(fbpm, lbpm);
         self.decks[i].tempo = lbpm * m / fbpm - 1.0;
         if align && self.decks[l].playing {
-            let lg = self.decks[l].grid.expect("leader has a grid");
-            let lb = lg.beat_at(self.decks[l].pos_secs()) * m;
-            let fb = fg.beat_at(self.decks[i].pos_secs());
-            let mut d = lb.rem_euclid(1.0) - fb.rem_euclid(1.0);
-            if d > 0.5 {
-                d -= 1.0;
-            } else if d < -0.5 {
-                d += 1.0;
-            }
+            let (Some(lb), Some(fb)) = (self.decks[l].beat(), self.decks[i].beat()) else { return };
+            let d = lb * m - fb;
             let len = fg.beat_len_at(self.decks[i].pos_secs());
-            self.decks[i].shift_secs(d * len);
+            self.decks[i].shift_secs((d - d.round()) * len);
+        }
+    }
+
+    /// A new tempo on synced deck `i`, keeping it synced: its leader moves
+    /// to match. `false`: that cannot be done, nothing was touched.
+    fn move_together(&mut self, i: usize, t: f64) -> bool {
+        let Some(l) = self.leader_for(i) else { return false };
+        let (leader, deck) = (&self.decks[l], &self.decks[i]);
+        if leader.sync || leader.on_timecode() || deck.on_timecode() {
+            return false;
+        }
+        let (Some(lbpm), Some(local), Some(fbpm)) = (leader.effective_bpm(), leader.local_bpm(), deck.local_bpm()) else {
+            return false;
+        };
+        let m = Self::multiplier(fbpm, lbpm);
+        let bpm = fbpm * (1.0 + t) / m;
+        let tempo = bpm / local - 1.0;
+        // Out of reach, or so far that the decks would pair up otherwise.
+        if !(-0.5..=1.0).contains(&tempo) || Self::multiplier(fbpm, bpm) != m {
+            return false;
+        }
+        self.decks[l].tempo = tempo;
+        self.decks[i].tempo = t;
+        true
+    }
+
+    /// Put deck `from`'s track on deck `to`: same place, same tempo, in sync.
+    fn clone_deck(&mut self, from: usize, to: usize) {
+        if from == to || from.max(to) >= self.decks.len() || !self.decks[from].has_track() {
+            return;
+        }
+        let (a, b) = self.decks.split_at_mut(from.max(to));
+        let (o, d) = if from < to { (&a[from], &mut b[0]) } else { (&b[0], &mut a[to]) };
+        if let Some(old) = d.copy_of(o) {
+            self.dispose(old);
+        }
+        // With a third deck playing, sync might follow that one, at another
+        // tempo: then the copy keeps the tempo and does without.
+        let tempo = self.decks[to].tempo;
+        if self.decks[to].sync {
+            self.sync_deck(to, false);
+            if (self.decks[to].tempo - tempo).abs() > 1e-6 {
+                self.decks[to].sync = false;
+            }
+            self.decks[to].tempo = tempo;
         }
     }
 
@@ -455,6 +513,7 @@ impl Core {
                 Some(ColorFx::Pitch) => deck.set_mix_transport(None, -12.0 * a as f64),
                 _ => deck.set_mix_transport(None, 0.0),
             }
+            deck.set_reference(tempo.map(|t| (t.beat, t.step)));
             deck.render_with(buf, (route == Some(i)).then_some(&*sampled));
             let (mut pl, mut pr) = self.peaks[i];
             for f in buf.chunks_exact(2) {
@@ -1293,6 +1352,387 @@ mod tests {
         let snap = c.shared.snapshot();
         assert_eq!(snap.decks[0].timecode, None);
         assert!((snap.decks[0].tempo - 0.06).abs() < 0.001);
+    }
+
+    fn beat_of(c: &Core, i: usize) -> f64 {
+        c.decks[i].grid.unwrap().beat_at(c.decks[i].pos_secs())
+    }
+
+    /// Seconds between the beats of two decks, given beats per second.
+    fn phase_apart(c: &Core, a: usize, b: usize, per_sec: f64) -> f64 {
+        let d = (beat_of(c, a) - beat_of(c, b)).rem_euclid(1.0);
+        d.min(1.0 - d) / per_sec
+    }
+
+    fn run_blocks(c: &mut Core, blocks: usize) {
+        let mut out = vec![0.0; 1024];
+        (0..blocks).for_each(|_| c.process(&mut out));
+    }
+
+    fn send(tx: &mut rtrb::Producer<Command>, deck: usize, cmds: impl IntoIterator<Item = DeckCmd>) {
+        cmds.into_iter().for_each(|x| tx.push(Command::Deck(deck, x)).ok().unwrap());
+    }
+
+    fn scratch(id: u32, travel: f64) -> DeckCmd {
+        use crate::scratch::{Curve, Pattern, ScratchRun, Stroke};
+        let there = Stroke { beats: 0.5, travel, curve: Curve::Even };
+        let pattern = Pattern::new(&[there, Stroke { travel: -travel, ..there }], &[]).unwrap();
+        DeckCmd::ScratchPlay(Box::new(ScratchRun { id, pattern, over: false, quantize: true }))
+    }
+
+    #[test]
+    fn a_paused_deck_is_scratched_in_time_with_the_playing_one() {
+        let (mut c, mut tx, mut g) = core();
+        load(&mut tx, 0, 120.0);
+        load(&mut tx, 1, 90.0);
+        send(&mut tx, 0, [DeckCmd::SetTempo(0.25), DeckCmd::Seek(1.1), DeckCmd::Play]);
+        send(&mut tx, 1, [DeckCmd::Seek(5.0)]);
+        run_blocks(&mut c, 3);
+        while g.pop().is_ok() {}
+        send(&mut tx, 1, [scratch(3, 0.5)]);
+        run_blocks(&mut c, 1);
+        assert!(matches!(g.pop(), Ok(Garbage::Scratch(_))), "the box goes out to be freed");
+        let snap = c.shared.snapshot().decks[1].clone();
+        let waiting = snap.scratch.expect("a scratch");
+        assert_eq!((waiting.id, waiting.beat, waiting.over), (3, None, false));
+        run_blocks(&mut c, 60);
+        for _ in 0..200 {
+            run_blocks(&mut c, 1);
+            let d = c.shared.snapshot().decks[1].clone();
+            let s = d.scratch.expect("held: it goes round");
+            let off = (s.beat.unwrap() - beat_of(&c, 0)).rem_euclid(1.0);
+            assert!(off.min(1.0 - off) < 1e-6, "off the beat by {off}");
+            // Half a beat of record in half a beat: the deck's own speed.
+            assert!((s.rate.abs() - 1.0).abs() < 1e-6, "{}", s.rate);
+            assert!(!d.playing && d.position == 5.0 && d.rate == 0.0, "the deck itself stands");
+            // Half a beat at 150 BPM.
+            assert!((5.0..=5.2 + 1e-6).contains(&s.position), "{}", s.position);
+        }
+        send(&mut tx, 1, [DeckCmd::ScratchEnd(3)]);
+        run_blocks(&mut c, 45);
+        assert_eq!(c.shared.snapshot().decks[1].scratch, None);
+    }
+
+    #[test]
+    fn the_window_is_told_of_the_helpers() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        send(&mut tx, 0, [DeckCmd::SetNoReverse(true), DeckCmd::SetBeatHold(true)]);
+        run_blocks(&mut c, 1);
+        let json = serde_json::to_value(&c.shared.snapshot().decks[0]).unwrap();
+        assert_eq!((&json["noReverse"], &json["beatHold"], &json["scratch"]), (&true.into(), &true.into(), &serde_json::Value::Null));
+        // (Three tenths of a beat in: it waits for the next one.)
+        send(&mut tx, 0, [DeckCmd::Seek(0.15), DeckCmd::Play, scratch(7, 0.5)]);
+        run_blocks(&mut c, 1);
+        let json = serde_json::to_value(&c.shared.snapshot().decks[0]).unwrap();
+        assert_eq!(json["scratch"]["id"], 7);
+        assert!(json["scratch"]["beat"].is_null() && json["scratch"]["position"].is_number());
+    }
+
+    #[test]
+    fn a_synced_deck_that_keeps_the_beat_takes_its_leader_along() {
+        // The second pair syncs at half the leader's tempo.
+        for (lead, bpm) in [(124.0, 120.0), (174.0, 88.0)] {
+            let (mut c, mut tx, _g) = core();
+            load(&mut tx, 0, lead);
+            load(&mut tx, 1, bpm);
+            send(&mut tx, 0, [DeckCmd::Seek(0.7), DeckCmd::Play]);
+            send(&mut tx, 1, [DeckCmd::SetBeatHold(true), DeckCmd::Play, DeckCmd::SetSync(true)]);
+            run_blocks(&mut c, 20);
+            let m = Core::multiplier(bpm, lead);
+            let half_beats = |c: &Core| {
+                let d = (beat_of(c, 0) * m - beat_of(c, 1)).rem_euclid(1.0);
+                d.min(1.0 - d) * 60.0 / bpm
+            };
+            assert!(half_beats(&c) < 0.001, "in phase to begin with");
+            send(&mut tx, 1, [DeckCmd::SetTempo(0.08)]);
+            // Ten seconds.
+            for _ in 0..937 {
+                run_blocks(&mut c, 1);
+                let (a, b) = (c.decks[0].effective_bpm().unwrap(), c.decks[1].effective_bpm().unwrap());
+                assert!((a * m - b).abs() < 1e-9 && (b - bpm * 1.08).abs() < 1e-9, "{a} and {b}");
+                assert!(half_beats(&c) < 0.001, "{} s apart", half_beats(&c));
+            }
+            assert!(c.decks[1].sync && !c.decks[0].sync);
+        }
+    }
+
+    #[test]
+    fn a_tempo_the_leader_cannot_follow_ends_sync_as_ever() {
+        let after = |setup: &[(usize, DeckCmd)], tempo: f64| {
+            let (mut c, mut tx, _g) = core();
+            load(&mut tx, 0, 124.0);
+            load(&mut tx, 1, 120.0);
+            send(&mut tx, 0, [DeckCmd::Play]);
+            send(&mut tx, 1, [DeckCmd::SetBeatHold(true), DeckCmd::Play, DeckCmd::SetSync(true)]);
+            for (i, x) in setup {
+                send(&mut tx, *i, [x.clone()]);
+            }
+            run_blocks(&mut c, 10);
+            send(&mut tx, 1, [DeckCmd::SetTempo(tempo)]);
+            run_blocks(&mut c, 1);
+            (c.decks[1].sync, c.decks[0].tempo, c.decks[1].tempo)
+        };
+        let (sync, lead, own) = after(&[], 0.1);
+        assert!(sync && (lead - (132.0 / 124.0 - 1.0)).abs() < 1e-9 && (own - 0.1).abs() < 1e-9);
+        assert_eq!(after(&[], 1.9), (false, 0.0, 1.9), "over the leader's reach");
+        assert_eq!(after(&[], -0.6), (false, 0.0, -0.6), "under it");
+        assert_eq!(after(&[(1, DeckCmd::SetBeatHold(false))], 0.1), (false, 0.0, 0.1), "without the helper");
+        assert!(!after(&[(0, DeckCmd::SetSync(true))], 0.1).0, "the leader follows itself");
+        // The helper does not switch sync on.
+        assert!(!after(&[(1, DeckCmd::SetSync(false))], 0.1).0);
+        // A leader on timecode has its tempo from the record.
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 124.0);
+        load(&mut tx, 1, 120.0);
+        c.shared.decks[0].timecode.set(1.0);
+        send(&mut tx, 1, [DeckCmd::SetBeatHold(true), DeckCmd::Play, DeckCmd::SetSync(true)]);
+        run_blocks(&mut c, 10);
+        send(&mut tx, 1, [DeckCmd::SetTempo(0.1)]);
+        run_blocks(&mut c, 1);
+        assert!(!c.decks[1].sync && c.decks[0].tempo.abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_hand_or_a_nudge_ends_in_phase_with_the_leader() {
+        let after = |hold: bool, cmds: [DeckCmd; 2], end: DeckCmd| {
+            let (mut c, mut tx, _g) = core();
+            load(&mut tx, 0, 124.0);
+            load(&mut tx, 1, 120.0);
+            send(&mut tx, 0, [DeckCmd::Play]);
+            send(&mut tx, 1, [DeckCmd::SetBeatHold(hold), DeckCmd::Seek(3.3), DeckCmd::Play, DeckCmd::SetSync(true)]);
+            run_blocks(&mut c, 40);
+            send(&mut tx, 1, cmds);
+            run_blocks(&mut c, 47);
+            send(&mut tx, 1, [end]);
+            run_blocks(&mut c, 5);
+            assert!(c.decks[1].sync);
+            phase_apart(&c, 0, 1, 124.0 / 60.0)
+        };
+        let hand = || [DeckCmd::ScratchTouch(true), DeckCmd::ScratchMove(0.21)];
+        let nudge = || [DeckCmd::SetBend(0.02), DeckCmd::SetBend(0.17)];
+        assert!(after(true, hand(), DeckCmd::ScratchTouch(false)) < 0.001);
+        assert!(after(true, nudge(), DeckCmd::SetBend(0.0)) < 0.001);
+        assert!(after(false, hand(), DeckCmd::ScratchTouch(false)) > 0.01);
+        assert!(after(false, nudge(), DeckCmd::SetBend(0.0)) > 0.01);
+    }
+
+    #[test]
+    fn a_hand_or_a_nudge_in_a_loop_ends_in_phase_and_in_the_loop() {
+        // How far apart the beats are, in a loop of `lap` beats: what it is
+        // off by whole laps cannot be heard.
+        let apart = |c: &Core, lap: f64| {
+            let d = (beat_of(c, 0) - beat_of(c, 1)).rem_euclid(lap.min(1.0));
+            d.min(lap.min(1.0) - d) * 60.0 / 124.0
+        };
+        let hand = |by: f64| ([DeckCmd::ScratchTouch(true), DeckCmd::ScratchMove(by)], DeckCmd::ScratchTouch(false));
+        let nudge = |by: f64| ([DeckCmd::SetBend(by), DeckCmd::SetBend(by)], DeckCmd::SetBend(0.0));
+        let start = |what: &str, lap: f64| match what {
+            "loop" => DeckCmd::AutoLoop(lap),
+            "roll" => DeckCmd::LoopRoll(lap),
+            _ => DeckCmd::Slice(5, lap),
+        };
+        for what in ["loop", "roll", "slice"] {
+            for lap in [0.25, 0.5, 1.0, 4.0] {
+                for slip in [false, true] {
+                    for k in 0..24 {
+                        let (cmds, end) = match k % 4 {
+                            0 => nudge(0.1),
+                            1 => nudge(-0.1),
+                            2 => hand(0.13),
+                            _ => hand(-0.21),
+                        };
+                        let case = format!("{what} of {lap}, slip {slip}, try {k}");
+                        let (mut c, mut tx, _g) = core();
+                        load(&mut tx, 0, 124.0);
+                        load(&mut tx, 1, 120.0);
+                        send(&mut tx, 0, [DeckCmd::Play]);
+                        send(&mut tx, 1, [DeckCmd::SetBeatHold(true), DeckCmd::SetSlip(slip), DeckCmd::Seek(3.3), DeckCmd::Play, DeckCmd::SetSync(true)]);
+                        run_blocks(&mut c, 40 + k);
+                        send(&mut tx, 1, [start(what, lap)]);
+                        run_blocks(&mut c, 30 + 3 * k);
+                        assert!(apart(&c, lap) < 0.001, "{case}: {} s apart to begin with", apart(&c, lap));
+                        send(&mut tx, 1, cmds);
+                        run_blocks(&mut c, 47);
+                        send(&mut tx, 1, [end]);
+                        for _ in 0..60 {
+                            run_blocks(&mut c, 1);
+                            let ((a, b), p) = (c.decks[1].active_loop().unwrap(), c.decks[1].pos_secs() * 48000.0);
+                            assert!((a - 1.0..b).contains(&p), "{case}: at {p}, out of {a}..{b}");
+                            assert!(apart(&c, lap) < 0.001, "{case}: {} s apart", apart(&c, lap));
+                        }
+                        // And the track under a roll is in phase too.
+                        send(&mut tx, 1, [DeckCmd::LoopRollEnd]);
+                        run_blocks(&mut c, 1);
+                        assert!(what == "loop" || apart(&c, 1.0) < 0.001, "{case}, let go of: {} s apart", apart(&c, 1.0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_leader_in_a_short_loop_keeps_its_beat() {
+        // The last one is followed at half its tempo: every other beat of it.
+        for (what, lap, m) in [("loop", 0.5, 1.0), ("roll", 0.25, 1.0), ("half", 1.0, 0.5)] {
+            let start = || if what == "roll" { DeckCmd::LoopRoll(lap) } else { DeckCmd::AutoLoop(lap) };
+            for k in 0..12 {
+                let place = |nudged: bool| {
+                    let (mut c, mut tx, _g) = core();
+                    load(&mut tx, 0, 124.0);
+                    load(&mut tx, 1, 120.0 * m);
+                    send(&mut tx, 0, [DeckCmd::Play]);
+                    send(&mut tx, 1, [DeckCmd::SetBeatHold(true), DeckCmd::Play, DeckCmd::SetSync(true)]);
+                    run_blocks(&mut c, 20);
+                    send(&mut tx, 0, [start()]);
+                    run_blocks(&mut c, 40 + 5 * k);
+                    if nudged {
+                        send(&mut tx, 1, [DeckCmd::SetBend(0.1), DeckCmd::SetBend(0.0)]);
+                    }
+                    run_blocks(&mut c, 5);
+                    c.decks[1].pos_secs()
+                };
+                let moved = place(true) - place(false);
+                assert!(moved.abs() < 0.001, "{what}, try {k}: a deck in phase was moved by {moved} s");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clone_plays_the_same_from_the_same_place() {
+        let (mut c, mut tx, mut g) = core();
+        load(&mut tx, 1, 90.0);
+        run_blocks(&mut c, 1);
+        while g.pop().is_ok() {}
+        let tune: Vec<f32> = (0..48000 * 20).flat_map(|i| [(i as f32 * 0.03).sin() * 0.4; 2]).collect();
+        let t = Arc::new(Track::new(48000, tune));
+        let grid = Some(Box::new(Beatgrid::new(120.0, 0.1)));
+        send(&mut tx, 0, [
+            DeckCmd::Load(t.clone()),
+            DeckCmd::SetBeatgrid { track_id: t.id, grid, auto_cue: None },
+            DeckCmd::SetTempo(0.04),
+            DeckCmd::Seek(2.0),
+            DeckCmd::HotCue(2),
+            DeckCmd::Seek(3.3),
+            DeckCmd::Play,
+        ]);
+        send(&mut tx, 1, [DeckCmd::SetVolume(0.5), DeckCmd::SetPfl(true), DeckCmd::SetNoReverse(true)]);
+        run_blocks(&mut c, 30);
+        while g.pop().is_ok() {}
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        c.process(&mut vec![0.0; 512]);
+        assert!(matches!(g.pop(), Ok(Garbage::Track(_))), "the track it held goes out to be freed");
+        let (a, b) = (c.deck_bufs[0][0].abs(), c.deck_bufs[1][0].abs());
+        assert!(a > 0.1 && b < 0.01, "starts without a click: {b}, the other is at {a}");
+        let same = |c: &Core, from: usize| {
+            c.deck_bufs[0][from * 2..].iter().zip(&c.deck_bufs[1][from * 2..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        };
+        // Fades in, then plays the very same. (The channel's filters ring on
+        // for a moment from the silence before.)
+        for i in 0..400 {
+            assert!((c.decks[0].pos_secs() - c.decks[1].pos_secs()).abs() < 1e-9);
+            c.process(&mut vec![0.0; 512]);
+            assert!(i < 20 || same(&c, 0) < 1e-4, "block {i}: {}", same(&c, 0));
+        }
+        let snap = c.shared.snapshot();
+        let (a, b) = (&snap.decks[0], &snap.decks[1]);
+        assert_eq!((a.track_id, &a.hot_cues, a.bpm), (b.track_id, &b.hot_cues, b.bpm));
+        assert!(b.sync && !a.sync && b.playing && (a.tempo - b.tempo).abs() < 1e-9);
+        assert!(b.pfl && !a.pfl && b.no_reverse && !a.no_reverse && c.decks[1].volume == 0.5, "the channel stays its own");
+
+        // In a roll: from where the track itself is, without the roll.
+        send(&mut tx, 0, [DeckCmd::LoopRoll(0.25)]);
+        run_blocks(&mut c, 20);
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        run_blocks(&mut c, 1);
+        let snap = c.shared.snapshot();
+        let under = snap.decks[0].slip_position.unwrap();
+        assert!((snap.decks[1].position - under).abs() < 1e-6, "{} vs {under}", snap.decks[1].position);
+        assert!(snap.decks[1].loop_.is_none() && snap.decks[1].roll.is_none());
+        send(&mut tx, 0, [DeckCmd::LoopRollEnd]);
+        // In a loop: in the same one.
+        send(&mut tx, 0, [DeckCmd::AutoLoop(2.0)]);
+        run_blocks(&mut c, 20);
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        run_blocks(&mut c, 100);
+        assert_eq!(c.decks[0].active_loop(), c.decks[1].active_loop());
+        assert!(c.decks[0].active_loop().is_some() && (c.decks[0].pos_secs() - c.decks[1].pos_secs()).abs() < 1e-6);
+        // From a deck that stands: it stands too.
+        send(&mut tx, 0, [DeckCmd::Pause]);
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        run_blocks(&mut c, 1);
+        assert!(!c.decks[1].playing && !c.decks[1].sync && c.decks[0].pos_secs() == c.decks[1].pos_secs());
+
+        // Nothing to copy, itself, or no such deck: nothing happens.
+        for (from, to) in [(2, 1), (1, 1), (0, 9), (9, 0)] {
+            tx.push(Command::CloneDeck { from, to }).ok();
+        }
+        run_blocks(&mut c, 1);
+        assert!(c.decks[0].has_track() && c.decks[1].has_track());
+    }
+
+    #[test]
+    fn a_clone_keeps_its_tempo_beside_a_third_deck() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 100.0);
+        load(&mut tx, 2, 120.0);
+        send(&mut tx, 0, [DeckCmd::Play]);
+        send(&mut tx, 2, [DeckCmd::SetTempo(0.05), DeckCmd::Play]);
+        run_blocks(&mut c, 10);
+        tx.push(Command::CloneDeck { from: 2, to: 1 }).ok();
+        run_blocks(&mut c, 200);
+        assert!((c.decks[1].tempo - 0.05).abs() < 1e-9 && !c.decks[1].sync, "not pulled to deck A");
+        assert!((c.decks[1].pos_secs() - c.decks[2].pos_secs()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_clone_and_a_new_track_in_one_block_free_nothing_there() {
+        use crate::command::Censor;
+        let (mut c, mut tx, mut g) = core();
+        let track = |k: f32| Arc::new(Track::new(48000, (0..48000).flat_map(|i| [(i as f32 * k).sin() * 0.3; 2]).collect()));
+        let (a, b) = (track(0.05), track(0.02));
+        let stems = |t: &Track| Arc::new(crate::stems::separate(t, 2, &crate::stems::Job::default()).unwrap());
+        let quiet = |t: &Track| Some(Arc::new(Censor { track_id: t.id, zones: vec![(0.1, 0.2)], voice: true }));
+        let (pa, pb) = (stems(&a), stems(&b));
+        let gone = [Arc::downgrade(&pa), Arc::downgrade(&pb)];
+        let tracks = [Arc::downgrade(&a), Arc::downgrade(&b)];
+        send(&mut tx, 0, [DeckCmd::SetCensor(quiet(&a)), DeckCmd::Load(a), DeckCmd::SetStems(pa)]);
+        send(&mut tx, 1, [DeckCmd::SetCensor(quiet(&b)), DeckCmd::Load(b), DeckCmd::SetStems(pb)]);
+        run_blocks(&mut c, 1);
+        while g.pop().is_ok() {}
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        send(&mut tx, 1, [scratch(1, 0.5), DeckCmd::Unload]);
+        send(&mut tx, 0, [scratch(1, 0.5), DeckCmd::Unload]);
+        run_blocks(&mut c, 1);
+        assert!(gone.iter().all(|p| p.strong_count() > 0) && tracks.iter().all(|p| p.strong_count() > 0), "freed in the callback");
+        let mut boxes = 0;
+        while let Ok(x) = g.pop() {
+            boxes += matches!(x, Garbage::Scratch(_)) as usize;
+        }
+        assert_eq!(boxes, 2);
+        assert!(gone.iter().all(|p| p.strong_count() == 0) && tracks.iter().all(|p| p.strong_count() == 0));
+    }
+
+    #[test]
+    fn a_scratch_keeps_the_sandbox_off_and_stays_in_the_rehearsal() {
+        let (mut c, mut tx, _g) = sandbox_core();
+        sandbox_run(&mut c, 2);
+        send(&mut tx, 0, [scratch(1, 0.5), DeckCmd::SetNoReverse(true)]);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        sandbox_run(&mut c, 1);
+        assert!(c.shared.snapshot().sandbox.is_none(), "the audience hears the scratch");
+        send(&mut tx, 0, [DeckCmd::ScratchStop]);
+        sandbox_run(&mut c, 1);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        send(&mut tx, 0, [scratch(2, 0.5), DeckCmd::SetBeatHold(true)]);
+        sandbox_run(&mut c, 1);
+        let snap = c.shared.snapshot();
+        assert!(snap.sandbox.is_some() && snap.decks[0].scratch.is_some() && snap.decks[0].no_reverse);
+        assert!(snap.heard()[0].scratch.is_none());
+        tx.push(Command::Mixer(MixerCmd::Sandbox(false))).ok();
+        sandbox_run(&mut c, 1);
+        let d = c.shared.snapshot().decks[0].clone();
+        assert!(d.scratch.is_none() && d.no_reverse && d.beat_hold, "the helpers stay as the window has them");
     }
 
     #[test]

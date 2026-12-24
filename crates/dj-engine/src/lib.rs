@@ -29,6 +29,7 @@ pub mod meta;
 mod metronome;
 pub mod resample;
 pub mod sampler;
+pub mod scratch;
 pub mod serato;
 pub mod sounds;
 pub mod stems;
@@ -48,7 +49,8 @@ pub use color::ColorFx;
 pub use stream::{CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{Follow, PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
-pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop};
+pub use scratch::ScratchRun;
+pub use status::{DeckSnapshot, EngineSnapshot, LoopSnapshot, SamplerSnapshot, SandboxSnapshot, SavedLoop, ScratchSnapshot};
 pub use track::{Beatgrid, Pin, Track};
 
 /// Number of decks the engine mixes. The UI currently shows two.

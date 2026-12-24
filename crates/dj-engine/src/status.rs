@@ -86,6 +86,15 @@ pub(crate) struct DeckStatus {
     pub stems: AtomicBool,
     /// Each part's level, f32 bits.
     pub stem_gains: [AtomicU32; crate::stems::STEMS],
+    pub no_reverse: AtomicBool,
+    pub beat_hold: AtomicBool,
+    /// The scratch playing: its id (NaN: none), how far into the pattern
+    /// (NaN: waiting for the beat), where it reads the track and how fast.
+    pub scratch_id: AtomicF64,
+    pub scratch_beat: AtomicF64,
+    pub scratch_pos: AtomicF64,
+    pub scratch_rate: AtomicF64,
+    pub scratch_over: AtomicBool,
 }
 
 impl Default for DeckStatus {
@@ -124,6 +133,13 @@ impl Default for DeckStatus {
             timecode_level: AtomicU32::new(0),
             stems: AtomicBool::new(false),
             stem_gains: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
+            no_reverse: AtomicBool::new(false),
+            beat_hold: AtomicBool::new(false),
+            scratch_id: AtomicF64::new(f64::NAN),
+            scratch_beat: AtomicF64::new(f64::NAN),
+            scratch_pos: AtomicF64::new(f64::NAN),
+            scratch_rate: AtomicF64::new(0.0),
+            scratch_over: AtomicBool::new(false),
         }
     }
 }
@@ -218,6 +234,21 @@ pub struct SavedLoop {
     pub end: f64,
 }
 
+/// A scratch playing on a deck ([`crate::scratch`]). The deck's own
+/// `position` and `rate` stay those of the track underneath.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScratchSnapshot {
+    pub id: u32,
+    /// How far into the pattern, in beats; `None`: waiting for the beat.
+    pub beat: Option<f64>,
+    /// Where it reads the track (seconds), and how fast (1 = normal).
+    pub position: f64,
+    pub rate: f64,
+    /// The track is heard underneath.
+    pub over: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSnapshot {
@@ -267,6 +298,12 @@ pub struct DeckSnapshot {
     pub stems: bool,
     /// Each part's level (vocal, melody, bass, kick, hi-hat).
     pub stem_gains: [f32; crate::stems::STEMS],
+    /// No sound while the record moves backwards.
+    pub no_reverse: bool,
+    /// Back in phase after a hand scratch; with sync, both tempos move.
+    pub beat_hold: bool,
+    /// The scratch playing over the track, or waiting for the beat.
+    pub scratch: Option<ScratchSnapshot>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -321,6 +358,8 @@ impl EngineSnapshot {
                 d.playing = false;
                 d.out_gain = 0.0;
             }
+            // (A scratch is part of the rehearsal.)
+            d.scratch = None;
             d
         });
         std::borrow::Cow::Owned(decks.collect())
@@ -384,6 +423,15 @@ impl Shared {
                     timecode_level: f32::from_bits(d.timecode_level.load(Relaxed)),
                     stems: d.stems.load(Relaxed),
                     stem_gains: std::array::from_fn(|k| f32::from_bits(d.stem_gains[k].load(Relaxed))),
+                    no_reverse: d.no_reverse.load(Relaxed),
+                    beat_hold: d.beat_hold.load(Relaxed),
+                    scratch: opt(d.scratch_id.get()).map(|id| ScratchSnapshot {
+                        id: id as u32,
+                        beat: opt(d.scratch_beat.get()),
+                        position: d.scratch_pos.get(),
+                        rate: d.scratch_rate.get(),
+                        over: d.scratch_over.load(Relaxed),
+                    }),
                 }
             })
             .collect();

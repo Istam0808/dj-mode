@@ -197,6 +197,11 @@ impl Engine {
         self.send(Command::Deck(deck, cmd))
     }
 
+    /// Put deck `from`'s track on deck `to`: same place, same tempo, in sync.
+    pub fn clone_deck(&self, from: usize, to: usize) -> bool {
+        self.send(Command::CloneDeck { from, to })
+    }
+
     /// Restore a track's stored cue points on a deck, if it still holds it.
     pub fn restore_cues(&self, deck: usize, track_id: u64, cues: &CueSet) -> bool {
         cues.points().all(|point| self.deck(deck, DeckCmd::RestoreCue { track_id, point }))

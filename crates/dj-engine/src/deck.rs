@@ -10,6 +10,7 @@ use crate::dsp::{db_to_gain, eq_knob_gain, IsolatorEq};
 use crate::keylock::{self, read, KeyLock};
 use crate::fx::{Beat, FxKind, FxRack, FX_SLOTS};
 use crate::metronome::Metronome;
+use crate::scratch::{Clocks, Place, Scene, ScratchRun, Voice};
 use crate::status::DeckStatus;
 use crate::stems::{self, Gains, Source, Stems};
 use crate::track::{Beatgrid, Track};
@@ -26,6 +27,9 @@ const DEFAULT_BEAT: f64 = 0.5;
 /// Crossfade when the sound source changes: key lock switched on or off,
 /// or a jump while key lock is playing.
 const SOURCE_XFADE_SECS: f64 = 0.012;
+/// How quickly the sound goes as the record turns backwards, with
+/// "no reverse" on.
+const REVERSE_FADE_SECS: f64 = 0.002;
 
 fn tail_buffer(sr: f64) -> Vec<f32> {
     vec![0.0; ((SOURCE_XFADE_SECS * sr) as usize).max(1) * 2]
@@ -39,18 +43,34 @@ struct Ghost {
     /// The loop that was running when the action began: the ghost keeps
     /// cycling in it.
     lp: Option<(f64, f64)>,
+    /// As [`Deck::laps`], and the beats in that loop.
+    laps: f64,
+    lap: f64,
 }
 
 impl Ghost {
     fn advance(&mut self, d: f64, end: f64) {
-        let prev = self.pos;
-        self.pos += d;
-        if let Some((a, b)) = self.lp {
-            if prev < b && self.pos >= b {
-                self.pos = a + (self.pos - a) % (b - a);
+        let (pos, rounds) = go_round(self.pos, d, self.lp);
+        self.pos = pos.clamp(0.0, end);
+        self.laps += rounds * self.lap;
+    }
+}
+
+/// Where a playhead gets from `from` by moving `d` frames, going round in
+/// loop `lp` as it does when it plays there; and how many times it went round.
+fn go_round(from: f64, d: f64, lp: Option<(f64, f64)>) -> (f64, f64) {
+    let to = from + d;
+    match lp {
+        Some((a, b)) if from < b && (to >= b || (from >= a && to < a)) => {
+            let rounds = ((to - a) / (b - a)).floor();
+            match to - rounds * (b - a) {
+                // (Rounding must not leave it on the end: it would play on
+                // out of the loop.)
+                p if p >= b => (a, rounds + 1.0),
+                p => (p.max(a), rounds),
             }
         }
-        self.pos = self.pos.min(end);
+        _ => (to, 0.0),
     }
 }
 
@@ -104,6 +124,10 @@ pub(crate) struct Deck {
     loop_in: Option<f64>,
     loop_out: Option<f64>,
     loop_active: bool,
+    /// Beats gone by since the playhead came into the loop that its place
+    /// does not show: more with each time round. In a loop of half a beat
+    /// the grid alone would never get to the next one.
+    laps: f64,
     pub sync: bool,
     quantize: bool,
     /// Keep the pitch when the tempo changes.
@@ -153,6 +177,20 @@ pub(crate) struct Deck {
     scratch_vel: f64,
     scratch_smooth: f64,
 
+    /// The scratch patterns' own playhead.
+    voice: Voice,
+    /// The beat and step of the playing deck heard loudest, for a pattern on
+    /// a deck that has no beat of its own to go by.
+    reference: Option<(f64, f64)>,
+    /// No sound while the record moves backwards: whether it does, and how
+    /// loud the track is for it now.
+    no_reverse: bool,
+    rev_shut: bool,
+    rev_gain: f32,
+    /// Keep the beat, and where the track would be without the hand on it.
+    pub beat_hold: bool,
+    hold_ghost: Option<Ghost>,
+
     /// Speed of the previous output sample (frames per output sample).
     prev_v: f64,
 
@@ -199,6 +237,7 @@ impl Deck {
             loop_in: None,
             loop_out: None,
             loop_active: false,
+            laps: 0.0,
             sync: false,
             quantize: true,
             key_lock: false,
@@ -229,6 +268,13 @@ impl Deck {
             scratch_target: 0.0,
             scratch_vel: 0.0,
             scratch_smooth: 0.0,
+            voice: Voice::new(),
+            reference: None,
+            no_reverse: false,
+            rev_shut: false,
+            rev_gain: 1.0,
+            beat_hold: false,
+            hold_ghost: None,
             prev_v: 0.0,
             volume: 1.0,
             gain_db: 0.0,
@@ -262,6 +308,7 @@ impl Deck {
             self.tail_at = 0;
         }
         self.out_sr = sr;
+        self.voice.reset();
         self.xf_len = ((XFADE_SECS * sr) as usize).clamp(1, self.tail.len() / 2);
         self.scratch_smooth = 1.0 - (-1.0 / (SCRATCH_SMOOTH_SECS * sr)).exp();
         self.eq.set_sample_rate(sr);
@@ -310,15 +357,34 @@ impl Deck {
         self.local_bpm().map(|b| b * (1.0 + self.tempo))
     }
 
-    /// While the deck plays normally: where it is in its beat grid, and how
-    /// many beats a second it moves on (for the sampler to follow).
+    /// Where the deck is in its beat grid: counted on through a loop, and
+    /// under a roll or a slip action where the track itself is.
+    pub fn beat(&self) -> Option<f64> {
+        let (pos, laps) = self.slip_ghost.or(self.roll_ghost).map_or((self.pos, self.laps), |g| (g.pos, g.laps));
+        Some(self.grid.as_ref()?.beat_at(pos / self.track_sr()) + laps)
+    }
+
+    /// While the deck plays normally: the beat it is at, and how many beats
+    /// a second it moves on (for the sampler and scratches to follow).
     pub fn beat_clock(&self) -> Option<(f64, f64)> {
         let g = self.grid.as_ref()?;
         if !self.playing || self.scratching || self.spin.is_some() || self.track.is_none() {
             return None;
         }
-        let t = self.pos_secs();
-        Some((g.beat_at(t), g.bpm_at(t) / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
+        Some((self.beat()?, g.bpm_at(self.pos_secs()) / 60.0 * (1.0 + self.tempo) * (1.0 + self.bend)))
+    }
+
+    /// Beats in a loop. One a hair off a whole number (set by hand, or on a
+    /// floating grid) counts as whole: its own beat is what is heard.
+    fn beats_in(&self, (a, b): (f64, f64)) -> f64 {
+        let Some(g) = &self.grid else { return 0.0 };
+        let beats = g.beat_at(b / self.track_sr()) - g.beat_at(a / self.track_sr());
+        if beats > 0.9 && (beats - beats.round()).abs() < 0.05 { beats.round() } else { beats }
+    }
+
+    /// The track running on from here, or from `pos` in loop `lp`.
+    fn ghost(&self, pos: f64, lp: Option<(f64, f64)>) -> Ghost {
+        Ghost { pos, lp, laps: lp.map_or(0.0, |_| self.laps), lap: lp.map_or(0.0, |l| self.beats_in(l)) }
     }
 
     /// Playback speed from the tempo fader and a pitch bend (1 = as recorded).
@@ -340,6 +406,12 @@ impl Deck {
 
     /// Move the playhead, crossfading from the old position if audible.
     pub fn jump(&mut self, frames: f64) {
+        self.go(frames, 0.0);
+    }
+
+    /// `jump`, to where `laps` beats have gone by in the loop there.
+    fn go(&mut self, frames: f64, laps: f64) {
+        self.laps = laps;
         let frames = frames.clamp(0.0, self.frames_len());
         if self.kl.active {
             self.kl_seek = true;
@@ -362,14 +434,22 @@ impl Deck {
     }
 
     /// Move the playhead by `secs` (beat alignment), and with it the track
-    /// running underneath a slip action or loop roll.
+    /// running underneath a slip action or loop roll. None of them leaves
+    /// the loop it is in.
     pub fn shift_secs(&mut self, secs: f64) {
-        let d = self.to_frames(secs);
-        for g in [&mut self.slip_ghost, &mut self.roll_ghost].into_iter().flatten() {
-            g.pos = (g.pos + d).max(0.0);
+        let (d, end) = (self.to_frames(secs), self.frames_len());
+        for g in [&mut self.slip_ghost, &mut self.roll_ghost, &mut self.hold_ghost].into_iter().flatten() {
+            g.advance(d, end);
         }
-        let p = self.pos + d;
-        self.jump(p);
+        self.shift(d);
+    }
+
+    /// Move the playhead by `d` frames, round in its loop.
+    fn shift(&mut self, d: f64) {
+        let lp = self.active_loop();
+        let (p, rounds) = go_round(self.pos, d, lp);
+        let laps = self.laps + lp.map_or(0.0, |l| rounds * self.beats_in(l));
+        self.go(p, laps);
     }
 
     fn loop_len(&self) -> Option<f64> {
@@ -383,8 +463,10 @@ impl Deck {
     fn fold_into_loop(&mut self) {
         if let (true, Some(a), Some(len)) = (self.loop_active, self.loop_in, self.loop_len()) {
             if self.pos >= a + len {
-                let p = a + (self.pos - a) % len;
-                self.jump(p);
+                let within = (self.pos - a) % len;
+                let rounds = ((self.pos - a - within) / len).round();
+                let laps = self.laps + rounds * self.beats_in((a, a + len));
+                self.go(a + within, laps);
             }
         }
     }
@@ -432,7 +514,7 @@ impl Deck {
         let held = self.momentary.is_some();
         if !held {
             self.roll_saved = (self.loop_in, self.loop_out, self.loop_active);
-            self.roll_ghost = Some(Ghost { pos: self.pos, lp: self.active_loop() });
+            self.roll_ghost = Some(self.ghost(self.pos, self.active_loop()));
         }
         (self.roll_ghost.map_or(self.pos, |g| g.pos), held)
     }
@@ -633,14 +715,14 @@ impl Deck {
         }
         (self.loop_in, self.loop_out, self.loop_active) = self.roll_saved;
         if let Some(g) = self.roll_ghost.take() {
-            self.jump(g.pos);
+            self.go(g.pos, g.laps);
         }
     }
 
     /// A slip action begins: start the ghost unless one is already running.
     fn divert(&mut self, pos: f64, lp: Option<(f64, f64)>) {
         if self.slip_ghost.is_none() {
-            self.slip_ghost = Some(Ghost { pos, lp });
+            self.slip_ghost = Some(self.ghost(pos, lp));
         }
     }
 
@@ -648,7 +730,7 @@ impl Deck {
     fn rejoin(&mut self) {
         if !self.slip_scratch && self.slip_cues == 0 && !self.slip_loop {
             if let Some(g) = self.slip_ghost.take() {
-                self.jump(g.pos);
+                self.go(g.pos, g.laps);
             }
         }
     }
@@ -667,10 +749,66 @@ impl Deck {
             (self.loop_in, self.loop_out, self.loop_active) = self.roll_saved;
         }
         self.roll_ghost = None;
+        self.hold_ghost = None;
         self.clear_slip();
+        self.voice.stop(self.xf_len);
     }
 
-    /// Handle a command. Returns a track to be freed off the audio thread.
+    /// Play a scratch pattern over the track (see `DeckCmd::ScratchPlay`).
+    pub fn scratch_play(&mut self, run: &ScratchRun) {
+        if self.track.is_some() {
+            self.voice.play(run);
+        }
+    }
+
+    /// From the mixer, each block: the beat of the playing deck heard
+    /// loudest, and beats per output frame.
+    pub fn set_reference(&mut self, r: Option<(f64, f64)>) {
+        self.reference = r;
+    }
+
+    /// A hand is on the record, and the beat is kept for when it lets go.
+    pub fn holding_beat(&self) -> bool {
+        self.hold_ghost.is_some()
+    }
+
+    pub fn has_track(&self) -> bool {
+        self.track.is_some()
+    }
+
+    pub fn bent(&self) -> bool {
+        self.bend != 0.0
+    }
+
+    pub fn on_timecode(&self) -> bool {
+        self.timecode.is_some()
+    }
+
+    /// The hand is off the record: move by less than half a beat, so that
+    /// the beats fall where they would have without it.
+    fn back_on_the_beat(&mut self) {
+        let (Some(ghost), Some(g)) = (self.hold_ghost.take(), self.grid) else { return };
+        if !self.playing {
+            return;
+        }
+        let tsr = self.track_sr();
+        let at = g.beat_at(self.pos / tsr);
+        let d = g.beat_at(ghost.pos / tsr) + ghost.laps - at - self.laps;
+        let d = d - d.round();
+        // Not out of the track or the loop, nor past a loop still ahead.
+        let (lo, hi) = match self.active_loop() {
+            Some((a, b)) if self.pos < b => (if self.pos >= a { a } else { 0.0 }, b),
+            _ => (0.0, self.frames_len()),
+        };
+        let place = |d: f64| g.time_of(at + d) * tsr;
+        // Else the same phase a beat away; and where a loop is too short to
+        // have it, round in it, as if it had played on.
+        match [d, d + 1.0, d - 1.0].map(place).into_iter().find(|p| (lo..hi).contains(p)) {
+            Some(p) => self.go(p, self.laps),
+            None => self.shift(place(d) - self.pos),
+        }
+    }
+
     /// Put `grid` on the deck if it still holds `track_id`; `auto_cue` moves
     /// the cue (and playhead) there if neither was touched yet.
     pub fn set_beatgrid(&mut self, track_id: u64, grid: Option<Beatgrid>, auto_cue: Option<f64>) {
@@ -687,6 +825,7 @@ impl Deck {
         }
     }
 
+    /// Handle a command. Returns a track to be freed off the audio thread.
     pub fn handle(&mut self, cmd: DeckCmd) -> Option<Arc<Track>> {
         // Loop controls while a roll is held act on the track after the roll.
         if matches!(
@@ -735,9 +874,22 @@ impl Deck {
     }
 
     fn apply(&mut self, cmd: DeckCmd) -> Option<Arc<Track>> {
+        // What moves or stops the deck by hand ends a scratch. (So does
+        // `drop_temporary`.)
+        let ends_scratch = match &cmd {
+            DeckCmd::ScratchStop | DeckCmd::ScratchTouch(true) | DeckCmd::Pause => true,
+            DeckCmd::HotCue(_) | DeckCmd::CueLoop { .. } | DeckCmd::SavedLoopJump(_) => true,
+            DeckCmd::TogglePlay => self.playing && !self.cue_preview,
+            DeckCmd::CueUp => self.cue_preview,
+            _ => false,
+        };
+        if ends_scratch {
+            self.voice.stop(self.xf_len);
+        }
         match cmd {
             DeckCmd::Load(track) => {
                 self.drop_temporary();
+                self.voice.reset();
                 self.let_go_of_stems();
                 let old = self.track.replace(track);
                 self.grid = None;
@@ -750,6 +902,7 @@ impl Deck {
                 self.loop_in = None;
                 self.loop_out = None;
                 self.loop_active = false;
+                self.laps = 0.0;
                 self.bend = 0.0;
                 self.scratching = false;
                 self.scratch_vel = 0.0;
@@ -769,6 +922,7 @@ impl Deck {
             DeckCmd::SetCensor(c) => self.censor_out = std::mem::replace(&mut self.censor, c),
             DeckCmd::Unload => {
                 self.drop_temporary();
+                self.voice.reset();
                 self.let_go_of_stems();
                 self.playing = false;
                 self.prev_v = 0.0;
@@ -962,8 +1116,7 @@ impl Deck {
                             g.lp = moved.map(|(a, b)| (a + delta, b + delta));
                         }
                     }
-                    let p = self.pos + delta;
-                    self.jump(p);
+                    self.go(self.pos + delta, self.laps);
                 }
             }
             DeckCmd::SetMetronome(on) => self.met.on = on,
@@ -996,6 +1149,12 @@ impl Deck {
                         self.slip_scratch = true;
                         self.divert(self.pos, self.active_loop());
                     }
+                    // (In slip mode the track itself comes back, but not
+                    // while a slip loop goes on.)
+                    let stays = !self.slip || self.slip_loop;
+                    if self.beat_hold && self.playing && self.grid.is_some() && stays && self.hold_ghost.is_none() {
+                        self.hold_ghost = Some(self.ghost(self.pos, self.active_loop()));
+                    }
                     self.scratching = true;
                     self.scratch_target = self.pos;
                     self.scratch_vel = self.prev_v;
@@ -1005,12 +1164,24 @@ impl Deck {
                         self.slip_scratch = false;
                         self.rejoin();
                     }
+                    self.back_on_the_beat();
                 }
             }
             DeckCmd::ScratchMove(secs) => {
                 if self.scratching {
                     let t = self.scratch_target + self.to_frames(secs);
                     self.scratch_target = t.clamp(0.0, self.frames_len());
+                }
+            }
+            // (The core takes this one itself, to free the box elsewhere.)
+            DeckCmd::ScratchPlay(run) => self.scratch_play(&run),
+            DeckCmd::ScratchEnd(id) => self.voice.release(id),
+            DeckCmd::ScratchStop => {}
+            DeckCmd::SetNoReverse(on) => self.no_reverse = on,
+            DeckCmd::SetBeatHold(on) => {
+                self.beat_hold = on;
+                if !on {
+                    self.hold_ghost = None;
                 }
             }
             DeckCmd::SetVolume(v) => self.volume = v.clamp(0.0, 1.0),
@@ -1048,10 +1219,7 @@ impl Deck {
         let beat = match &self.track {
             Some(t) => {
                 let t = Arc::clone(t);
-                let at = self.pos / t.sample_rate as f64;
-                let beat = self.render_source(&t, out);
-                self.censor_all(t.id, at, out);
-                beat
+                self.render_track(&t, out)
             }
             None if extra.is_some() => {
                 out.fill(0.0);
@@ -1069,6 +1237,73 @@ impl Deck {
             }
         }
         self.strip(out, beat);
+    }
+
+    /// The track, censored, and the scratch pattern over it.
+    fn render_track(&mut self, track: &Arc<Track>, out: &mut [f32]) -> Beat {
+        let at = self.pos / track.sample_rate as f64;
+        let scratched = !self.voice.idle();
+        let gains = self.stem_gains;
+        if scratched {
+            self.settle_voice(track);
+        }
+        let beat = self.render_source(track, out);
+        self.censor_all(track.id, at, out);
+        if scratched {
+            self.render_voice(track, out, gains);
+        }
+        beat
+    }
+
+    /// As a block starts: what a scratch pattern keeps time by, and where
+    /// the deck is.
+    fn settle_voice(&mut self, track: &Track) {
+        let tsr = track.sample_rate as f64;
+        // Output frames in a beat of the track at normal speed.
+        let beat = self.beat_len() * self.out_sr;
+        let steady = self.speed();
+        // Under timecode the record's speed, if it is turning.
+        let speed = self.timecode.filter(|&v| v > 0.1).unwrap_or(steady);
+        let forward = self.playing && !self.scratching && self.spin.is_none() && self.timecode.is_none_or(|v| v > 0.1);
+        // The record all but stands, or turns back: a hand is on it, and
+        // that ends a scratch that goes by it (see `apply`).
+        if self.timecode.is_some_and(|v| v <= 0.1) && self.voice.on_own_clock() {
+            self.voice.stop(self.xf_len);
+        }
+        let own = self.beat().filter(|_| forward).map(|b| (b, speed / beat));
+        let clocks = Clocks { own, other: self.reference, free: (1.0 + self.tempo) / beat };
+        let natural = speed * tsr / self.out_sr;
+        let place = Place { pos: self.pos, moving: if forward { natural } else { 0.0 }, natural };
+        let (pos, lp, grid) = (self.pos, self.active_loop(), &self.grid);
+        self.voice.settle(&clocks, &place, |beats| {
+            let there = grid.as_ref().map_or(pos, |g| g.time_of(g.beat_at(pos / tsr) + beats) * tsr);
+            // (Half a frame, so that a loop's end is its start whichever way
+            // it is rounded.)
+            go_round(pos, there - pos + 0.5, lp).0 - 0.5
+        });
+        if track.is_streamed() {
+            self.voice.heads().for_each(|p| track.touch_head(p));
+        }
+    }
+
+    /// The scratch pattern, over what the deck itself played. `before`: the
+    /// levels of the parts till this block.
+    fn render_voice(&mut self, track: &Track, out: &mut [f32], before: Gains) {
+        let parts = self.stems.clone();
+        let src = Source::new(track, parts.as_deref(), self.stem_gains);
+        let scene = Scene {
+            src: &src,
+            was: (before != self.stem_gains).then(|| Source::new(track, parts.as_deref(), before)),
+            track_sr: track.sample_rate as f64,
+            out_sr: self.out_sr,
+            end: track.frames() as f64,
+            censor: self.censor.as_deref().filter(|c| c.track_id == track.id),
+            no_reverse: self.no_reverse,
+            xf_len: self.xf_len,
+            stopped: self.prev_v == 0.0 && !self.playing,
+            tail_over: self.tail_at >= self.tail_len,
+        };
+        self.voice.render(out, &scene);
     }
 
     /// Timecode vinyl on (`Some(speed)`) or off, once per block. The record
@@ -1103,6 +1338,7 @@ impl Deck {
             && self.slip_ghost.is_none()
             && self.roll_ghost.is_none()
             && !self.scratching
+            && self.voice.idle()
             && self.spin.is_none()
             && self.timecode.is_none()
             && self.fx.on_bits() == 0
@@ -1115,35 +1351,12 @@ impl Deck {
     /// and untouched. Returns the track this deck held, to be freed off the
     /// audio thread.
     pub fn stand_in_for(&mut self, o: &mut Deck) -> Option<Arc<Track>> {
-        let old = std::mem::replace(&mut self.track, o.track.clone());
-        self.stems_out = std::mem::replace(&mut self.stems, o.stems.clone());
-        (self.stem_gains, self.stem_to) = (o.stem_gains, o.stem_to);
-        // The same censoring (the one held till now goes out to be freed,
-        // unless one is already on its way: then it stays, harmless).
-        if self.censor_out.is_none() {
-            self.censor_out = std::mem::replace(&mut self.censor, o.censor.clone());
-        }
-        self.censor_gain = o.censor_gain;
-        self.grid = o.grid;
-        self.pos = o.pos;
-        self.playing = o.playing;
-        self.tempo = o.tempo;
-        self.bend = 0.0;
-        self.cue = o.cue;
-        self.cue_preview = false;
-        self.hot_cues = o.hot_cues;
-        self.saved_loops = o.saved_loops;
+        let old = self.take_playing(o);
         (self.loop_in, self.loop_out, self.loop_active) = (o.loop_in, o.loop_out, false);
         self.sync = o.sync;
-        self.quantize = o.quantize;
-        self.key_lock = o.key_lock;
-        self.key_shift = o.key_shift;
-        self.stop_stretch();
         self.slip = o.slip;
-        self.clear_slip();
-        self.momentary = None;
-        self.roll_ghost = None;
-        self.scratching = false;
+        self.no_reverse = o.no_reverse;
+        self.beat_hold = o.beat_hold;
         self.prev_v = o.prev_v;
         self.volume = o.volume;
         self.gain_db = o.gain_db;
@@ -1156,9 +1369,74 @@ impl Deck {
         self.color.set_resonance(o.color.resonance());
         (self.mix_roll, self.fx_roll, self.mix_pitch) = (None, None, 0.0);
         std::mem::swap(&mut self.fx, &mut o.fx);
-        self.spin = None;
         self.timecode = None;
         self.met.on = o.met.on;
+        old
+    }
+
+    /// Play what `o` plays, from the same place at the same tempo, in sync.
+    /// The channel strip, effects and helpers stay this deck's own. Returns
+    /// the track it held, to be freed off the audio thread.
+    pub fn copy_of(&mut self, o: &Deck) -> Option<Arc<Track>> {
+        if self.spin.is_some() {
+            self.end_spin();
+        }
+        let old = self.take_playing(o);
+        // Under a roll, a slip loop or a held cue: the track itself, and the
+        // loop it is in there.
+        (self.loop_in, self.loop_out, self.loop_active) = match o.momentary {
+            Some(_) => o.roll_saved,
+            None => (o.loop_in, o.loop_out, o.loop_active),
+        };
+        if let Some(g) = o.slip_ghost.or(o.roll_ghost) {
+            (self.pos, self.laps) = (g.pos, g.laps);
+            if let Some((a, b)) = g.lp {
+                (self.loop_in, self.loop_out) = (Some(a), Some(b));
+            }
+            self.loop_active = g.lp.is_some();
+        }
+        // (CUE held there is no reason to play on here.)
+        self.playing = o.playing && !o.cue_preview;
+        self.sync = self.playing && self.grid.is_some();
+        // It starts here: from silence, with the usual fade.
+        self.prev_v = 0.0;
+        old
+    }
+
+    /// Take over `o`'s track and all that belongs to it, where and how it
+    /// plays; what was under way here is over. Returns the track this deck
+    /// held.
+    fn take_playing(&mut self, o: &Deck) -> Option<Arc<Track>> {
+        let old = std::mem::replace(&mut self.track, o.track.clone());
+        self.stems_out = std::mem::replace(&mut self.stems, o.stems.clone());
+        (self.stem_gains, self.stem_to) = (o.stem_gains, o.stem_to);
+        // The same censoring (the one held till now goes out to be freed,
+        // unless one is already on its way: then it stays, harmless).
+        if self.censor_out.is_none() {
+            self.censor_out = std::mem::replace(&mut self.censor, o.censor.clone());
+        }
+        self.censor_gain = o.censor_gain;
+        self.grid = o.grid;
+        (self.pos, self.laps) = (o.pos, o.laps);
+        self.playing = o.playing;
+        self.tempo = o.tempo;
+        self.bend = 0.0;
+        self.cue = o.cue;
+        self.cue_preview = false;
+        self.hot_cues = o.hot_cues;
+        self.saved_loops = o.saved_loops;
+        self.quantize = o.quantize;
+        self.key_lock = o.key_lock;
+        self.key_shift = o.key_shift;
+        self.stop_stretch();
+        self.clear_slip();
+        self.momentary = None;
+        self.roll_ghost = None;
+        self.hold_ghost = None;
+        self.scratching = false;
+        self.spin = None;
+        self.voice.reset();
+        (self.rev_shut, self.rev_gain) = (false, 1.0);
         old
     }
 
@@ -1172,6 +1450,9 @@ impl Deck {
         self.saved_loops = r.saved_loops;
         self.quantize = r.quantize;
         self.slip = r.slip;
+        self.no_reverse = r.no_reverse;
+        self.beat_hold = r.beat_hold;
+        self.voice.reset();
         self.volume = r.volume;
         self.gain_db = r.gain_db;
         self.eq_knobs = r.eq_knobs;
@@ -1199,6 +1480,8 @@ impl Deck {
     /// audio thread.
     pub fn drop_copy(&mut self) -> Option<Arc<Track>> {
         self.playing = false;
+        self.voice.reset();
+        self.hold_ghost = None;
         self.let_go_of_stems();
         if self.censor_out.is_none() {
             self.censor_out = self.censor.take();
@@ -1328,6 +1611,12 @@ impl Deck {
             if let Some(g) = &mut self.roll_ghost {
                 g.advance(d, end);
             }
+            if let Some(g) = &mut self.hold_ghost {
+                g.advance(d, end);
+            }
+        } else {
+            // Stopped under the hand: no beat to come back to.
+            self.hold_ghost = None;
         }
 
         let shift_semis = self.heard_shift();
@@ -1341,6 +1630,8 @@ impl Deck {
         if stretch {
             if !self.kl.active || self.kl_seek {
                 self.capture(&src, base, lp, self.tail.len() / 2);
+                // (Forward from here on.)
+                (self.rev_shut, self.rev_gain) = (false, 1.0);
                 self.kl.seek(&src, self.pos, base, speed, lp);
                 self.kl_seek = false;
             }
@@ -1370,7 +1661,7 @@ impl Deck {
                     self.prev_v = 0.0;
                 }
             }
-            self.render_varispeed(&src, out, base * speed, end);
+            self.render_varispeed(&src, out, base, base * speed, end);
         }
         beat
     }
@@ -1416,8 +1707,10 @@ impl Deck {
         self.met.mix(out);
     }
 
-    fn render_varispeed(&mut self, track: &Source, out: &mut [f32], play_step: f64, end: f64) {
+    fn render_varispeed(&mut self, track: &Source, out: &mut [f32], base: f64, play_step: f64, end: f64) {
         let chase = 1.0 / (SCRATCH_CHASE_SECS * self.out_sr);
+        let mute = self.no_reverse && self.spin.is_none();
+        let rev_step = (1.0 / (REVERSE_FADE_SECS * self.out_sr)) as f32;
         for (i, frame) in out.chunks_exact_mut(2).enumerate() {
             let v = if self.scratching {
                 let desired = (self.scratch_target - self.pos) * chase;
@@ -1434,7 +1727,13 @@ impl Deck {
                 self.capture_from(track, self.pos, self.prev_v, self.xf_len);
             }
 
+            // Backwards without a sound. (A hand trembling around a
+            // standstill does not open and shut it.)
+            self.rev_shut = mute && (v < -0.02 * base || (self.rev_shut && v <= -0.005 * base));
+            self.rev_gain = if self.rev_shut { (self.rev_gain - rev_step).max(0.0) } else { (self.rev_gain + rev_step).min(1.0) };
+
             let (l, r) = if v != 0.0 { read(track, self.pos) } else { (0.0, 0.0) };
+            let (l, r) = (l * self.rev_gain, r * self.rev_gain);
             let (l, r) = self.tail_frame(l, r);
             frame[0] = l;
             frame[1] = r;
@@ -1475,6 +1774,7 @@ impl Deck {
                 None
             };
             if let Some(p) = wrapped {
+                self.laps += v.signum() * self.beats_in((a, b));
                 unwrapped = Some(self.pos);
                 self.pos = p;
                 if self.scratching {
@@ -1514,7 +1814,8 @@ impl Deck {
         }
     }
 
-    /// Record `len` frames of the track from `from` at speed `step`.
+    /// Record `len` frames of the track from `from` at speed `step`, as
+    /// loud as it was heard (see `no_reverse`).
     fn capture_from(&mut self, track: &Source, from: f64, step: f64, len: usize) {
         let len = len.min(self.tail.len() / 2);
         let buf = &mut self.tail_new[..len * 2];
@@ -1524,8 +1825,8 @@ impl Deck {
             let mut p = from;
             for f in buf.chunks_exact_mut(2) {
                 let (l, r) = read(track, p);
-                f[0] = l;
-                f[1] = r;
+                f[0] = l * self.rev_gain;
+                f[1] = r * self.rev_gain;
                 p += step;
             }
         }
@@ -1579,7 +1880,16 @@ impl Deck {
     /// holds followed the old loop (or should follow the new one).
     fn loop_changed(&mut self, before: Option<(f64, f64)>) {
         let after = self.active_loop();
-        if !self.kl.active || before == after {
+        if before == after {
+            return;
+        }
+        // Out of the loop, or in one of whole beats: the track's own beat is
+        // heard again.
+        let within = after.filter(|l| (l.0..l.1).contains(&self.pos));
+        if within.is_none_or(|l| self.beats_in(l).fract() == 0.0) {
+            self.laps = 0.0;
+        }
+        if !self.kl.active {
             return;
         }
         let reach = self.pos + self.kl.ahead();
@@ -1664,12 +1974,26 @@ impl Deck {
         for (a, g) in s.stem_gains.iter().zip(self.stem_to) {
             a.store(g.to_bits(), Relaxed);
         }
+        s.no_reverse.store(self.no_reverse, Relaxed);
+        s.beat_hold.store(self.beat_hold, Relaxed);
+        // (`position` and `rate` above stay the track's own: the MIDI clock,
+        // Automix and the lyrics go by them.)
+        let scratch = self.voice.state();
+        s.scratch_id.set(scratch.map_or(f64::NAN, |x| x.id as f64));
+        if let Some(x) = scratch {
+            let (pos, v) = if x.beat.is_some() { (x.pos, x.v) } else { (self.pos, self.prev_v) };
+            s.scratch_beat.set(x.beat.unwrap_or(f64::NAN));
+            s.scratch_pos.set(pos / tsr);
+            s.scratch_rate.set(v / base);
+            s.scratch_over.store(x.over, Relaxed);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::{built_in, Curve, Pattern, Stroke};
 
     const SR: f64 = 48000.0;
 
@@ -2545,6 +2869,650 @@ mod tests {
         d.handle(DeckCmd::ScratchTouch(false));
         capture(&mut d, 0.05);
         assert!(d.kl.active);
+    }
+
+    // ---------------------------------------------------------- scratches --
+
+    /// Render `secs` ahead of the channel strip (its EQ shifts phases) and
+    /// return the left channel.
+    fn raw(d: &mut Deck, secs: f64) -> Vec<f32> {
+        let track = d.track.clone().unwrap();
+        let mut buf = vec![0.0f32; 512];
+        let mut out = Vec::new();
+        for _ in 0..(secs * SR / 256.0).round() as usize {
+            d.render_track(&track, &mut buf);
+            out.extend(buf.chunks_exact(2).map(|f| f[0]));
+        }
+        out
+    }
+
+    fn largest_step(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// A rising ramp: the level tells where in the track it is.
+    fn ramp(t: f64) -> f32 {
+        (t * 0.05) as f32
+    }
+
+    fn pattern(strokes: &[(f64, f64, Curve)], closed: &[[f64; 2]]) -> Pattern {
+        let strokes: Vec<Stroke> = strokes.iter().map(|&(beats, travel, curve)| Stroke { beats, travel, curve }).collect();
+        Pattern::new(&strokes, closed).unwrap()
+    }
+
+    fn built(id: &str) -> Pattern {
+        let b = built_in().iter().find(|b| b.id == id).unwrap();
+        Pattern::new(b.strokes, b.closed).unwrap()
+    }
+
+    fn press(d: &mut Deck, id: u32, pattern: Pattern, over: bool, quantize: bool) {
+        d.handle(DeckCmd::ScratchPlay(Box::new(ScratchRun { id, pattern, over, quantize })));
+    }
+
+    fn tap(d: &mut Deck, pattern: Pattern, over: bool, quantize: bool) {
+        press(d, 1, pattern, over, quantize);
+        d.handle(DeckCmd::ScratchEnd(1));
+    }
+
+    /// How far into the pattern the deck is (`None`: no scratch, or waiting).
+    fn scratch_beat(d: &Deck) -> Option<f64> {
+        d.voice.state().and_then(|s| s.beat)
+    }
+
+    /// Beats between two places, whole ones aside.
+    fn off_beat(a: f64, b: f64) -> f64 {
+        (a - b - (a - b).round()).abs()
+    }
+
+    #[test]
+    fn a_scratch_leaves_the_track_where_it_would_have_been() {
+        for (key_lock, looped, tempo) in [(false, false, 0.0), (true, false, 0.0), (false, true, 0.0), (true, true, 0.07), (false, false, -0.12)] {
+            let start = || {
+                let mut d = deck_with(20.0, sine(220.0));
+                d.handle(DeckCmd::SetTempo(tempo));
+                d.handle(DeckCmd::SetKeyLock(key_lock));
+                d.handle(DeckCmd::Seek(2.2));
+                if looped {
+                    d.handle(DeckCmd::AutoLoop(1.0));
+                }
+                d.handle(DeckCmd::Play);
+                raw(&mut d, 0.1);
+                d
+            };
+            let (mut d, mut twin) = (start(), start());
+            tap(&mut d, built("chirp"), false, true);
+            let (a, b) = (raw(&mut d, 1.8), raw(&mut twin, 1.8));
+            let case = format!("key lock {key_lock}, loop {looped}, tempo {tempo}");
+            assert!(a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 0.1), "{case}: it was heard");
+            assert!(d.voice.idle(), "{case}: and is over");
+            assert!((d.pos - twin.pos).abs() < 1e-6, "{case}: {} vs {}", d.pos, twin.pos);
+            assert_eq!(raw(&mut d, 0.3), raw(&mut twin, 0.3), "{case}: as if nothing had been");
+        }
+    }
+
+    #[test]
+    fn the_track_is_silent_under_a_scratch_unless_it_plays_over_it() {
+        let still = pattern(&[(1.0, 0.0, Curve::Smooth)], &[]);
+        for over in [false, true] {
+            let mut d = deck_with(10.0, sine(220.0));
+            let mut twin = deck_with(10.0, sine(220.0));
+            for x in [&mut d, &mut twin] {
+                x.handle(DeckCmd::Seek(1.0));
+                x.handle(DeckCmd::Play);
+                raw(x, 0.1);
+            }
+            tap(&mut d, still, over, false);
+            let (a, b) = (raw(&mut d, 0.45), raw(&mut twin, 0.45));
+            if over {
+                assert_eq!(a, b, "a record held still adds nothing");
+            } else {
+                assert_eq!(peak(&a[(0.005 * SR) as usize..]), 0.0, "nor does the track sound");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scratch_starts_on_the_beat_to_the_frame() {
+        // Backwards at normal speed from beat 3 (1.5 s): the level tells
+        // where the head is, and so when it was put down.
+        let back = pattern(&[(1.0, -1.0, Curve::Even)], &[]);
+        for (from, tempo) in [(1.3, 0.0), (1.13, 0.25), (1.05 + 1e-3 + 0.05, 0.0)] {
+            let mut d = deck_with(10.0, ramp);
+            d.handle(DeckCmd::SetTempo(tempo));
+            d.handle(DeckCmd::Seek(from));
+            d.handle(DeckCmd::Play);
+            press(&mut d, 1, back, false, true);
+            let out = raw(&mut d, 0.45);
+            let speed = 1.0 + tempo;
+            let start = (1.5 - from) / speed * SR;
+            let k = start as usize + 1000;
+            let gone = (1.5 - out[k] as f64 / 0.05) / speed * SR;
+            assert!((k as f64 - gone - start).abs() < 1.0, "from {from}: at {} for {start}", k as f64 - gone);
+            assert!(out[..start as usize - 1].windows(2).all(|w| w[1] >= w[0]), "the track plays till then");
+        }
+        // A little late (a tenth of a beat): at once, that far into it.
+        let mut d = deck_with(10.0, ramp);
+        d.handle(DeckCmd::Seek(1.05));
+        d.handle(DeckCmd::Play);
+        press(&mut d, 1, back, false, true);
+        let out = raw(&mut d, 256.0 / SR);
+        assert!((scratch_beat(&d).unwrap() - 0.1 - 256.0 / SR * 2.0).abs() < 1e-9, "{:?}", scratch_beat(&d));
+        assert!((out[255] as f64 / 0.05 - (0.95 - 255.0 / SR)).abs() < 1e-4, "{}", out[255] / 0.05);
+        // Without quantize: here and now.
+        let mut d = deck_with(10.0, ramp);
+        d.handle(DeckCmd::Seek(1.3));
+        d.handle(DeckCmd::Play);
+        press(&mut d, 1, back, false, false);
+        let out = raw(&mut d, 256.0 / SR);
+        assert!((out[255] as f64 / 0.05 - (1.3 - 255.0 / SR)).abs() < 1e-4, "{}", out[255] / 0.05);
+    }
+
+    #[test]
+    fn a_scratch_is_of_the_sound_at_the_playhead() {
+        let anchor = |d: &Deck| d.voice.heads().last().unwrap() / SR;
+        let start = |at: f64, cmds: &[DeckCmd]| {
+            let mut d = deck_with(60.0, ramp);
+            d.handle(DeckCmd::Seek(at));
+            d.handle(DeckCmd::Play);
+            cmds.iter().for_each(|c| drop(d.handle(c.clone())));
+            raw(&mut d, 0.12);
+            press(&mut d, 1, built("baby"), false, true);
+            d
+        };
+        // A loop left behind, by a seek or as a stored one is recalled.
+        for cmds in [&[DeckCmd::AutoLoop(4.0), DeckCmd::Seek(30.2)][..], &[DeckCmd::SavedLoop(0), DeckCmd::LoopExit, DeckCmd::Seek(30.2), DeckCmd::SavedLoop(0)]] {
+            let mut d = start(4.0, cmds);
+            assert!(d.active_loop().is_some_and(|l| l.1 < 7.0 * SR));
+            raw(&mut d, 0.01);
+            assert!((anchor(&d) - 30.5).abs() < 1e-6, "{}", anchor(&d));
+        }
+        // In the loop: the beat at its end is the one it begins with.
+        let mut d = start(5.55, &[DeckCmd::AutoLoop(1.0)]);
+        raw(&mut d, 0.01);
+        assert!((anchor(&d) - 5.5).abs() < 1e-6, "{}", anchor(&d));
+
+        // The deck jumps while the pattern waits: it is of what plays then.
+        for (jump, at) in [(16.0, 12.5), (-4.0, 2.5), (0.25, 4.5)] {
+            let mut d = start(4.13, &[]);
+            raw(&mut d, 0.01);
+            d.handle(DeckCmd::BeatJump(jump));
+            raw(&mut d, 0.01);
+            assert_eq!(scratch_beat(&d), None, "waits on");
+            assert!((anchor(&d) - at).abs() < 1e-6, "{jump} beats: {}", anchor(&d));
+            raw(&mut d, 0.3);
+            let beat = d.pos_secs() * 2.0;
+            assert!((scratch_beat(&d).unwrap() - beat.fract()).abs() < 1e-6, "{jump} beats: {:?} at {beat}", scratch_beat(&d));
+        }
+        // A pad pressed during a scratch goes on with its sound.
+        let mut d = start(4.0, &[]);
+        raw(&mut d, 0.5);
+        let was = anchor(&d);
+        press(&mut d, 2, built("tear"), false, true);
+        raw(&mut d, 0.01);
+        d.handle(DeckCmd::BeatJump(16.0));
+        raw(&mut d, 0.6);
+        assert_eq!((d.voice.state().unwrap().id, anchor(&d)), (2, was));
+    }
+
+    #[test]
+    fn a_scratch_keeps_the_beat_in_a_loop_shorter_than_one() {
+        let ways: [fn(f64) -> DeckCmd; 3] = [DeckCmd::AutoLoop, DeckCmd::LoopRoll, |b| DeckCmd::Slice(2, b)];
+        for (way, start) in ways.into_iter().enumerate() {
+            for lap in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0] {
+                for k in 0..24 {
+                    // The other deck's beat: this one without the loop.
+                    let (mut d, mut twin) = (deck_with(30.0, sine(220.0)), deck_with(30.0, sine(220.0)));
+                    for x in [&mut d, &mut twin] {
+                        x.handle(DeckCmd::Seek(4.0));
+                        x.handle(DeckCmd::Play);
+                        raw(x, 0.6);
+                    }
+                    d.handle(start(lap));
+                    for x in [&mut d, &mut twin] {
+                        raw(x, 0.2 + k as f64 * 0.057);
+                    }
+                    let case = format!("way {way}, {lap} beats, try {k}");
+                    assert!(off_beat(d.beat_clock().unwrap().0, twin.pos_secs() * 2.0) < 1e-6, "{case}: the beat others go by");
+                    press(&mut d, 1, built("baby"), false, true);
+                    for x in [&mut d, &mut twin] {
+                        raw(x, 0.7);
+                    }
+                    let off = off_beat(scratch_beat(&d).unwrap(), twin.pos_secs() * 2.0);
+                    assert!(off < 1e-6, "{case}: {off} off the beat");
+                    let (a, b) = d.active_loop().unwrap();
+                    let at = d.voice.heads().nth(1).unwrap();
+                    assert!((a - 1.0..b).contains(&at), "{case}: scratches at {at}, out of {a}..{b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scratch_on_timecode_goes_with_the_record_and_ends_with_it() {
+        let start = |quantize: bool| {
+            let mut d = deck_with(20.0, sine(220.0));
+            d.handle(DeckCmd::Seek(4.0));
+            d.set_timecode(Some(1.05));
+            raw(&mut d, 0.1);
+            press(&mut d, 1, pattern(&[(4.0, 0.0, Curve::Even)], &[]), false, quantize);
+            raw(&mut d, 0.01);
+            d
+        };
+        // In time with the record as it turns.
+        let mut d = start(true);
+        raw(&mut d, 1.2);
+        let beat = d.pos_secs() * 2.0;
+        assert!(off_beat(scratch_beat(&d).unwrap(), beat) < 1e-3, "{:?} at {beat}", scratch_beat(&d));
+        // Braked by hand, or turned back: a hand on the record ends it, one
+        // still waiting for its beat too, and the track is heard again.
+        for quantize in [false, true] {
+            for to in [0.0, -1.0] {
+                let mut d = start(quantize);
+                assert_eq!(scratch_beat(&d).is_some(), !quantize);
+                for k in 0..30 {
+                    d.set_timecode(Some(1.05 + (to - 1.05) * (k + 1) as f64 / 30.0));
+                    raw(&mut d, 256.0 / SR);
+                }
+                raw(&mut d, 0.02);
+                assert!(d.voice.idle(), "quantize {quantize}, to {to}: {:?}", d.voice.state().map(|s| s.beat));
+                assert_eq!(d.playing, to != 0.0);
+            }
+        }
+        // On a record that stands a pad scratches in time with the others.
+        let mut d = deck_with(20.0, sine(220.0));
+        d.handle(DeckCmd::Seek(4.0));
+        d.set_timecode(Some(0.0));
+        press(&mut d, 1, built("baby"), false, false);
+        raw(&mut d, 0.1);
+        assert!(scratch_beat(&d).is_some());
+    }
+
+    #[test]
+    fn a_tap_plays_once_and_a_held_pad_goes_round() {
+        let mut d = deck_with(20.0, sine(220.0));
+        d.handle(DeckCmd::Seek(2.0));
+        d.handle(DeckCmd::Play);
+        // Pressed and let go of before the beat: still a whole pass.
+        raw(&mut d, 0.3);
+        tap(&mut d, built("baby"), false, true);
+        assert_eq!(d.voice.state().map(|s| (s.id, s.beat)), Some((1, None)), "waiting");
+        raw(&mut d, 0.4);
+        assert!(scratch_beat(&d).is_some());
+        raw(&mut d, 0.35);
+        assert!(d.voice.idle());
+
+        // Held: round and round, on the beat, till let go of; another pad's
+        // release means nothing to it.
+        press(&mut d, 2, built("baby"), false, true);
+        let t = raw(&mut d, 3.2).len();
+        d.handle(DeckCmd::ScratchEnd(1));
+        assert!(t > 0 && scratch_beat(&d).is_some());
+        let beat = d.pos_secs() * 2.0;
+        assert!((scratch_beat(&d).unwrap() - beat.fract()).abs() < 1e-6, "{:?} at {beat}", scratch_beat(&d));
+        raw(&mut d, 1.0);
+        assert!(scratch_beat(&d).is_some());
+        d.handle(DeckCmd::ScratchEnd(2));
+        let left = (1.0 - scratch_beat(&d).unwrap()) * 0.5;
+        raw(&mut d, left - 0.02);
+        assert!(scratch_beat(&d).is_some(), "finishes the pass");
+        raw(&mut d, 0.05);
+        assert!(d.voice.idle());
+
+        // Another pad during a scratch: the old one plays till the beat, and
+        // the new one scratches on the same sound.
+        press(&mut d, 1, built("baby"), false, false);
+        raw(&mut d, 0.1);
+        let anchor = |d: &Deck| d.voice.heads().nth(1).unwrap();
+        let (first, id) = (anchor(&d), |d: &Deck| d.voice.state().unwrap().id);
+        press(&mut d, 2, built("tear"), false, true);
+        d.handle(DeckCmd::ScratchEnd(1));
+        assert_eq!(id(&d), 1);
+        raw(&mut d, 0.5);
+        assert_eq!((id(&d), anchor(&d)), (2, first));
+        d.handle(DeckCmd::ScratchStop);
+        raw(&mut d, 0.01);
+        assert!(d.voice.idle());
+    }
+
+    #[test]
+    fn a_paused_deck_is_scratched_and_stays_put() {
+        let mut d = deck_with(10.0, sine(220.0));
+        d.handle(DeckCmd::Seek(3.0));
+        tap(&mut d, built("baby"), false, true);
+        let out = raw(&mut d, 0.25);
+        assert!(peak(&out) > 0.4, "heard: {}", peak(&out));
+        assert!(!d.playing && d.pos_secs() == 3.0);
+        raw(&mut d, 0.3);
+        assert!(d.voice.idle() && !d.playing && d.pos_secs() == 3.0);
+        assert_eq!(peak(&raw(&mut d, 0.1)), 0.0);
+        // Nothing to scratch.
+        let mut empty = Deck::new(SR, XfAssign::Thru);
+        tap(&mut empty, built("baby"), false, true);
+        assert!(empty.voice.idle());
+    }
+
+    #[test]
+    fn scratches_do_not_click() {
+        // Ends away from where it began: jumps back on every pass.
+        let away = pattern(&[(0.25, 0.4, Curve::Even), (0.125, 0.0, Curve::Even), (0.25, -0.1, Curve::Late)], &[[0.1, 0.15]]);
+        let all: Vec<Pattern> = built_in().iter().map(|b| built(b.id)).chain([away]).collect();
+        for (n, p) in all.iter().enumerate() {
+            for (key_lock, playing, over, offset) in [(false, true, false, 0), (true, true, false, 3), (false, false, false, 5), (false, true, true, 7)] {
+                let mut d = deck_with(20.0, sine(100.0));
+                d.handle(DeckCmd::SetKeyLock(key_lock));
+                d.handle(DeckCmd::Seek(2.0));
+                if playing {
+                    d.handle(DeckCmd::Play);
+                }
+                let mut out = raw(&mut d, 0.1 + offset as f64 * 256.0 / SR);
+                press(&mut d, 1, *p, over, true);
+                out.extend(raw(&mut d, 1.7));
+                // Another one in its place, and that one again at once.
+                press(&mut d, 2, built("scribble"), over, false);
+                out.extend(raw(&mut d, 0.16));
+                for _ in 0..4 {
+                    press(&mut d, 2, *p, over, false);
+                    out.extend(raw(&mut d, 256.0 / SR));
+                }
+                out.extend(raw(&mut d, 0.13));
+                d.handle(DeckCmd::ScratchStop);
+                out.extend(raw(&mut d, 0.1));
+                press(&mut d, 1, *p, over, false);
+                out.extend(raw(&mut d, 0.11));
+                d.handle(DeckCmd::Seek(5.0));
+                out.extend(raw(&mut d, 0.1));
+                let worst = largest_step(&out);
+                assert!(worst < 0.05, "pattern {n}, key lock {key_lock}, playing {playing}, over {over}: largest step {worst}");
+                assert!(out.iter().all(|s| s.is_finite()) && d.voice.idle());
+            }
+        }
+    }
+
+    #[test]
+    fn the_shut_fader_and_censored_words_are_silent() {
+        // Shut for the second half of the beat.
+        let mut d = deck_with(10.0, sine(220.0));
+        d.handle(DeckCmd::Seek(2.0));
+        tap(&mut d, pattern(&[(1.0, 1.0, Curve::Even)], &[[0.5, 1.0]]), false, false);
+        let out = raw(&mut d, 0.55);
+        assert!(peak(&out[(0.1 * SR) as usize..(0.24 * SR) as usize]) > 0.4);
+        assert_eq!(peak(&out[(0.253 * SR) as usize..]), 0.0);
+
+        // The words from 2.1 to 2.2 s are not to be heard, forwards or back.
+        let mut d = deck_with(10.0, sine(220.0));
+        let id = d.track.as_ref().unwrap().id;
+        d.handle(DeckCmd::SetCensor(Some(Arc::new(Censor { track_id: id, zones: vec![(2.1, 2.2)], voice: true }))));
+        d.handle(DeckCmd::Seek(2.0));
+        tap(&mut d, pattern(&[(1.0, 1.0, Curve::Even), (1.0, -1.0, Curve::Even)], &[]), false, false);
+        let out = raw(&mut d, 1.05);
+        let part = |a: f64, b: f64| peak(&out[(a * SR) as usize..(b * SR) as usize]);
+        assert!(part(0.02, 0.09) > 0.4 && part(0.22, 0.7) > 0.4 && part(0.92, 0.98) > 0.4);
+        assert_eq!((part(0.103, 0.199), part(0.803, 0.899)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_hand_a_move_or_another_track_end_a_scratch() {
+        let start = |playing: bool| {
+            let mut d = deck_with(10.0, sine(220.0));
+            d.handle(DeckCmd::Seek(3.0));
+            d.handle(DeckCmd::HotCue(0));
+            d.handle(DeckCmd::SavedLoop(0));
+            d.handle(DeckCmd::LoopExit);
+            if playing {
+                d.handle(DeckCmd::Play);
+            }
+            press(&mut d, 1, built("baby"), false, false);
+            raw(&mut d, 0.1);
+            assert!(scratch_beat(&d).is_some());
+            d
+        };
+        let ends = [
+            DeckCmd::ScratchTouch(true),
+            DeckCmd::Pause,
+            DeckCmd::TogglePlay,
+            DeckCmd::Seek(1.0),
+            DeckCmd::Stop,
+            DeckCmd::CueDown,
+            DeckCmd::HotCue(0),
+            DeckCmd::CueLoop { index: 0, beats: 1.0, hold: false },
+            DeckCmd::SavedLoopJump(0),
+            DeckCmd::ScratchStop,
+        ];
+        for (i, c) in ends.into_iter().enumerate() {
+            let mut d = start(true);
+            d.handle(c);
+            assert!(d.voice.state().is_none(), "command {i}");
+            raw(&mut d, 0.03);
+            assert!(d.voice.idle(), "command {i}: the track is back");
+        }
+        // PLAY on a scratched deck that stands: it scratches on.
+        let mut d = start(false);
+        d.handle(DeckCmd::TogglePlay);
+        assert!(d.playing && scratch_beat(&d).is_some());
+        // Another track, or none: nothing of the old one is left at all.
+        for c in [DeckCmd::Load(Arc::new(Track::new(SR as u32, vec![0.5; 48000]))), DeckCmd::Unload] {
+            let mut d = start(true);
+            d.handle(c);
+            assert!(d.voice.idle());
+        }
+        // The track ends underneath: the pass is finished.
+        let mut d = start(true);
+        d.handle(DeckCmd::Seek(9.9));
+        press(&mut d, 1, pattern(&[(1.0, -1.0, Curve::Even)], &[]), false, false);
+        d.handle(DeckCmd::ScratchEnd(1));
+        raw(&mut d, 0.3);
+        assert!(!d.playing);
+        assert!((scratch_beat(&d).unwrap() - 0.6).abs() < 0.02, "at the same tempo: {:?}", scratch_beat(&d));
+        raw(&mut d, 0.3);
+        assert!(d.voice.idle());
+    }
+
+    #[test]
+    fn pausing_a_scratched_deck_does_not_let_the_track_out() {
+        for key_lock in [false, true] {
+            let mut d = deck_with(10.0, sine(220.0));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            d.handle(DeckCmd::Seek(2.0));
+            d.handle(DeckCmd::Play);
+            press(&mut d, 1, pattern(&[(4.0, 0.0, Curve::Even)], &[]), false, false);
+            raw(&mut d, 0.2);
+            d.handle(DeckCmd::Pause);
+            // In blocks shorter than the fade, too.
+            let (track, mut buf, mut out) = (d.track.clone().unwrap(), vec![0.0f32; 128], Vec::new());
+            for _ in 0..40 {
+                d.render_track(&track, &mut buf);
+                out.extend_from_slice(&buf);
+            }
+            assert_eq!(peak(&out), 0.0, "key lock {key_lock}");
+            assert!(d.voice.idle());
+        }
+    }
+
+    #[test]
+    fn parts_switched_during_a_scratch_do_not_click() {
+        use std::f64::consts::TAU;
+        let tune = |t: f64| (0.2 * (TAU * 440.0 * t).sin() + 0.3 * (TAU * 55.0 * t).sin()) as f32;
+        let mut d = deck_with(6.0, tune);
+        let track = d.track.clone().unwrap();
+        d.handle(DeckCmd::SetStems(Arc::new(stems::separate(&track, 2, &stems::Job::default()).unwrap())));
+        d.handle(DeckCmd::Seek(2.0));
+        press(&mut d, 1, pattern(&[(2.0, 2.0, Curve::Even)], &[]), false, false);
+        let mut out = raw(&mut d, 0.2);
+        for gain in [0.0, 1.0, 0.0] {
+            let mut g = stems::ALL_ON;
+            g[2] = gain; // the bass
+            d.handle(DeckCmd::SetStemGains(g));
+            out.extend(raw(&mut d, 0.05));
+        }
+        assert!(largest_step(&out) < 0.03, "{}", largest_step(&out));
+        assert!(peak(&out[out.len() - 1000..]) < 0.3, "the bass is gone: {}", peak(&out[out.len() - 1000..]));
+    }
+
+    #[test]
+    fn no_reverse_is_silent_on_the_way_back() {
+        let scratch = |on: bool| {
+            let mut d = deck_with(10.0, sine(220.0));
+            d.handle(DeckCmd::SetNoReverse(on));
+            d.handle(DeckCmd::Seek(5.0));
+            d.handle(DeckCmd::ScratchTouch(true));
+            let mut push = |by: f64| -> Vec<f32> {
+                let mut out = Vec::new();
+                for _ in 0..40 {
+                    d.handle(DeckCmd::ScratchMove(by));
+                    out.extend(raw(&mut d, 256.0 / SR));
+                }
+                out
+            };
+            let step = 256.0 / SR;
+            let out = [push(step), push(-step), push(step)];
+            let all: Vec<f32> = out.concat();
+            assert!(largest_step(&all) < 0.05, "a click: {}", largest_step(&all));
+            out.map(|x| peak(&x[x.len() / 2..]))
+        };
+        assert!(scratch(false).iter().all(|&p| p > 0.4));
+        let [there, back, again] = scratch(true);
+        assert!(there > 0.4 && back == 0.0 && again > 0.4, "{there} {back} {again}");
+
+        // A pattern too: only its way there is heard.
+        let mut d = deck_with(10.0, sine(220.0));
+        d.handle(DeckCmd::SetNoReverse(true));
+        d.handle(DeckCmd::Seek(5.0));
+        tap(&mut d, built("baby"), false, false);
+        let out = raw(&mut d, 0.5);
+        assert!(peak(&out[..out.len() / 2]) > 0.4 && peak(&out[out.len() / 2 + 200..]) == 0.0);
+
+        // The Backspin effect sounds as ever.
+        let spin = |on: bool| {
+            let mut d = deck_with(10.0, sine(220.0));
+            d.handle(DeckCmd::SetNoReverse(on));
+            d.handle(DeckCmd::Seek(5.0));
+            d.handle(DeckCmd::Play);
+            d.handle(DeckCmd::SetFx { slot: 0, kind: Some(FxKind::Backspin) });
+            d.handle(DeckCmd::SetFxOn { slot: 0, on: true });
+            raw(&mut d, 0.3)
+        };
+        assert_eq!(spin(true), spin(false));
+
+        // Timecode turning back, under key lock, then forward again: what
+        // was silent does not come back in the fade.
+        let mut d = deck_with(10.0, sine(220.0));
+        d.handle(DeckCmd::SetNoReverse(true));
+        d.handle(DeckCmd::SetKeyLock(true));
+        d.handle(DeckCmd::Seek(5.0));
+        d.set_timecode(Some(-1.0));
+        raw(&mut d, 0.1);
+        assert_eq!(peak(&raw(&mut d, 0.1)), 0.0);
+        d.set_timecode(Some(1.0));
+        let out = raw(&mut d, 0.1);
+        assert!(peak(&out[..48]) < 0.1, "from silence: {}", peak(&out[..48]));
+        assert!(largest_step(&out) < 0.05 && peak(&out[1000..]) > 0.4);
+    }
+
+    #[test]
+    fn holding_the_beat_brings_the_deck_back_in_phase() {
+        let phase = |d: &Deck| d.grid.unwrap().beat_at(d.pos_secs()).rem_euclid(1.0);
+        let apart = |a: f64, b: f64| {
+            let d = (a - b).abs();
+            d.min(1.0 - d) * 0.5
+        };
+        let mut without = 0;
+        for (n, (by, secs)) in [(-0.33, 0.21), (0.4, 0.37), (-0.07, 0.5), (0.12, 1.03), (-0.9, 0.66)].into_iter().enumerate() {
+            for (hold, key_lock, looped) in [(true, false, false), (true, true, false), (true, false, true), (false, false, false)] {
+                let start = || {
+                    let mut d = deck_with_track(20.0);
+                    d.handle(DeckCmd::SetTempo(0.03));
+                    d.handle(DeckCmd::SetKeyLock(key_lock));
+                    d.handle(DeckCmd::SetBeatHold(hold));
+                    d.handle(DeckCmd::Seek(4.1));
+                    d.handle(DeckCmd::Play);
+                    if looped {
+                        d.handle(DeckCmd::AutoLoop(2.0));
+                    }
+                    run(&mut d, 0.3);
+                    d
+                };
+                let (mut d, mut twin) = (start(), start());
+                d.handle(DeckCmd::ScratchTouch(true));
+                d.handle(DeckCmd::ScratchMove(by));
+                run(&mut d, secs);
+                run(&mut twin, secs);
+                let hand = d.pos_secs();
+                d.handle(DeckCmd::ScratchTouch(false));
+                assert!((d.pos_secs() - hand).abs() <= if looped { 0.5 } else { 0.2501 }, "stays where the hand put it");
+                assert!(d.active_loop().is_none_or(|(a, b)| (a..b).contains(&d.pos)), "and in its loop");
+                run(&mut d, 0.2);
+                run(&mut twin, 0.2);
+                let off = apart(phase(&d), phase(&twin));
+                if hold {
+                    assert!(off < 0.001, "{n}, key lock {key_lock}, loop {looped}: {off} s apart");
+                } else if off > 0.001 {
+                    without += 1;
+                }
+            }
+        }
+        assert_eq!(without, 5, "on its own the hand leaves it anywhere");
+
+        // Where that would lead out of the loop or the track: the same place
+        // in another beat. (From, to: where the hand leaves the record and
+        // where it goes on; the track without the hand: `ghost`.)
+        for (beats, ghost, from, to) in [(2.0, 4.1, 4.95, 4.6), (2.0, 4.4, 4.02, 4.4), (0.25, 4.03, 4.11, 4.03), (0.0, 4.4, 0.02, 0.4), (0.0, 4.1, 19.98, 19.6)] {
+            let mut d = deck_with_track(20.0);
+            d.handle(DeckCmd::SetBeatHold(true));
+            d.handle(DeckCmd::Seek(4.0));
+            if beats > 0.0 {
+                d.handle(DeckCmd::AutoLoop(beats));
+            }
+            d.pos = ghost * SR;
+            d.handle(DeckCmd::Play);
+            d.handle(DeckCmd::ScratchTouch(true));
+            d.pos = from * SR;
+            d.handle(DeckCmd::ScratchTouch(false));
+            assert!((d.pos_secs() - to).abs() < 1e-6, "loop {beats}, from {from}: {} for {to}", d.pos_secs());
+        }
+
+        // Stopped under the hand, or sent elsewhere: it stays there.
+        let mut d = deck_with_track(20.0);
+        d.handle(DeckCmd::SetBeatHold(true));
+        d.handle(DeckCmd::Seek(4.1));
+        d.handle(DeckCmd::Play);
+        d.handle(DeckCmd::ScratchTouch(true));
+        d.handle(DeckCmd::ScratchMove(0.2));
+        run(&mut d, 0.33);
+        d.handle(DeckCmd::Seek(7.123));
+        d.handle(DeckCmd::ScratchTouch(false));
+        assert!((d.pos_secs() - 7.123).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_loop_made_under_the_hand_is_not_left_when_it_lets_go() {
+        for (k, beats) in (0..60).map(|k| (k, [0.25, 0.5, 0.75, 1.0, 1.5][k % 5])) {
+            let mut d = deck_with_track(20.0);
+            d.handle(DeckCmd::SetBeatHold(true));
+            d.handle(DeckCmd::Seek(4.0));
+            d.handle(DeckCmd::Play);
+            run(&mut d, 0.1 + k as f64 * 0.013);
+            let mut twin = d.pos_secs();
+            d.handle(DeckCmd::ScratchTouch(true));
+            d.handle(DeckCmd::ScratchMove(if k % 2 == 0 { -0.1 } else { 0.17 }));
+            twin += run(&mut d, 0.1);
+            d.handle(DeckCmd::AutoLoop(beats));
+            twin += run(&mut d, 0.15);
+            d.handle(DeckCmd::ScratchTouch(false));
+            for _ in 0..40 {
+                let (a, b) = d.active_loop().unwrap();
+                assert!((a - 1.0..b).contains(&d.pos), "try {k}, loop of {beats}: at {}, out of {a}..{b}", d.pos);
+                twin += run(&mut d, 0.02);
+            }
+            // (A place in a loop is worth the part of a beat that goes into
+            // both.)
+            let unit = if beats == 1.0 { 1.0 } else if beats % 0.5 == 0.0 { 0.5 } else { 0.25 };
+            let off = (twin * 2.0 - d.pos_secs() * 2.0).rem_euclid(unit);
+            assert!(off.min(unit - off) < 0.001, "try {k}, loop of {beats}: {off} beats off");
+        }
     }
 
     // --------------------------------------------------------- metronome --
