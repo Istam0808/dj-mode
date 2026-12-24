@@ -23,6 +23,7 @@ import { Settings } from "./components/Settings";
 import { ThemeEditor } from "./components/ThemeEditor";
 import { TopBar } from "./components/TopBar";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { AnnounceWindow } from "./components/AnnouncePanel";
 import { ScheduleWindow } from "./components/SchedulePanel";
 import { PodcastWindow } from "./components/PodcastPanel";
 import { WaveformStrip } from "./components/WaveformStrip";
@@ -129,6 +130,7 @@ export default function App() {
       <ScratchEditor />
       <ScratchBankEditor />
       <Controllers />
+      <AnnounceWindow />
       <ScheduleWindow />
       <PodcastWindow />
       <UpdateBanner />

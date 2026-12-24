@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blank, clock, countdown, describe, eventName, join, lay, length, parseClock, split, times } from "./scheduleInfo.ts";
-import type { ScheduleEvent } from "./types.ts";
+import { actLabel, actReady, blank, clock, countdown, describe, emptyAct, endsItself, eventName, join, lay, length, parseClock, split, times } from "./scheduleInfo.ts";
+import type { ScheduleAct, ScheduleEvent } from "./types.ts";
 
 test("lengths go to the largest whole unit and back", () => {
   assert.deepEqual(split(300), { n: 5, unit: "min" });
@@ -75,4 +75,24 @@ test("the timeline", () => {
   assert.equal(m.has(3), false, "too far ahead");
   assert.deepEqual(m.get(4), [{ at: from - 30, until: null, left: 0, width: 0 }], "just gone by");
   assert.equal(m.has(5), false, "long gone");
+});
+
+test("announcements and slides", () => {
+  const named = (act: ScheduleAct) => [actLabel(act), eventName({ ...blank(), act })];
+  assert.deepEqual(named({ kind: "announce", text: "Розыгрыш призов", file: null }), ["Анонс", "Розыгрыш призов"]);
+  assert.deepEqual(named({ kind: "announce", text: "", file: "/voice/Встреча гостей.wav" }), ["Анонс", "Встреча гостей"]);
+  assert.deepEqual(named({ kind: "announce", text: "Моя фраза", file: "/voice/1.wav" }), ["Анонс", "Моя фраза"], "the file's label first");
+  assert.deepEqual(named({ kind: "slides" }), ["Слайды", "Показать слайды"]);
+  assert.equal(describe({ ...blank(), act: { kind: "slides" }, stop: { kind: "for", secs: 600 } }), "через 5 мин · на 10 мин");
+});
+
+test("an act can be saved once there is something to do", () => {
+  const kinds: ScheduleAct["kind"][] = ["track", "text", "script", "announce", "slides"];
+  assert.deepEqual(kinds.filter((k) => actReady(emptyAct(k))), ["slides"]);
+  for (const k of kinds) assert.equal(emptyAct(k).kind, k);
+  assert.equal(actReady({ kind: "announce", text: " ", file: null }), false);
+  assert.equal(actReady({ kind: "announce", text: "Привет", file: null }), true);
+  assert.equal(actReady({ kind: "announce", text: "", file: "/voice/1.wav" }), true);
+  // An announcement is over when it has been said: nothing to stop.
+  assert.deepEqual(kinds.filter((k) => endsItself(emptyAct(k))), ["announce"]);
 });

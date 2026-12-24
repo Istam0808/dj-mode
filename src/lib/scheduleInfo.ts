@@ -83,6 +83,61 @@ export function actLabel(a: ScheduleAct): string {
       return "Текст на экране";
     case "script":
       return "Скрипт";
+    case "announce":
+      return "Анонс";
+    case "slides":
+      return "Слайды";
+  }
+}
+
+/** An act of this kind, still empty. */
+export function emptyAct(kind: ScheduleAct["kind"]): ScheduleAct {
+  switch (kind) {
+    case "track":
+      return { kind, path: "" };
+    case "text":
+      return { kind, text: "" };
+    case "script":
+      return { kind, script: "", end: "" };
+    case "announce":
+      return { kind, text: "", file: null };
+    case "slides":
+      return { kind };
+  }
+}
+
+/** Enough is filled in for it to do something. */
+export function actReady(a: ScheduleAct): boolean {
+  switch (a.kind) {
+    case "track":
+      return !!a.path;
+    case "text":
+      return !!a.text.trim();
+    case "script":
+      return !!a.script.trim();
+    case "announce":
+      return !!a.file || !!a.text.trim();
+    case "slides":
+      return true;
+  }
+}
+
+/** It ends by itself: there is nothing to stop. */
+export const endsItself = (a: ScheduleAct): boolean => a.kind === "announce";
+
+/** What it is about, in its own words. */
+function actText(a: ScheduleAct): string {
+  switch (a.kind) {
+    case "track":
+      return fileName(a.path);
+    case "text":
+      return a.text;
+    case "script":
+      return a.script;
+    case "announce":
+      return a.text || (a.file ? fileName(a.file) : "");
+    case "slides":
+      return "Показать слайды";
   }
 }
 
@@ -95,8 +150,7 @@ export function fileName(path: string): string {
 /** Its name, or what it does when it has none. */
 export function eventName(e: ScheduleEvent): string {
   if (e.name) return e.name;
-  const a = e.act;
-  const s = a.kind === "track" ? fileName(a.path) : a.kind === "text" ? a.text : a.script;
+  const s = actText(e.act);
   return s.length > 40 ? `${s.slice(0, 39)}…` : s || "Без имени";
 }
 

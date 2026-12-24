@@ -4,6 +4,8 @@ import type { Edit } from "./clean";
 import type { FxPreset } from "./fx";
 import type { LookSettings, Theme } from "./look";
 import type {
+  AnnounceSettings,
+  AnnounceView,
   AudioConfig,
   AudioStatus,
   AutomixSettings,
@@ -36,6 +38,7 @@ import type {
   PodcastShow,
   PodcastView,
   PadChange,
+  Phrase,
   KaraokeState,
   LyricsInfo,
   DownloadTools,
@@ -57,6 +60,8 @@ import type {
   RecordSettings,
   RemoteView,
   RecordSource,
+  RequestSettings,
+  RequestsView,
   ScratchBank,
   ScratchBanks,
   ScratchPattern,
@@ -81,6 +86,7 @@ import type {
   UserPad,
   VideoSettings,
   VideoView,
+  Voice,
 } from "./types";
 
 function report(e: unknown) {
@@ -388,6 +394,60 @@ export const api = {
   scheduleClear() {
     return invoke<ScheduleView>("schedule_clear");
   },
+  announceGet() {
+    return invoke<AnnounceView>("announce_get");
+  },
+  /** The system's voices, asked for anew each time. */
+  announceVoices() {
+    return invoke<Voice[]>("announce_voices");
+  },
+  /** Comes back as kept. */
+  announceSet(settings: AnnounceSettings) {
+    return invoke<AnnounceSettings>("announce_set", { settings });
+  },
+  /** Into the hall, or the headphones alone. Seconds of sound; 0: another
+   * one, or a stop, came while the voice was being made. */
+  announcePlay(phrase: Phrase, phones: boolean) {
+    return invoke<number>("announce_play", { phrase, phones });
+  },
+  announceStop() {
+    return invoke<void>("announce_stop");
+  },
+  /** Onto a free pad of the sampler's bank for them: "АНОНСЫ · пэд 3". */
+  announceToPad(phrase: Phrase) {
+    return invoke<string>("announce_to_pad", { phrase });
+  },
+  requestsGet() {
+    return invoke<RequestsView>("requests_get");
+  },
+  requestsSet(settings: RequestSettings) {
+    return invoke<RequestsView>("requests_set", { settings });
+  },
+  /** All of them have been read. */
+  requestsSeen() {
+    return invoke<void>("requests_seen");
+  },
+  requestsReply(id: number, text: string) {
+    return invoke<void>("requests_reply", { id, text });
+  },
+  requestsRemove(id: number) {
+    return invoke<void>("requests_remove", { id });
+  },
+  /** Nothing more from this guest until the app is started again. */
+  requestsBlock(id: number) {
+    return invoke<void>("requests_block", { id });
+  },
+  requestsClear() {
+    return invoke<void>("requests_clear");
+  },
+  /** `path` into the Automix queue for request `id`. 0: it is there already. */
+  requestsAutomix(id: number, path: string) {
+    return invoke<number>("requests_automix", { id, path });
+  },
+  /** The guest's message on the video screen, for 20 seconds. */
+  requestsScreen(id: number) {
+    return invoke<void>("requests_screen", { id });
+  },
   censorGet() {
     return invoke<CensorSettings>("censor_get");
   },
@@ -537,7 +597,11 @@ export const api = {
     return invoke<VideoView>("video_get");
   },
   videoSet(settings: VideoSettings) {
-    invoke("video_set", { settings }).catch(report);
+    return invoke<void>("video_set", { settings }).catch(report);
+  },
+  /** Slides over films too, or not; no `on`: the other way round. */
+  videoSlides(on?: boolean) {
+    return invoke<void>("video_slides", { on: on ?? null });
   },
   videoWindow(open?: boolean, screen: "video" | "singer" = "video") {
     return invoke<void>("video_window", { open: open ?? null, screen });

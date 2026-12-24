@@ -24,7 +24,7 @@ pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv"];
 pub const TRANSITIONS: &[&str] = &["fade", "wipe", "slide", "blinds", "pixelate", "dissolve", "zoom", "iris"];
 pub const EFFECTS: &[&str] = &["negative", "mono", "blur", "strobe", "shake", "boom", "mirror"];
 pub const VISUALS: &[&str] = &["rings", "tunnel", "bars"];
-pub const SOURCES: &[&str] = &["cover", "visuals", "black"];
+pub const SOURCES: &[&str] = &["cover", "visuals", "black", "slides"];
 const WINDOW: &str = "video";
 const SINGER_WINDOW: &str = "singer";
 /// How long the transition button takes.
@@ -37,7 +37,7 @@ pub struct VideoSettings {
     pub mix: String,
     pub transition: String,
     pub fx: Vec<String>,
-    /// For tracks without a picture: cover, visuals or black.
+    /// For tracks without a picture: cover, visuals, black or slides.
     pub source: String,
     pub visual: String,
     /// Karaoke: lyrics and CD+G graphics on screen.
@@ -46,6 +46,8 @@ pub struct VideoSettings {
     pub titles: bool,
     /// The next singers of the karaoke queue, between songs.
     pub singers: bool,
+    /// Pictures from a folder: how they follow each other.
+    pub slides: crate::slides::Settings,
 }
 
 impl Default for VideoSettings {
@@ -59,6 +61,7 @@ impl Default for VideoSettings {
             lyrics: true,
             titles: true,
             singers: true,
+            slides: crate::slides::Settings::default(),
         }
     }
 }
@@ -82,6 +85,7 @@ impl VideoSettings {
         }
         self.fx.retain(|f| known(f, EFFECTS));
         self.fx.dedup();
+        self.slides = self.slides.cleaned();
         self
     }
 }
@@ -165,11 +169,13 @@ pub struct Video {
     /// The video crossfader (manual mode), 0 = left, 1 = right.
     manual: Mutex<f32>,
     fade: Mutex<Option<Fade>>,
+    /// The slides, and which one is on.
+    pub slides: Mutex<crate::slides::Show>,
 }
 
 impl Default for Video {
     fn default() -> Self {
-        Video { media: Mutex::new(vec![DeckMedia::default(); UI_DECKS]), manual: Mutex::new(0.0), fade: Mutex::new(None) }
+        Video { media: Mutex::new(vec![DeckMedia::default(); UI_DECKS]), manual: Mutex::new(0.0), fade: Mutex::new(None), slides: Mutex::default() }
     }
 }
 
@@ -199,6 +205,7 @@ pub struct VideoView {
     pub visuals: &'static [&'static str],
     /// Words the event scheduler shows on the screen.
     pub message: Option<String>,
+    pub slide: crate::slides::SlideView,
 }
 
 #[derive(Clone, Serialize)]
@@ -307,7 +314,7 @@ pub fn script_view(app: &AppHandle) -> crate::control::run::VideoView {
     let st = app.state::<AppState>();
     let fx = st.settings.lock().unwrap().video.fx.clone();
     let manual = *st.video.manual.lock().unwrap() as f64;
-    crate::control::run::VideoView { open: is_open(app, Screen::Video), singer: is_open(app, Screen::Singer), fx, manual }
+    crate::control::run::VideoView { open: is_open(app, Screen::Video), singer: is_open(app, Screen::Singer), fx, manual, slides: crate::slides::is_on(&st) }
 }
 
 fn view(app: &AppHandle) -> VideoView {
@@ -324,6 +331,7 @@ fn view(app: &AppHandle) -> VideoView {
         effects: EFFECTS,
         visuals: VISUALS,
         message: st.schedule.message(),
+        slide: crate::slides::view(&st),
     }
 }
 
@@ -336,6 +344,7 @@ fn store(app: &AppHandle, s: VideoSettings) {
         crate::settings::save(&st.paths.data, &all);
     }
     let _ = app.emit("video-settings", s);
+    crate::slides::settings_changed(app);
 }
 
 /// Open or close a window (`None`: the other way round). On a thread of its
@@ -533,10 +542,15 @@ mod tests {
     #[test]
     fn settings_drop_what_is_unknown() {
         let s: VideoSettings = serde_json::from_str(r#"{"mix":"smart","transition":"cube","fx":["negative","sparkles","negative"],"source":"camera","lyrics":false}"#).unwrap();
+        // (Written before there were slides.)
+        assert_eq!(s.slides, crate::slides::Settings::default());
         let s = s.cleaned();
         assert_eq!((s.mix.as_str(), s.transition.as_str(), s.source.as_str()), ("audio", "fade", "visuals"));
         assert_eq!(s.fx, ["negative"]);
         assert!(!s.lyrics && s.titles);
+        let s: VideoSettings = serde_json::from_str(r#"{"source":"slides","slides":{"folder":"/s","every":0.5,"unit":"bars"}}"#).unwrap();
+        let s = s.cleaned();
+        assert_eq!((s.source.as_str(), s.slides.folder.as_deref(), s.slides.every), ("slides", Some("/s"), 1.0));
     }
 
     #[test]

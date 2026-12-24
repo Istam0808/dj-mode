@@ -1,5 +1,5 @@
 //! Small pieces for the local web servers (the broadcast's listeners, the
-//! phone remote): base64, SHA-1, an HTTP request head, WebSocket frames.
+//! phone remote, the guests' page): base64, SHA-1, an HTTP request head, WebSocket frames.
 //! Written out here: the few lines needed don't justify a web stack.
 
 use std::io::{self, Read, Write};
@@ -95,6 +95,13 @@ impl Request {
         let upgrade = self.header("upgrade")?.eq_ignore_ascii_case("websocket");
         upgrade.then(|| self.header("sec-websocket-key")).flatten()
     }
+
+    /// The length of the body, said once and as a plain number.
+    pub fn content_length(&self) -> Option<usize> {
+        let mut said = self.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).map(|(_, v)| v);
+        let n = said.next().filter(|v| v.bytes().all(|b| b.is_ascii_digit()))?;
+        said.next().is_none().then(|| n.parse().ok()).flatten()
+    }
 }
 
 /// Read a request head (up to the blank line, 8 KB at most), byte by byte
@@ -121,9 +128,38 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Request> {
     Ok(Request { method, path, headers })
 }
 
+/// The body after a request's head: of the length it says, `max` at most.
+/// Nothing is set aside for a body before its length is known to be fine.
+pub fn read_body(req: &Request, r: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+    let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
+    if req.header("transfer-encoding").is_some() {
+        return Err(bad("a body in chunks"));
+    }
+    let len = req.content_length().ok_or_else(|| bad("no length of the body"))?;
+    if len > max {
+        return Err(bad("body too long"));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    Ok(body)
+}
+
 /// A plain HTTP answer, closing the connection after.
 pub fn respond(w: &mut impl Write, status: &str, kind: &str, body: &[u8]) -> io::Result<()> {
-    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", body.len());
+    respond_with(w, status, kind, &[], body)
+}
+
+/// The same, with more headers. One with a line break in it is refused: it
+/// would be a header of somebody else's.
+pub fn respond_with(w: &mut impl Write, status: &str, kind: &str, headers: &[(&str, &str)], body: &[u8]) -> io::Result<()> {
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n", body.len());
+    for (k, v) in headers {
+        if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a line break in a header"));
+        }
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
     w.write_all(head.as_bytes())?;
     w.write_all(body)
 }
@@ -266,6 +302,47 @@ mod tests {
         assert_eq!(r, b"NEXT", "nothing after the head is taken");
         let mut r = &b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"[..];
         assert_eq!(read_request(&mut r).unwrap().websocket_key(), None);
+    }
+
+    #[test]
+    fn request_body() {
+        let read = |head: &str, body: &str, max| {
+            let raw = format!("POST /x HTTP/1.1\r\n{head}\r\n{body}");
+            let mut r = raw.as_bytes();
+            let req = read_request(&mut r).unwrap();
+            read_body(&req, &mut r, max).map(|b| String::from_utf8(b).unwrap()).map_err(|e| e.kind())
+        };
+        assert_eq!(read("Content-Length: 5\r\n", "helloNEXT", 5), Ok("hello".into()), "no more than its own");
+        assert_eq!(read("content-length: 0\r\n", "", 5), Ok(String::new()));
+        assert_eq!(read("Content-Length: 5\r\n", "hel", 5), Err(io::ErrorKind::UnexpectedEof));
+        for bad in [
+            "",
+            "Content-Length: 6\r\n",
+            "Content-Length: 99999999999999999999999\r\n",
+            "Content-Length: -1\r\n",
+            "Content-Length: +5\r\n",
+            "Content-Length:\r\n",
+            "Content-Length: 5\r\nContent-Length: 4\r\n",
+            "Transfer-Encoding: chunked\r\n",
+            "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n",
+        ] {
+            assert_eq!(read(bad, "hello world", 5), Err(io::ErrorKind::InvalidData), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn answers_and_their_headers() {
+        let mut w = Vec::new();
+        respond(&mut w, "200 OK", "text/plain", b"hi").unwrap();
+        assert_eq!(w, b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\nhi");
+        let mut w = Vec::new();
+        respond_with(&mut w, "200 OK", "text/plain", &[("X-A", "1"), ("X-B", "2")], b"hi").unwrap();
+        assert!(String::from_utf8(w).unwrap().ends_with("Connection: close\r\nX-A: 1\r\nX-B: 2\r\n\r\nhi"));
+        // Nothing gets a header of its own in through another's value.
+        for (k, v) in [("X-A", "1\r\nSet-Cookie: a=b"), ("X-A", "1\n"), ("X-A\r\nB", "1"), ("X-A: 2\r", "1")] {
+            let mut w = Vec::new();
+            assert!(respond_with(&mut w, "200 OK", "text/plain", &[(k, v)], b"hi").is_err() && w.is_empty(), "{k:?}: {v:?}");
+        }
     }
 
     /// A frame as a browser sends it: masked.

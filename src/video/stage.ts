@@ -2,13 +2,14 @@
 // lyrics and titles over it. Used by the output window and its preview.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
-import type { DeckMedia, DeckSnapshot, KaraokeState, VideoSettings } from "../lib/types";
+import type { DeckMedia, DeckSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
 import { DECKS, deckFeed, deckPosition } from "./feed";
 import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
 import { filmFailure, mediaStep } from "./media";
 import { audioMix, beatPhase, fit, pickSides, syncStep } from "./mixer";
 import { EFFECTS, FRAGMENT, KIND, TRANSITIONS, VERTEX, VISUALS } from "./shader";
+import { Slides } from "./slides";
 
 const COLORS: [number, number, number][] = [
   [0x35, 0xc8, 0xff],
@@ -41,9 +42,23 @@ interface Source {
   gone: boolean;
 }
 
+/** How a side shows its picture; `slide`: it is the slides' and no deck's. */
+interface Shown {
+  kind: number;
+  aspect: number;
+  slide?: boolean;
+}
+
 export interface StageOptions {
   /** A small preview in the main window: no reports, lower resolution. */
   preview?: boolean;
+  /** One track by a clock of its own, for the editor of a film's overlays:
+   * there are no slides in it. (The clock is not followed yet: that comes
+   * with the editor.) */
+  solo?: { media: DeckMedia; clock(): { at: number; playing: boolean; rate: number }; deck(): number };
+  /** A picture of this size whatever the page's, drawn only when `step` is
+   * called: for a video recording. */
+  record?: { width: number; height: number };
 }
 
 export class Stage {
@@ -66,6 +81,10 @@ export class Stage {
   private singersEl: HTMLDivElement;
   private messageEl: HTMLDivElement;
   private karaoke: KaraokeState | null = null;
+  private slides: Slides;
+  private slideTex: WebGLTexture | null = null;
+  /** The slides are shown over films too. */
+  private slidesOver = false;
   private singersKey = "";
   private shownLine = "";
   private titleKey = "";
@@ -85,13 +104,18 @@ export class Stage {
     this.titleEl = div(overlay, "vo-title");
     this.singersEl = div(overlay, "vo-singers");
     this.messageEl = div(overlay, "vo-message");
+    this.slides = new Slides({
+      most: opts.preview ? 640 : 1920,
+      url: (path) => convertFileSrc(path),
+      onBad: (name) => this.note(`слайд не открылся: ${name}`),
+    });
     canvas.addEventListener("webglcontextlost", this.lost);
     canvas.addEventListener("webglcontextrestored", this.restored);
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas);
     this.initGl();
     this.fitCanvas();
-    this.frame = requestAnimationFrame(this.draw);
+    if (!opts.record) this.frame = requestAnimationFrame(this.draw);
   }
 
   destroy() {
@@ -100,6 +124,9 @@ export class Stage {
     this.canvas.removeEventListener("webglcontextlost", this.lost);
     this.canvas.removeEventListener("webglcontextrestored", this.restored);
     this.sources.forEach((s, i) => s && this.drop(i));
+    this.slides.set(null);
+    if (this.slideTex) this.gl?.deleteTexture(this.slideTex);
+    this.slideTex = null;
     this.overlay.replaceChildren();
     // Free the GPU at once if the canvas has gone (React may put the same
     // canvas back, with this context, for the next stage).
@@ -120,6 +147,12 @@ export class Stage {
 
   setKaraoke(k: KaraokeState | null) {
     this.karaoke = k;
+  }
+
+  setSlide(v: SlideView | null) {
+    if (this.opts.solo) return;
+    this.slidesOver = !!v?.on;
+    this.slides.set(v);
   }
 
   /** Words from the event scheduler, or none. */
@@ -270,6 +303,7 @@ export class Stage {
   };
 
   private restored = () => {
+    this.slideTex = null;
     this.initGl();
     for (const s of this.sources) {
       if (!s) continue;
@@ -316,6 +350,12 @@ export class Stage {
   }
 
   private fitCanvas() {
+    if (this.opts.record) {
+      this.canvas.width = this.opts.record.width;
+      this.canvas.height = this.opts.record.height;
+      this.overlay.style.fontSize = `${this.opts.record.height / 20}px`;
+      return;
+    }
     const dpr = window.devicePixelRatio || 1;
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
@@ -327,18 +367,23 @@ export class Stage {
     this.overlay.style.fontSize = `${Math.max(8, h / 20)}px`;
   }
 
-  /** Put a deck's current picture into its texture; how to show it. */
-  private picture(deck: number, s: Source | null, sideGain: number): { kind: number; aspect: number } {
+  /** Put a deck's current picture into its texture; how to show it. From the
+   * top: CD+G (karaoke must go on), slides shown over films, the film, and
+   * what there is for a track without one. */
+  private picture(deck: number, s: Source | null, sideGain: number): Shown {
     const set = this.settings;
     const gl = this.gl;
-    const fallback = () => {
+    const slide: Shown = { kind: KIND.picture, aspect: this.canvas.width / this.canvas.height, slide: true };
+    const fallback = (): Shown => {
+      // With nothing on the decks too: slides are for before the music as well.
+      if (set?.source === "slides" && !this.opts.solo) return this.slideTex && this.slides.ready ? slide : { kind: KIND.visuals, aspect: 1 };
       if (!s) return { kind: KIND.black, aspect: 1 };
       if (set?.source === "black") return { kind: KIND.black, aspect: 1 };
       if (set?.source === "cover" && s.cover) return this.upload(s, "cover") ? { kind: KIND.cover, aspect: s.cover.width / s.cover.height } : { kind: KIND.visuals, aspect: 1 };
       return { kind: KIND.visuals, aspect: 1 };
     };
-    if (!s || !gl) return fallback();
-    if (set?.lyrics !== false && s.cdg && s.cdgImage) {
+    if (!gl) return fallback();
+    if (s && set?.lyrics !== false && s.cdg && s.cdgImage) {
       s.cdg.seek(deckPosition(deck));
       if (s.cdg.dirty || s.holds !== "cdg") {
         s.cdg.draw(s.cdgImage);
@@ -346,12 +391,29 @@ export class Stage {
       }
       return { kind: KIND.picture, aspect: 4 / 3 };
     }
-    if (s.video && s.videoOk && s.video.readyState >= 2) {
+    if (this.slidesOver && this.slideTex && this.slides.ready) return slide;
+    if (s?.video && s.videoOk && s.video.readyState >= 2) {
       const frames = "requestVideoFrameCallback" in s.video;
       if (s.fresh || s.holds !== "video" || (!frames && !s.video.paused && sideGain > 0)) this.upload(s, "video");
       return { kind: KIND.picture, aspect: s.aspect };
     }
     return fallback();
+  }
+
+  /** The slide of this moment into its texture, if it is to be seen at all. */
+  private uploadSlide(now: number) {
+    const gl = this.gl;
+    const set = this.settings;
+    if (!gl || !set || !(this.slidesOver || set.source === "slides") || !this.slides.ready) return;
+    const fresh = this.slides.draw(now, set.slides.fade, this.canvas.width, this.canvas.height);
+    if (this.slideTex && !fresh) return;
+    this.slideTex ??= gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.slideTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.slides.canvas);
   }
 
   private upload(s: Source, what: Holds): boolean {
@@ -384,6 +446,11 @@ export class Stage {
 
   private draw = (now: number) => {
     this.frame = requestAnimationFrame(this.draw);
+    this.step(now);
+  };
+
+  /** One frame. By itself on every one of the screen's, or as `record` asks. */
+  step(now: number) {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     const decks = deckFeed.status?.decks ?? [];
@@ -426,7 +493,7 @@ export class Stage {
     const lead = this.mix < 0.5 ? l : r;
     this.drawGl(now, decks, lead);
     this.drawText(now, lead);
-  };
+  }
 
   private drawGl(now: number, decks: DeckSnapshot[], lead: number) {
     const gl = this.gl;
@@ -437,13 +504,14 @@ export class Stage {
     const h = this.canvas.height;
     gl.viewport(0, 0, w, h);
     const screen = w / h;
+    this.uploadSlide(now);
     const a = this.picture(l, this.sources[l], 1 - this.mix);
     const b = this.picture(r, this.sources[r], this.mix);
-    const tex = (i: number, kind: number) => (kind === KIND.picture || kind === KIND.cover ? (this.sources[i]?.tex ?? this.black) : this.black);
+    const tex = (i: number, p: Shown) => (p.slide ? this.slideTex : p.kind === KIND.picture || p.kind === KIND.cover ? (this.sources[i]?.tex ?? this.black) : this.black);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex(l, a.kind));
+    gl.bindTexture(gl.TEXTURE_2D, tex(l, a));
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, tex(r, b.kind));
+    gl.bindTexture(gl.TEXTURE_2D, tex(r, b));
     const phase = (i: number) => beatPhase(decks[i], deckPosition(i, now));
     const leadPhase = phase(lead);
     let fx = 0;
@@ -454,7 +522,8 @@ export class Stage {
     const u = this.loc;
     gl.uniform2f(u.u_res, w, h);
     gl.uniform1f(u.u_time, (now - this.started) / 1000);
-    gl.uniform1f(u.u_mix, this.mix);
+    // The same slide on both sides: a wipe or a zoom of it would be seen.
+    gl.uniform1f(u.u_mix, a.slide && b.slide ? 0 : this.mix);
     gl.uniform1f(u.u_beat, leadPhase ?? 0);
     gl.uniform1f(u.u_beatOn, leadPhase !== null && decks[lead]?.playing ? 1 : 0);
     gl.uniform1i(u.u_transition, Math.max(0, TRANSITIONS.indexOf(set?.transition ?? "fade")));

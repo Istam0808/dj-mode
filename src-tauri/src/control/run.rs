@@ -171,6 +171,10 @@ pub struct World {
     pub karaoke: KaraokeView,
     /// The event schedule is running.
     pub schedule: bool,
+    /// An announcement is heard.
+    pub announcing: bool,
+    /// Guests' requests not read yet.
+    pub requests: usize,
     pub scratch: ScratchWorld,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
@@ -187,6 +191,8 @@ pub struct VideoView {
     pub fx: Vec<String>,
     /// The video crossfader, 0…1.
     pub manual: f64,
+    /// The slides are on over films.
+    pub slides: bool,
 }
 
 /// The karaoke queue, as the scripts see it.
@@ -248,6 +254,8 @@ pub enum VideoAction {
     /// Open or close the singer's screen.
     Singer(bool),
     Fx { name: String, on: bool },
+    /// The slides over films, on or off.
+    Slides(bool),
     /// The video crossfader to the other side.
     Transition,
     /// The video crossfader, 0…1.
@@ -314,6 +322,8 @@ pub enum Effect {
     Karaoke(KaraokeAction),
     /// The event schedule started or stopped.
     Schedule(bool),
+    /// Say a phrase kept ready (from 0) in the hall, or (None) stop.
+    Announce(Option<usize>),
     /// What the needle's place on the record does to a deck.
     TimecodeMode(usize, TimecodeMode),
     /// This deck into the phrase of the other one that plays.
@@ -868,6 +878,11 @@ impl Run<'_> {
                 }
                 self.emit(Effect::Video(VideoAction::Fx { name: name.to_string(), on }));
             }
+            "slides" if press => {
+                let on = switch(args, self.w.video.slides);
+                self.w.video.slides = on;
+                self.emit(Effect::Video(VideoAction::Slides(on)));
+            }
             "video_transition" if press => self.emit(Effect::Video(VideoAction::Transition)),
             "singer_screen" if press => {
                 let on = switch(args, self.w.video.singer);
@@ -886,6 +901,8 @@ impl Run<'_> {
                 self.w.schedule = on;
                 self.emit(Effect::Schedule(on));
             }
+            "announce" if press => self.emit(Effect::Announce(Some(index(args)))),
+            "announce_stop" if press => self.emit(Effect::Announce(None)),
             "timecode_mode" if press => {
                 // (The deck's view follows the engine: a mode the record
                 // cannot do is refused.)
@@ -987,6 +1004,9 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "karaoke_waiting" => b(w.karaoke.waiting > 0),
         "censor" => b(w.karaoke.censor),
         "schedule" => b(w.schedule),
+        "announcing" => b(w.announcing),
+        "slides" => b(w.video.slides),
+        "requests_waiting" => b(w.requests > 0),
         "singer_screen" => b(w.video.singer),
         "shift" => w.vars.get("shift").copied().unwrap_or(0.0),
         "held" => b(held.is_some_and(|h| h >= arg.unwrap_or(0.5))),
@@ -1070,6 +1090,8 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "karaoke_skip" => w.karaoke.singing,
                 "censor" => w.karaoke.censor,
                 "schedule" => w.schedule,
+                "announce" | "announce_stop" => w.announcing,
+                "slides" => w.video.slides,
                 "singer_screen" => w.video.singer,
                 "timecode_mode" => match word {
                     "next" => view.timecode_mode != TimecodeMode::Relative,
@@ -1188,6 +1210,37 @@ mod tests {
         assert!(parse("video_fx sparkles").is_err());
         assert!(parse("video_fx").is_err());
         assert!(parse("video_fx blur loud").is_err());
+    }
+
+    #[test]
+    fn announcements_slides_and_requests() {
+        let mut w = world();
+        let lit = |w: &World, src: &str| light(w, &parse(src).unwrap(), 0);
+        // Counted from 1 in a script, from 0 in the list.
+        assert_eq!(run(&mut w, "announce 3", 0, Input::Press), (vec![Effect::Announce(Some(2))], vec![]), "said to its end, not while held");
+        assert_eq!(run(&mut w, "announce_stop", 0, Input::Press).0, [Effect::Announce(None)]);
+        assert!(run(&mut w, "announce 3", 0, Input::Abs(0.5)).0.is_empty(), "nothing for a fader");
+        assert_eq!((lit(&w, "announce 3"), lit(&w, "announce_stop")), (Some(false), Some(false)));
+        let toggle = "if announcing then announce_stop else announce 1";
+        assert_eq!(run(&mut w, toggle, 0, Input::Press).0, [Effect::Announce(Some(0))]);
+        w.announcing = true;
+        assert_eq!((lit(&w, "announce 3"), lit(&w, "announce_stop")), (Some(true), Some(true)));
+        assert_eq!(run(&mut w, toggle, 0, Input::Press).0, [Effect::Announce(None)]);
+        assert_eq!(run(&mut w, "announce 1; slides on", 0, Input::Press).0.len(), 2);
+        w.video.slides = false;
+        for bad in ["announce", "announce 0", "announce 21", "announce_stop 1", "slides 2"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+
+        assert_eq!(lit(&w, "slides"), Some(false));
+        assert_eq!(run(&mut w, "slides", 0, Input::Press).0, [Effect::Video(VideoAction::Slides(true))]);
+        assert_eq!(lit(&w, "slides"), Some(true));
+        assert_eq!(run(&mut w, "if slides then slides off", 0, Input::Press).0, [Effect::Video(VideoAction::Slides(false))]);
+
+        let some = "if requests_waiting then announce 2";
+        assert!(run(&mut w, some, 0, Input::Press).0.is_empty());
+        w.requests = 1;
+        assert_eq!(run(&mut w, some, 0, Input::Press).0, [Effect::Announce(Some(1))]);
     }
 
     #[test]

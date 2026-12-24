@@ -179,6 +179,7 @@ const VIDEO: &str = "Видео";
 const KARAOKE: &str = "Караоке";
 const AUTO: &str = "Расписание";
 const SCRATCH: &str = "Скретч";
+const ANNOUNCE: &str = "Анонс";
 
 /// Video effects, as the window has them.
 pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
@@ -265,12 +266,15 @@ pub static VERBS: &[Verb] = &[
     g("broadcast", Sig::Switch, MIX, "Трансляция с сохранёнными настройками: broadcast — вкл/выкл, broadcast on / off"),
     g("video", Sig::Switch, VIDEO, "Окно видео: открыть / закрыть (video on / off)"),
     g("video_fx", Sig::WordSwitch(VIDEO_FX), VIDEO, "Видеоэффект: video_fx strobe; video_fx negative off. Эффекты: negative, mono, blur, strobe, shake, boom, mirror"),
+    g("slides", Sig::Switch, VIDEO, "Слайды на экране видео, поверх клипов (slides on / off)"),
     g("video_transition", Sig::Bare, VIDEO, "Видеопереход на другую сторону за 2 с (видеокроссфейдер, режим «вручную»)"),
     g("karaoke_next", Sig::Bare, KARAOKE, "Следующий певец из очереди караоке (горит, когда в очереди кто-то есть)"),
     g("karaoke_skip", Sig::Bare, KARAOKE, "Закончить песню певца сейчас (горит, пока поют)"),
     g("censor", Sig::Switch, KARAOKE, "Цензура караоке — запретные слова звёздочками на экранах и тишина вместо них: вкл / выкл (censor on / off)"),
     g("singer_screen", Sig::Switch, KARAOKE, "Экран певца — окно только с текстом песни: открыть / закрыть (singer_screen on / off)"),
     g("schedule", Sig::Switch, AUTO, "Расписание событий: запустить / остановить (schedule on / off)"),
+    g("announce", Sig::Index(crate::announce::MAX_PHRASES), ANNOUNCE, "Анонс: сказать в зал заготовку N из окна «АНОНС» (горит, пока звучит)"),
+    g("announce_stop", Sig::Bare, ANNOUNCE, "Остановить анонс"),
     Verb { name: "video_crossfader", sig: Sig::Level, range: (0.0, 100.0), per: 100.0, global: true, group: VIDEO, help: "Видеокроссфейдер 0 (левая сторона)…100 (правая), в режиме «вручную»" },
     g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
     v("timecode_mode", Sig::Words(&["relative", "smart", "absolute", "next"]), SYNC, "Таймкод: relative — только скорость, smart — игла переносит трек, absolute — трек всегда под иглой, next — по кругу"),
@@ -319,6 +323,9 @@ pub static QUERIES: &[QueryDef] = &[
     q("singer_screen", false, "открыт экран певца"),
     q("censor", false, "включена цензура караоке"),
     q("schedule", false, "идёт расписание событий"),
+    q("announcing", false, "звучит анонс"),
+    q("slides", false, "слайды показаны поверх видео"),
+    q("requests_waiting", false, "есть непрочитанные заявки гостей"),
     q("shift", false, "зажат Shift"),
     q("held", true, "кнопку держали дольше (held 500ms, по умолчанию 0,5 с) — решается при отпускании"),
     q("hotcue", true, "хот-кью N стоит"),

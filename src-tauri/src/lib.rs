@@ -1,6 +1,7 @@
 //! DJ Mode desktop app: wires the audio engine to the web UI.
 
 mod analyze;
+mod announce;
 mod automix;
 mod broadcast;
 mod cache;
@@ -26,6 +27,8 @@ mod previews;
 mod remote;
 mod presets;
 mod recorder;
+mod requests;
+mod requests_http;
 mod sampler;
 mod sampler_prep;
 mod sandbox;
@@ -33,12 +36,14 @@ mod schedule;
 mod scratch;
 mod scratch_bank;
 mod settings;
+mod slides;
 mod stems;
 mod suggest;
 mod tags;
 mod update;
 mod timecode;
 mod tracklinks;
+mod tts;
 mod video;
 
 use std::path::PathBuf;
@@ -139,6 +144,9 @@ pub struct AppState {
     pub video: video::Video,
     pub updates: update::Updates,
     pub schedule: schedule::Scheduler,
+    pub announce: announce::Announce,
+    /// What the guests ask for from their phones.
+    pub requests: requests::Requests,
     pub paths: Paths,
 }
 
@@ -182,6 +190,8 @@ pub fn run() {
 
             let mut settings = settings::load(&data);
             settings.scratch = settings.scratch.cleaned();
+            settings.announce = settings.announce.cleaned();
+            settings.video.slides = settings.video.slides.cleaned();
             // Before anything slow: the window is there at once.
             look::open_main(app.handle(), &settings.look.cleaned())?;
             let mut automix = automix::Runtime::default();
@@ -234,6 +244,8 @@ pub fn run() {
                 video: video::Video::default(),
                 updates: update::Updates::default(),
                 schedule: schedule::Scheduler::load(&data),
+                announce: announce::Announce::default(),
+                requests: requests::Requests::load(&data),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -245,6 +257,8 @@ pub fn run() {
             timecode::start(&app.state::<AppState>());
             control::osc::start(app.handle().clone());
             remote::apply(app.handle());
+            requests::apply(app.handle());
+            slides::settings_changed(app.handle());
 
             // Pick up files added or removed while the app was closed.
             commands::scan_in_background(app.handle().clone(), folders);
@@ -269,6 +283,8 @@ pub fn run() {
                 schedule::tick(&handle, &snapshot);
                 sampler_prep::tick(&handle, &snapshot);
                 video::tick(&handle, &snapshot);
+                slides::tick(&handle, &snapshot);
+                requests::tick(&handle);
                 control::tick(&handle, &snapshot);
                 thread::sleep(Duration::from_millis(16));
             })?;
@@ -418,12 +434,22 @@ pub fn run() {
             remote::remote_set,
             remote::remote_new_key,
             remote::remote_decks,
+            requests::requests_get,
+            requests::requests_set,
+            requests::requests_seen,
+            requests::requests_reply,
+            requests::requests_remove,
+            requests::requests_block,
+            requests::requests_clear,
+            requests::requests_automix,
+            requests::requests_screen,
             stems::stems_get,
             stems::stems_set_mode,
             stems::stems_split,
             video::video_get,
             video::video_set,
             video::video_window,
+            slides::video_slides,
             lyrics::lyrics_get,
             lyrics::lyrics_save,
             suggest::suggest_tracks,
@@ -444,6 +470,12 @@ pub fn run() {
             schedule::schedule_open,
             schedule::schedule_delete,
             schedule::schedule_clear,
+            announce::announce_get,
+            announce::announce_voices,
+            announce::announce_set,
+            announce::announce_play,
+            announce::announce_stop,
+            announce::announce_to_pad,
             clean::clean_get,
             clean::clean_save,
             clean::clean_export,
@@ -486,6 +518,7 @@ pub fn run() {
                 recorder::shutdown(app);
                 broadcast::shutdown(app);
                 remote::shutdown(app);
+                requests::shutdown(app);
                 control::shutdown(app);
             }
         });

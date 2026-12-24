@@ -517,6 +517,11 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::VideoAction::Window(on) => crate::video::window(app, crate::video::Screen::Video, Some(on)),
                 run::VideoAction::Singer(on) => crate::video::window(app, crate::video::Screen::Singer, Some(on)),
                 run::VideoAction::Fx { name, on } => crate::video::set_fx(app, &name, Some(on)),
+                run::VideoAction::Slides(on) => {
+                    if let Some(why) = crate::slides::by_hand(app, Some(on)) {
+                        note(app, why);
+                    }
+                }
                 run::VideoAction::Transition => crate::video::transition(app),
                 run::VideoAction::Crossfader(x) => crate::video::set_manual(app, x as f32),
             },
@@ -530,6 +535,7 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::KaraokeAction::Censor(on) => crate::censor::set_on(app, on),
             },
             Effect::Schedule(on) => crate::schedule::set_running(app, on),
+            Effect::Announce(n) => crate::announce::by_script(app, n),
             Effect::PhraseSync(d) => {
                 // (That it jumped can be seen.)
                 if let Err(e) = crate::phrases::align_deck(&st, d) {
@@ -695,6 +701,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         }
         None => Vec::new(),
     };
+    let requests = crate::requests::waiting(&st);
     let wants_colors = st.control.lock().unwrap().wants_colors();
     let colors: Option<Vec<_>> = wants_colors.then(|| st.decks.lock().unwrap().iter().map(|s| crate::cues::colors(&s.hot_labels)).collect());
     let (effects, lights, leds, reports, feedback) = {
@@ -717,6 +724,8 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         w.video = crate::video::script_view(app);
         w.karaoke = crate::karaoke::script_view(&st);
         w.schedule = st.schedule.running();
+        w.announcing = snap.announce.playing;
+        w.requests = requests;
         w.now = st.started.elapsed().as_secs_f64();
         let effects = run::idle(w);
         let lights = rt.pad_lights();

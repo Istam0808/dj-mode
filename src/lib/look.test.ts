@@ -142,11 +142,13 @@ test("what counts as in use", () => {
   assert.equal(inUse.sandbox({ sandbox: {} as never }), true);
   for (const on of [false, true]) {
     assert.equal(inUse.cast({ live: on }), on);
+    assert.equal(inUse.announce({ announce: { playing: on, phones: false, progress: 0 } }), on);
     assert.equal(inUse.schedule({ since: on ? 1 : null }), on);
     assert.equal(inUse.midi(on ? [{}] : []), on);
     assert.equal(inUse.decks(on), on);
   }
   assert.equal(inUse.schedule(null), false);
+  assert.equal(inUse.announce(null), false, "no status yet");
 });
 
 test("layouts by name and in turn", () => {

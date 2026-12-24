@@ -201,14 +201,53 @@
 }
 
 /* Narrow windows. The bar of a rehearsal gives up the end of the title rather
-   than push the window's right side out of sight. */
-@media (max-width: 1360px) {
-  .topbar-mid {
-    min-width: 0;
+   than push the window's right side out of sight. What it cannot do without
+   is 220px: the deck, the time left and the way out. With a recording and a
+   stream on there is that much only if the rest makes room. */
+.topbar-mid {
+  min-width: 0;
+}
+
+.sandbox-bar {
+  max-width: min(560px, 100%);
+}
+
+@media (max-width: 1560px) {
+  .app.sandbox .audio-info,
+  .app.sandbox .sandbox-progress {
+    display: none;
+  }
+}
+
+@media (max-width: 1400px) {
+  .topbar-right {
+    gap: 10px;
+  }
+}
+
+@media (max-width: 1299px) {
+  /* (Lost sound is still told of, if there was any.) */
+  .audio-info:not(.lost) {
+    display: none;
   }
 
-  .sandbox-bar {
-    max-width: 100%;
+  .topbar {
+    gap: 10px;
+  }
+
+  .topbar-right {
+    gap: 6px;
+  }
+
+  /* The dots of the name, the bar of the load. */
+  .app.sandbox .logo {
+    width: 18px;
+    overflow: hidden;
+  }
+
+  .app.sandbox .cpu {
+    gap: 0;
+    font-size: 0;
   }
 }
 
@@ -268,12 +307,6 @@
   /* Four decks: here the pads are the narrowest. */
   .decks.four .pad.named.scr-long .pad-name {
     font-size: 7px;
-  }
-
-  /* A rehearsal needs the room more. */
-  .app.sandbox .audio-info,
-  .app.sandbox .sandbox-progress {
-    display: none;
   }
 
   .decks:not(.four) .deck-body {

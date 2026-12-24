@@ -3,9 +3,11 @@ import { ask, open as openFile } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { AUDIO_EXTENSIONS } from "../lib/sampler";
 import { useSchedule } from "../lib/schedule";
-import { UNITS, actLabel, blank, clock, countdown, describe, eventName, join, lay, parseClock, split, ticks, timeOf, type Unit } from "../lib/scheduleInfo";
+import { MAX_TEXT } from "../lib/audienceInfo";
+import { UNITS, actLabel, actReady, blank, clock, countdown, describe, emptyAct, endsItself, eventName, fileName, join, lay, parseClock, split, ticks, timeOf, type Unit } from "../lib/scheduleInfo";
 import { useStore } from "../lib/store";
 import type { ScheduleAct, ScheduleEvent, ScheduleView } from "../lib/types";
+import { useVideo } from "../video/feed";
 import { ScriptField } from "./ScriptField";
 
 /** How far ahead the timeline looks (the app sends as much). */
@@ -20,7 +22,7 @@ export function ScheduleButton() {
   const next = running ? view.upcoming[0] : undefined;
   const title = running
     ? `Расписание идёт${next ? `. Дальше в ${timeOf(next.at)}: «${nameOf(view, next.id)}»` : ""}`
-    : "Расписание событий: треки, текст на экране и скрипты по времени";
+    : "Расписание событий: треки, анонсы, текст на экране, слайды и скрипты по времени";
   return (
     <button className={`video-btn sched-btn ${running ? "on" : ""}`} onClick={() => useSchedule.setState({ open: true })} title={title} aria-pressed={running}>
       РАСПИСАНИЕ{running ? " ●" : ""}
@@ -150,7 +152,7 @@ function ScheduleModal({ view }: { view: ScheduleView }) {
                   </div>
                 );
               })}
-              {!events.length && <p className="hint">Добавьте событие: трек, текст на экране или скрипт — сразу после запуска, через сколько-то минут или в нужное время.</p>}
+              {!events.length && <p className="hint">Добавьте событие: трек, анонс, текст на экране, слайды или скрипт — сразу после запуска, через сколько-то минут или в нужное время.</p>}
             </div>
             <footer>
               <button className="small primary" onClick={() => setEditing(blank())}>
@@ -286,7 +288,9 @@ function Timeline({ view, now }: { view: ScheduleView; now: number }) {
 
 const KINDS: [ScheduleAct["kind"], string][] = [
   ["track", "Трек"],
+  ["announce", "Анонс"],
   ["text", "Текст на экране"],
+  ["slides", "Слайды"],
   ["script", "Скрипт"],
 ];
 
@@ -299,14 +303,19 @@ function Editor({ start, running, onSave, onCancel }: { start: ScheduleEvent; ru
   const act = e.act;
   const setKind = (kind: ScheduleAct["kind"]) => {
     if (kind === act.kind) return;
-    set({ act: kind === "track" ? { kind, path: "" } : kind === "text" ? { kind, text: "" } : { kind, script: "", end: "" } });
+    const next = emptyAct(kind);
+    set({ act: next, ...(endsItself(next) ? { stop: { kind: "never" } } : {}) });
   };
   const pickFile = async () => {
     const path = await openFile({ multiple: false, directory: false, filters: [{ name: "Аудио и видео", extensions: [...AUDIO_EXTENSIONS, "m4v", "mov", "zip"] }] });
     if (typeof path === "string") set({ act: { kind: "track", path } });
   };
-  const ok =
-    act.kind === "track" ? !!act.path : act.kind === "text" ? !!act.text.trim() : !!act.script.trim() && scriptOk && (endOk || !act.end.trim());
+  const pickVoice = async () => {
+    const path = await openFile({ multiple: false, directory: false, filters: [{ name: "Звук", extensions: AUDIO_EXTENSIONS }] });
+    if (typeof path === "string") set({ act: { kind: "announce", text: fileName(path), file: path } });
+  };
+  const slidesFrom = useVideo((s) => s.settings.slides.folder);
+  const ok = actReady(act) && (act.kind !== "script" || (scriptOk && (endOk || !act.end.trim())));
   useEffect(() => {
     const key = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") onCancel();
@@ -362,6 +371,53 @@ function Editor({ start, running, onSave, onCancel }: { start: ScheduleEvent; ru
           </div>
         </div>
       )}
+      {act.kind === "announce" && (
+        <div className="sched-field">
+          <span />
+          <div>
+            {act.file ? (
+              <div className="folder-pick">
+                <span title={act.file}>{act.file}</span>
+                <button className="small" onClick={pickVoice}>
+                  Другой файл…
+                </button>
+                <button className="small" onClick={() => set({ act: { kind: "announce", text: "", file: null } })}>
+                  Набрать текст
+                </button>
+              </div>
+            ) : (
+              <div className="sched-say">
+                <textarea
+                  className="text-input sched-text"
+                  rows={3}
+                  maxLength={MAX_TEXT}
+                  autoFocus
+                  value={act.text}
+                  placeholder="Через пять минут — розыгрыш призов"
+                  onChange={(ev) => set({ act: { kind: "announce", text: ev.target.value, file: null } })}
+                />
+                <button className="small" onClick={pickVoice} title="Фраза, записанная своим голосом: до минуты">
+                  Свой файл…
+                </button>
+              </div>
+            )}
+            <small>Прозвучит в зале. Голос, громкость и что делать с музыкой — как в окне «АНОНС».</small>
+          </div>
+        </div>
+      )}
+      {act.kind === "slides" && (
+        <div className="sched-field">
+          <span />
+          <div>
+            <div className="folder-pick">
+              <span title={slidesFrom ?? undefined}>{slidesFrom ?? "папка не выбрана"}</span>
+            </div>
+            <small>
+              {slidesFrom ? "Картинки из этой папки — на экране видео, поверх клипов; текст караоке остаётся сверху." : "Папка со слайдами выбирается в окне «ВИДЕО»."} Окно видео должно быть открыто.
+            </small>
+          </div>
+        </div>
+      )}
       {act.kind === "script" && (
         <>
           <div className="sched-field">
@@ -404,24 +460,26 @@ function Editor({ start, running, onSave, onCancel }: { start: ScheduleEvent; ru
         </div>
       </div>
 
-      <div className="sched-field">
-        <span>Остановить</span>
-        <div className="sched-inline">
-          <div className="sched-seg">
-            <button className={`small ${e.stop.kind === "never" ? "on" : ""}`} onClick={() => set({ stop: { kind: "never" } })}>
-              {act.kind === "track" ? "Когда трек кончится" : act.kind === "text" ? "Не убирать" : "Нет"}
-            </button>
-            <button className={`small ${e.stop.kind === "for" ? "on" : ""}`} onClick={() => e.stop.kind !== "for" && set({ stop: { kind: "for", secs: 60 } })}>
-              Через
-            </button>
-            <button className={`small ${e.stop.kind === "until" ? "on" : ""}`} onClick={() => e.stop.kind !== "until" && set({ stop: { kind: "until", minute: nextHalfHour() } })}>
-              В
-            </button>
+      {!endsItself(act) && (
+        <div className="sched-field">
+          <span>Остановить</span>
+          <div className="sched-inline">
+            <div className="sched-seg">
+              <button className={`small ${e.stop.kind === "never" ? "on" : ""}`} onClick={() => set({ stop: { kind: "never" } })}>
+                {act.kind === "track" ? "Когда трек кончится" : act.kind === "script" ? "Нет" : "Не убирать"}
+              </button>
+              <button className={`small ${e.stop.kind === "for" ? "on" : ""}`} onClick={() => e.stop.kind !== "for" && set({ stop: { kind: "for", secs: 60 } })}>
+                Через
+              </button>
+              <button className={`small ${e.stop.kind === "until" ? "on" : ""}`} onClick={() => e.stop.kind !== "until" && set({ stop: { kind: "until", minute: nextHalfHour() } })}>
+                В
+              </button>
+            </div>
+            {e.stop.kind === "for" && <Length secs={e.stop.secs} onChange={(secs) => set({ stop: { kind: "for", secs: Math.max(1, secs) } })} />}
+            {e.stop.kind === "until" && <TimeOfDay minute={e.stop.minute} onChange={(minute) => set({ stop: { kind: "until", minute } })} />}
           </div>
-          {e.stop.kind === "for" && <Length secs={e.stop.secs} onChange={(secs) => set({ stop: { kind: "for", secs: Math.max(1, secs) } })} />}
-          {e.stop.kind === "until" && <TimeOfDay minute={e.stop.minute} onChange={(minute) => set({ stop: { kind: "until", minute } })} />}
         </div>
-      </div>
+      )}
 
       <div className="sched-field">
         <span>Повтор</span>

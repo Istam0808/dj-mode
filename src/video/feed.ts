@@ -3,7 +3,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import type { DeckMedia, EngineSnapshot, KaraokeState, VideoSettings } from "../lib/types";
+import type { DeckMedia, EngineSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
 
 export const DECKS = 4;
 
@@ -22,11 +22,26 @@ export interface VideoFeed {
   karaoke: KaraokeState | null;
   /** Words the event scheduler shows on the screen. */
   message: string | null;
+  /** The slide on the screen now, and whether films make way for it. */
+  slide: SlideView;
 }
+
+const SETTINGS: VideoSettings = {
+  mix: "audio",
+  transition: "fade",
+  fx: [],
+  source: "visuals",
+  visual: "rings",
+  lyrics: true,
+  titles: true,
+  singers: true,
+  slides: { folder: null, every: 8, unit: "secs", fade: 1, shuffle: false },
+};
+const NO_SLIDE: SlideView = { on: false, path: null, next: null, count: 0, problem: null };
 
 export const useVideo = create<VideoFeed>(() => ({
   ready: false,
-  settings: { mix: "audio", transition: "fade", fx: [], source: "visuals", visual: "rings", lyrics: true, titles: true, singers: true },
+  settings: SETTINGS,
   open: false,
   singerOpen: false,
   manual: 0,
@@ -36,6 +51,7 @@ export const useVideo = create<VideoFeed>(() => ({
   visuals: [],
   karaoke: null,
   message: null,
+  slide: NO_SLIDE,
 }));
 
 /** The latest engine status, for the picture (not React state). */
@@ -71,11 +87,12 @@ export function startVideoFeed(): Promise<void> {
     await listen<number>("video-mix", (e) => useVideo.setState({ manual: e.payload }));
     await listen<KaraokeState>("karaoke", (e) => useVideo.setState({ karaoke: e.payload }));
     await listen<string | null>("video-message", (e) => useVideo.setState({ message: e.payload }));
+    await listen<SlideView>("video-slide", (e) => useVideo.setState({ slide: e.payload }));
     api.karaokeGet().then((karaoke) => useVideo.setState({ karaoke }), console.warn);
     const v = await api.videoGet();
     useVideo.setState({
       ready: true,
-      settings: v.settings,
+      settings: { ...SETTINGS, ...v.settings },
       open: v.open,
       singerOpen: v.singer,
       manual: v.manual,
@@ -84,6 +101,7 @@ export function startVideoFeed(): Promise<void> {
       effects: v.effects,
       visuals: v.visuals,
       message: v.message ?? null,
+      slide: v.slide ?? NO_SLIDE,
     });
   })();
   return started;
@@ -93,5 +111,5 @@ export function startVideoFeed(): Promise<void> {
 export function setVideo(change: Partial<VideoSettings>) {
   const settings = { ...useVideo.getState().settings, ...change };
   useVideo.setState({ settings });
-  api.videoSet(settings);
+  return api.videoSet(settings);
 }

@@ -76,6 +76,7 @@ button:disabled {
 }
 
 .logo-dot {
+  flex: none;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -5123,7 +5124,6 @@ button.danger {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  max-width: 560px;
   height: 28px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--yellow);
@@ -6967,6 +6967,16 @@ html.video-window #root {
 .sched-kind.script,
 .sched-mark.script {
   --kind: var(--yellow);
+}
+
+.sched-kind.announce,
+.sched-mark.announce {
+  --kind: var(--orange);
+}
+
+.sched-kind.slides,
+.sched-mark.slides {
+  --kind: var(--deck-a);
 }
 
 .sched-empty {
@@ -9005,4 +9015,565 @@ button.scr-letter:hover {
 
 .tl-toggle.on {
   color: var(--green);
+}
+
+/* --- audience --- announcements, slides, guests' requests. */
+
+/* Top bar: the word where there is room for it, else the horn. */
+.announce-btn {
+  display: flex;
+  align-items: center;
+}
+
+.announce-icon {
+  display: none;
+}
+
+.announce-btn.on {
+  border-color: var(--orange);
+  color: var(--orange-text);
+  background: color-mix(in srgb, var(--orange) 14%, transparent);
+}
+
+@media (max-width: 1299px) {
+  .announce-btn {
+    padding: 0 8px;
+  }
+
+  .announce-word {
+    display: none;
+  }
+
+  .announce-icon {
+    display: block;
+  }
+}
+
+.modal.wide.announce {
+  width: min(820px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+}
+
+.announce h3 {
+  margin: 0;
+}
+
+.an-text {
+  width: 100%;
+  height: auto;
+  flex: none;
+  padding: 8px 10px;
+  resize: none;
+  line-height: 1.4;
+}
+
+.an-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.an-actions .small {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+}
+
+.an-saying {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.an-saying.hall {
+  color: var(--orange-text);
+}
+
+.an-progress {
+  flex: 1;
+  max-width: 160px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.an-progress span {
+  display: block;
+  height: 100%;
+  background: var(--orange);
+}
+
+.an-problem {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, var(--line));
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.an-rest {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  margin: 0 -20px -18px;
+  padding: 0 20px 18px;
+  overflow-y: auto;
+}
+
+.an-rest > * {
+  flex: none;
+}
+
+.an-setup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.an-setup > section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.an-sliders {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 46px;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.an-sliders input {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--orange);
+}
+
+.an-sliders output {
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 11px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.an-over,
+.an-duck {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.an-duck {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.an-duck .text-input.num {
+  width: 52px;
+  height: 26px;
+}
+
+.an-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.an-note code {
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
+.an-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.an-head .an-note {
+  flex: 1;
+  min-width: 0;
+}
+
+.an-phrases {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.an-phrase {
+  display: flex;
+  scroll-margin: 8px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.an-phrase.editing {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.an-phrase.editing .an-text {
+  flex: 1 1 60%;
+  width: auto;
+}
+
+.an-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.an-number {
+  flex: none;
+  min-width: 22px;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 12px;
+  text-align: right;
+}
+
+.an-words {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+
+.an-words em {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.sched-say {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* Slides, in the panel «Видео». A low window scrolls it. */
+.video-panel {
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
+.video-panel > * {
+  flex: none;
+}
+
+.slides-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.slides-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.slides-times {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.slides-times .text-input.num {
+  width: 58px;
+  height: 24px;
+}
+
+.slides-times label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.slides-problem {
+  margin: 0;
+  color: var(--yellow);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* Requests. The code and the settings scroll away with the list: in a low
+   window there is one row of height for everything. */
+.list-item.requests .folder-icon {
+  color: var(--deck-a);
+}
+
+.folder .count.unread {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--deck-a);
+  color: var(--on-accent);
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+}
+
+.rq-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rq-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.rq-clear {
+  margin-left: auto;
+}
+
+/* (Not the whole panel: its menu and the big code belong to the window.) */
+.rq-body {
+  container: requests / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rq-error {
+  margin: 0;
+  color: var(--yellow);
+  font-size: 12px;
+}
+
+.rq-body > .rq-error {
+  padding: 8px 10px 0;
+}
+
+.rq-setup {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  gap: 18px;
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rq-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rq-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rq-settings .text-input,
+.rq-settings select {
+  height: 26px;
+}
+
+.rq-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.rq-code {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.rq-code .remote-qr {
+  padding: 8px;
+  border-radius: 8px;
+}
+
+.rq-code .remote-qr svg {
+  width: 148px;
+  height: 148px;
+}
+
+.rq-code button.remote-qr {
+  border: 0;
+  cursor: zoom-in;
+}
+
+.modal.rq-big {
+  align-items: center;
+  width: auto;
+}
+
+.rq-big header {
+  align-self: stretch;
+}
+
+.rq-big .remote-qr svg {
+  width: min(420px, calc(100vh - 260px));
+  height: min(420px, calc(100vh - 260px));
+}
+
+.rq-big:has(.rq-error) .remote-qr svg {
+  width: min(420px, calc(100vh - 300px));
+  height: min(420px, calc(100vh - 300px));
+}
+
+.rq-big .remote-link {
+  flex: none;
+  font-size: 18px;
+}
+
+.rq-how {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rq-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: start;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 transparent;
+}
+
+.rq-row.unread {
+  background: color-mix(in srgb, var(--deck-a) 8%, transparent);
+  box-shadow: inset 3px 0 0 var(--deck-a);
+}
+
+.rq-time {
+  padding-top: 1px;
+  color: var(--muted);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
+.rq-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.rq-line b,
+.rq-what p {
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.rq-name {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rq-chip {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.rq-chip.queued {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.rq-what p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.rq-buttons {
+  display: flex;
+  gap: 4px;
+}
+
+.rq-reply {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2 / -1;
+  align-items: center;
+  gap: 5px;
+}
+
+.rq-reply .text-input {
+  flex: 1 1 220px;
+  height: 26px;
+}
+
+.rq-empty,
+.rq-foot {
+  margin: 0;
+  padding: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rq-foot {
+  font-size: 11px;
+}
+
+/* A narrow panel: the buttons under the words, the code under the settings. */
+@container requests (max-width: 760px) {
+  .rq-row {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+
+  .rq-buttons {
+    flex-wrap: wrap;
+    grid-column: 2;
+  }
+
+  .rq-setup {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
 }

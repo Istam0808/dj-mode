@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use dj_engine::EngineSnapshot;
@@ -125,6 +125,7 @@ pub struct Server {
     clients: Mutex<Vec<Client>>,
     on_message: Box<OnMessage>,
     on_change: Box<OnChange>,
+    listening: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Server {
@@ -132,9 +133,18 @@ impl Server {
         let listener = TcpListener::bind(SocketAddr::new(ip, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let server = Arc::new(Server { port, key, stop: AtomicBool::new(false), next: AtomicU64::new(1), clients: Mutex::new(Vec::new()), on_message, on_change });
+        let server = Arc::new(Server {
+            port,
+            key,
+            stop: AtomicBool::new(false),
+            next: AtomicU64::new(1),
+            clients: Mutex::new(Vec::new()),
+            on_message,
+            on_change,
+            listening: Mutex::new(None),
+        });
         let s = server.clone();
-        thread::Builder::new().name("remote".into()).spawn(move || {
+        let listening = thread::Builder::new().name("remote".into()).spawn(move || {
             while !s.stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, peer)) => {
@@ -145,6 +155,7 @@ impl Server {
                 }
             }
         })?;
+        *server.listening.lock().unwrap() = Some(listening);
         Ok(server)
     }
 
@@ -167,8 +178,13 @@ impl Server {
         }
     }
 
+    /// Let every phone go and stop listening; the port is free after it (the
+    /// next server, with a new key, wants the same one at once).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.listening.lock().unwrap().take() {
+            let _ = t.join();
+        }
         for c in self.clients.lock().unwrap().iter() {
             let _ = c.sock.shutdown(Shutdown::Both);
         }
@@ -327,7 +343,8 @@ fn view(st: &AppState) -> RemoteView {
 /// connected before are let go).
 pub fn apply(app: &AppHandle) {
     let st = app.state::<AppState>();
-    if let Some(old) = st.remote.server.lock().unwrap().take() {
+    let old = st.remote.server.lock().unwrap().take();
+    if let Some(old) = old {
         old.stop();
     }
     *st.remote.error.lock().unwrap() = None;
@@ -780,11 +797,15 @@ mod tests {
     type Seen = Arc<Mutex<Vec<(u64, bool)>>>;
 
     fn echo_server() -> (Arc<Server>, Seen) {
+        echo_server_at(0)
+    }
+
+    fn echo_server_at(port: u16) -> (Arc<Server>, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         let server = Server::start(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            0,
+            port,
             "k3y".into(),
             Box::new(|phone, v| vec![json!({ "t": "echo", "from": phone.device, "got": v }).to_string()]),
             Box::new(move |phones, phone, joined| {
@@ -859,11 +880,13 @@ mod tests {
         assert_eq!(phone.read().unwrap()["t"], "hello");
         server.stop();
         assert!(phone.read().is_none(), "closed");
-        // The listening thread looks every 50 ms; a busy machine is slower.
-        let free = (0..40).any(|_| {
-            thread::sleep(Duration::from_millis(50));
-            TcpListener::bind(("127.0.0.1", port)).is_ok()
-        });
-        assert!(free, "the port is free again");
+        // Free at once: a new key starts the next server on the same port.
+        for _ in 0..5 {
+            let (next, _) = echo_server_at(port);
+            let mut phone = Browser::open(port);
+            phone.send(r#"{"k":"k3y"}"#);
+            assert_eq!(phone.read().unwrap()["t"], "hello");
+            next.stop();
+        }
     }
 }

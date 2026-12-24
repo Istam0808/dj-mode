@@ -137,7 +137,7 @@ export interface VideoSettings {
   transition: string;
   fx: string[];
   /** For tracks without a picture. */
-  source: "cover" | "visuals" | "black";
+  source: "cover" | "visuals" | "slides" | "black";
   visual: string;
   /** Karaoke: lyrics and CD+G graphics on screen. */
   lyrics: boolean;
@@ -145,6 +145,31 @@ export interface VideoSettings {
   titles: boolean;
   /** The next karaoke singers, between songs. */
   singers: boolean;
+  slides: SlideSettings;
+}
+
+/** Pictures of a folder, one after another. */
+export interface SlideSettings {
+  folder: string | null;
+  /** How long each stays, in `unit`. */
+  every: number;
+  unit: "secs" | "bars";
+  /** Seconds one takes to come over the other. */
+  fade: number;
+  shuffle: boolean;
+}
+
+/** The slide on the screen now. */
+export interface SlideView {
+  /** Over films too (by hand, by a script or by the schedule). */
+  on: boolean;
+  path: string | null;
+  /** The one after it, to be opened ahead. */
+  next: string | null;
+  /** Pictures in the folder. */
+  count: number;
+  /** Why there are none. */
+  problem: string | null;
 }
 
 /** What a deck's file offers besides its sound. */
@@ -173,6 +198,7 @@ export interface VideoView {
   visuals: string[];
   /** Words the event scheduler shows on the screen. */
   message?: string | null;
+  slide: SlideView;
 }
 
 export interface EngineSnapshot {
@@ -189,6 +215,8 @@ export interface EngineSnapshot {
   masterFxOn: boolean[];
   /** The sandbox, while on: the deck the audience hears, where and how. */
   sandbox: SandboxSnapshot | null;
+  /** An announcement being heard: in the hall, or in the headphones only. */
+  announce: { playing: boolean; phones: boolean; progress: number };
 }
 
 export interface SandboxSnapshot {
@@ -1195,7 +1223,13 @@ export interface DownloadEvent {
 }
 
 /** What a scheduled event does. */
-export type ScheduleAct = { kind: "track"; path: string } | { kind: "text"; text: string } | { kind: "script"; script: string; end: string };
+export type ScheduleAct =
+  | { kind: "track"; path: string }
+  | { kind: "text"; text: string }
+  | { kind: "script"; script: string; end: string }
+  /** As a phrase of the window «Анонс»: `file` set, it is played and `text` is its name. */
+  | { kind: "announce"; text: string; file: string | null }
+  | { kind: "slides" };
 
 /** When it starts: seconds after the schedule starts, or a time of day (minutes after midnight). */
 export type ScheduleWhen = { kind: "after"; secs: number } | { kind: "at"; minute: number };
@@ -1257,6 +1291,87 @@ export interface CleanExported {
   title: string;
   /** Seconds. */
   length: number;
+}
+
+// ---------------------------------------------------------- announcements --
+
+/** Words for the system's voice, or a sound file (then `text` is its name). */
+export interface Phrase {
+  text: string;
+  file: string | null;
+}
+
+export interface AnnounceSettings {
+  /** A voice's id; null: by the language of the text. */
+  voice: string | null;
+  /** 1: as the voice speaks by itself. */
+  speed: number;
+  /** Semitones. */
+  pitch: number;
+  echo: boolean;
+  /** The music meanwhile: quieter, without its singer, or as it is. */
+  over: "duck" | "voice" | "none";
+  /** How much quieter, dB. */
+  duckDb: number;
+  volume: number;
+  /** `announce N` plays the one numbered N, from 1. */
+  phrases: Phrase[];
+}
+
+export interface AnnounceView {
+  settings: AnnounceSettings;
+  /** Why nothing can be heard in the headphones alone, if so. */
+  phones: string | null;
+  /** A voice is being made. */
+  busy: boolean;
+  mac: boolean;
+}
+
+export interface Voice {
+  id: string;
+  name: string;
+  /** "ru-RU" */
+  lang: string;
+}
+
+// -------------------------------------------------------- guests' requests --
+
+/** Where the guests may search for a song. */
+export type RequestCatalog = { kind: "off" } | { kind: "all" } | { kind: "list"; id: number };
+
+export interface RequestSettings {
+  enabled: boolean;
+  port: number;
+  /** The evening's name, as the guests see it. */
+  title: string;
+  catalog: RequestCatalog;
+}
+
+export interface RequestItem {
+  id: number;
+  /** Unix seconds. */
+  at: number;
+  name: string;
+  song: string;
+  message: string;
+  /** The library's file, when the guest picked the song there. */
+  path: string | null;
+  state: "new" | "queued";
+  unread: boolean;
+  reply: string;
+}
+
+export interface RequestsView {
+  settings: RequestSettings;
+  /** What the QR code holds. */
+  link: string | null;
+  /** No network: only this computer can open the page. */
+  offline: boolean;
+  listening: boolean;
+  error: string | null;
+  /** Newest first. */
+  items: RequestItem[];
+  unread: number;
 }
 
 // --------------------------------------------------------------- podcast --

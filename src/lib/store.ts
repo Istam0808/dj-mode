@@ -5,6 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { watchDownloads } from "./downloads";
 import { watchUpdates } from "./update";
+import { watchAnnounce } from "./announce";
+import { watchRequests } from "./requests";
 import { watchSchedule } from "./schedule";
 import { draftEpisode, watchPodcast } from "./podcast";
 import { inFolder } from "./podcastInfo";
@@ -219,6 +221,8 @@ export type Source =
   | { kind: "filter"; id: number }
   /** The karaoke singers' queue. */
   | { kind: "karaoke" }
+  /** What the guests ask for from their phones. */
+  | { kind: "requests" }
   /** Tracks to mix into from a deck's track. */
   | { kind: "suggest"; deck: number };
 
@@ -821,6 +825,8 @@ export async function startBridge() {
   await watchDownloads((msg) => useStore.getState().notify(msg));
   await watchUpdates();
   await watchSchedule((msg) => useStore.getState().notify(msg));
+  await watchAnnounce((msg, action) => useStore.getState().notify(msg, action));
+  await watchRequests((msg) => useStore.getState().notify(msg));
   await watchPodcast((msg) => useStore.getState().notify(msg));
 
   await listen<ListView[]>("lists-changed", (e) => {

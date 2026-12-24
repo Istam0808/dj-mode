@@ -10,6 +10,7 @@ import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
 import { ImportDialog } from "./ImportDialog";
 import { usePicks } from "../lib/picks";
 import { openPodcast, usePodcast } from "../lib/podcast";
+import { useRequests } from "../lib/requests";
 
 function same(a: Source, b: Source): boolean {
   if (a.kind !== b.kind) return false;
@@ -54,6 +55,26 @@ function PodcastRow() {
       <span className="folder-icon">◉</span>
       <span className="list-name">Подкаст</span>
       {adding != null && <span className="count">{adding} %</span>}
+    </button>
+  );
+}
+
+/** What the guests ask for: how many are not read, and whether they can. */
+function RequestsRow() {
+  const on = useStore((s) => s.source.kind === "requests");
+  const openSource = useStore((s) => s.openSource);
+  const open = useRequests((s) => !!s.view?.listening);
+  const unread = useRequests((s) => s.view?.unread ?? 0);
+  return (
+    <button
+      className={`folder list-item requests ${on ? "on" : ""}`}
+      onClick={() => openSource({ kind: "requests" })}
+      title={`Заявки гостей: песни и сообщения с телефонов в той же сети Wi-Fi${unread ? `\nНепрочитанных: ${unread}` : ""}`}
+    >
+      <span className="folder-icon">✉</span>
+      <span className="list-name">Заявки</span>
+      {open && <span className="live-dot" title="Заявки принимаются" />}
+      <span className={`count ${unread ? "unread" : ""}`}>{unread || ""}</span>
     </button>
   );
 }
@@ -326,6 +347,7 @@ export function LibrarySidebar() {
         {karaoke?.now && !karaoke.now.starting && <span className="live-dot" title="Сейчас поёт певец" />}
         <span className="count">{karaoke?.queue.length || ""}</span>
       </button>
+      <RequestsRow />
       {lists.filter((l) => l.kind === "playlist").map(listButton)}
 
       <div className="side-head">

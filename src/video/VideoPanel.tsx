@@ -1,8 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
+import { open as openFile } from "@tauri-apps/plugin-dialog";
 import { useEffect, useRef, useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
+import type { SlideSettings } from "../lib/types";
 import { setVideo, useVideo } from "./feed";
+import { unitName } from "./slides";
 import { VideoStage } from "./VideoStage";
 
 const TRANSITION_LABELS: Record<string, string> = {
@@ -145,9 +149,10 @@ function VideoPanel() {
         <select value={s.source} onChange={(e) => setVideo({ source: e.target.value as typeof s.source })}>
           <option value="cover">Обложка</option>
           <option value="visuals">Визуализация</option>
+          <option value="slides">Слайды</option>
           <option value="black">Чёрный экран</option>
         </select>
-        {s.source !== "black" && (
+        {(s.source === "cover" || s.source === "visuals") && (
           <select value={s.visual} onChange={(e) => setVideo({ visual: e.target.value })} title={s.source === "cover" ? "Фон вокруг обложки и для треков без неё" : undefined}>
             {v.visuals.map((x) => (
               <option key={x} value={x}>
@@ -157,6 +162,7 @@ function VideoPanel() {
           </select>
         )}
       </div>
+      <SlidesRow />
       <label className="video-check">
         <input type="checkbox" checked={s.lyrics} onChange={(e) => setVideo({ lyrics: e.target.checked })} />
         Караоке: текст песни (.lrc рядом с файлом или в тегах) и графика CD+G (.cdg)
@@ -171,6 +177,66 @@ function VideoPanel() {
       </label>
       {note && <p className="video-note">{note}</p>}
     </div>
+  );
+}
+
+/** Pictures from a folder: over films at a click, or in place of a film for
+ * tracks without one. How they change is asked only where they are shown. */
+function SlidesRow() {
+  const s = useVideo((v) => v.settings.slides);
+  const chosen = useVideo((v) => v.settings.source === "slides");
+  const { on, count, problem } = useVideo((v) => v.slide);
+  const fail = (e: unknown) => useStore.getState().notify(String(e));
+  const set = (change: Partial<SlideSettings>) => setVideo({ slides: { ...useVideo.getState().settings.slides, ...change } });
+  const pick = async () => {
+    const folder = await openFile({ directory: true, multiple: false, title: "Папка со слайдами", defaultPath: s.folder ?? undefined });
+    if (typeof folder !== "string") return false;
+    await set({ folder });
+    return true;
+  };
+  const toggle = async () => {
+    // Nothing to show yet: the first click asks for the folder.
+    if (!on && !s.folder && !(await pick())) return;
+    api.videoSlides(!on).catch(fail);
+  };
+  return (
+    <>
+      <div className="video-row">
+        <span className="video-label">Слайды</span>
+        <button className={`small ${on ? "on" : ""}`} onClick={toggle} aria-pressed={on} title="Картинки из папки — на экран, и поверх клипов. Текст караоке остаётся сверху">
+          {on ? "Убрать слайды" : "Показать слайды"}
+        </button>
+        {(chosen || on) && s.folder && !problem && <span className="slides-count">Картинок: {count}</span>}
+      </div>
+      {(chosen || on) && (
+        <div className="slides-setup">
+          <div className="folder-pick">
+            <span title={s.folder ?? undefined}>{s.folder ?? "папка не выбрана"}</span>
+            <button className="small" onClick={pick} title="JPG, PNG, WebP, GIF, BMP">
+              Папка…
+            </button>
+          </div>
+          {problem && <p className="slides-problem">{problem}</p>}
+          <div className="slides-times">
+            <span>Менять через</span>
+            <NumberField value={s.every} min={s.unit === "bars" ? 1 : 2} max={s.unit === "bars" ? 64 : 600} onChange={(every) => set({ every })} />
+            <select value={s.unit} onChange={(e) => set({ unit: e.target.value as SlideSettings["unit"] })} title="Такты считаются по деке, которую слышно громче всех; без сетки или в тишине такт — 2 секунды">
+              <option value="secs">{unitName("secs", s.every)}</option>
+              <option value="bars">{unitName("bars", s.every)}</option>
+            </select>
+          </div>
+          <div className="slides-times">
+            <span>Наплыв</span>
+            <NumberField value={s.fade} min={0} max={5} step={0.1} onChange={(fade) => set({ fade })} title="0–5 секунд, не дольше половины показа" />
+            <span>с</span>
+            <label>
+              <input type="checkbox" checked={s.shuffle} onChange={(e) => set({ shuffle: e.target.checked })} />
+              Вперемешку
+            </label>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

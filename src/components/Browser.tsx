@@ -15,11 +15,13 @@ import { TrackCleaner } from "./TrackCleaner";
 import { TagEditor } from "./TagEditor";
 import { TransitionEditor } from "./TransitionEditor";
 import { KaraokePanel } from "./KaraokePanel";
+import { RequestsPanel } from "./RequestsPanel";
 import { SuggestPanel } from "./SuggestPanel";
 import { LibrarySidebar } from "./LibrarySidebar";
 import { SearchLink } from "./LinkCard";
 import { NextBar } from "./NextBar";
 import { parseLink } from "../lib/links";
+import { hasWords, searchWords, trackText } from "../lib/search";
 import { fileTitle } from "../lib/linkText";
 import { deckTrack, dropOnLink, linkTracks } from "../lib/trackLinks";
 import { barsLabel } from "../lib/mixTiming";
@@ -173,14 +175,9 @@ export function Browser() {
 
   const rows = useMemo(() => {
     const ref = refBpm || refKey ? { bpm: refBpm, camelot: refKey } : null;
-    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    const words = searchWords(search);
     let out = sourceRows(library.tracks, items, source, lists, ref);
-    if (words.length) {
-      out = out.filter(({ t }) => {
-        const hay = `${t.title} ${t.artist} ${t.album} ${t.genre} ${t.camelot ?? ""} ${t.key ?? ""}`.toLowerCase();
-        return words.every((w) => hay.includes(w));
-      });
-    }
+    if (words.length) out = out.filter(({ t }) => hasWords(trackText(t), words));
     out = quickFilter(out, quick, ref);
     return [...out].sort((a, b) => compare(a, b, sort.key) * (sort.desc ? -1 : 1));
   }, [library, items, source, lists, search, sort, quick, refBpm, refKey]);
@@ -346,6 +343,8 @@ export function Browser() {
 
       {source.kind === "karaoke" ? (
         <KaraokePanel />
+      ) : source.kind === "requests" ? (
+        <RequestsPanel />
       ) : source.kind === "suggest" ? (
         <SuggestPanel deck={source.deck} />
       ) : (

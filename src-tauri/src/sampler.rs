@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +26,8 @@ const BUILT_IN_NAME: &str = "ВСТРОЕННЫЙ";
 /// Longer files belong on a deck (and would eat memory on a pad).
 const MAX_SECS: f64 = 60.0;
 const NAME_MAX: usize = 24;
+/// Announcements kept on pads have banks of their own.
+const ANNOUNCEMENTS: &str = "АНОНСЫ";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +99,22 @@ impl Banks {
             0 => Err("Встроенный банк не меняется — выберите свой банк".into()),
             b => self.banks.get_mut(b - 1).ok_or_else(|| "Нет такого банка".into()),
         }
+    }
+
+    /// The first empty pad of the banks for announcements: the bank (as
+    /// `user` counts) and the pad. None left: a new bank.
+    fn announcement_pad(&mut self) -> (usize, usize) {
+        for n in 1.. {
+            let name = if n == 1 { ANNOUNCEMENTS.to_string() } else { format!("{ANNOUNCEMENTS} {n}") };
+            let Some(b) = self.banks.iter().position(|b| b.name == name) else {
+                self.banks.push(Bank::new(name));
+                return (self.banks.len(), 0);
+            };
+            if let Some(pad) = self.banks[b].pads.iter().position(Option::is_none) {
+                return (b + 1, pad);
+            }
+        }
+        unreachable!("there are only so many banks")
     }
 
     fn referenced(&self, path: &str) -> bool {
@@ -410,6 +428,37 @@ fn assign(app: &AppHandle, bank: usize, pad: usize, file: PadFile, track: Track)
     }
     save(&st.paths.data, &s.banks);
     changed(app, &s);
+}
+
+/// Keep an announcement on a pad of its own bank (the active bank stays):
+/// where it is, in words.
+pub(crate) fn save_announcement(app: &AppHandle, name: &str, t: &Track) -> CmdResult<String> {
+    // One at a time: two would take the same pad.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let st = app.state::<AppState>();
+    let dir = st.paths.data.join(SAMPLES_DIR);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("say-{stamp}.wav"));
+    let (from, to) = pad_part(t);
+    let samples = t.copy(from, to);
+    std::fs::create_dir_all(&dir).and_then(|_| write_wav(&path, t.sample_rate, &samples)).map_err(|e| format!("Не удалось сохранить анонс: {e}"))?;
+    let (bank, pad, bank_name) = {
+        let mut s = st.sampler.lock().unwrap();
+        let (bank, pad) = s.banks.announcement_pad();
+        (bank, pad, s.banks.banks[bank - 1].name.clone())
+    };
+    let file = PadFile::new(path.to_string_lossy().into_owned(), short(name), PadSettings::default());
+    assign(app, bank, pad, file, Track::new(t.sample_rate, samples));
+    Ok(format!("{bank_name} · пэд {}", pad + 1))
+}
+
+/// The frames of an announcement a pad gets: without the silence that gives
+/// the music time to go down (a pad answers at once), and not longer than a
+/// pad takes (the echo of a minute's phrase is).
+fn pad_part(t: &Track) -> (usize, usize) {
+    let from = (0..t.frames()).find(|&i| t.frame(i as isize) != (0.0, 0.0)).unwrap_or(0);
+    (from, t.frames().min(from + (MAX_SECS * t.sample_rate as f64) as usize))
 }
 
 /// Delete a recording no pad uses any more (only ones in our own folder).
@@ -1113,6 +1162,28 @@ mod tests {
         let back: Banks = serde_json::from_str(&json).unwrap();
         assert_eq!(back, b);
         assert!(back.referenced("/x/a.wav"));
+    }
+
+    #[test]
+    fn announcements_get_banks_of_their_own() {
+        let mut b = Banks::default();
+        assert_eq!((b.announcement_pad(), b.active), ((2, 0), 0), "after the user's own, which stays");
+        assert_eq!(b.banks[1].name, "АНОНСЫ");
+        let file = |i: usize| PadFile::new(format!("/say-{i}.wav"), "a".into(), PadSettings::default());
+        for i in 0..SAMPLER_PADS {
+            assert_eq!(b.announcement_pad(), (2, i));
+            b.user(2).unwrap().pads[i] = Some(file(i));
+        }
+        // Full: another one, and the first again once a pad is free.
+        assert_eq!(b.announcement_pad(), (3, 0));
+        assert_eq!(b.banks[2].name, "АНОНСЫ 2");
+        b.user(2).unwrap().pads[3] = None;
+        assert_eq!(b.announcement_pad(), (2, 3));
+        // The silence before a phrase stays out, and so does what is over a
+        // minute.
+        let said = |secs: usize| Track::new(100, [vec![0.0; 30], vec![0.1; secs * 200], vec![0.0; 10]].concat());
+        assert_eq!(pad_part(&said(2)), (15, 220));
+        assert_eq!(pad_part(&said(61)), (15, 6015));
     }
 
     #[test]

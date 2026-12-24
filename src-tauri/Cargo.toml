@@ -53,6 +53,10 @@ core-foundation = "0.10"
 # are opened shared: other programs keep theirs.
 hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 
+[target.'cfg(windows)'.dependencies]
+# The system's voices for the announcements (MIT/Apache).
+windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }
+
 [dev-dependencies]
 # Writing karaoke ZIPs in tests (MIT).
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

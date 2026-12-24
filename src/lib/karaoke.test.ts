@@ -24,6 +24,7 @@ test("the song search wants every word and puts karaoke archives first", () => {
   assert.equal(findSongs(tracks, "opera").length, 1, "the album counts too");
   assert.deepEqual(findSongs(tracks, "   "), [], "nothing typed, nothing offered");
   assert.equal(findSongs(tracks, "queen", 2).length, 2);
+  assert.equal(findSongs([track("/k/a.zip", "С днём рождения", "Барбарики")], "с днем").length, 1, "ё and е are one letter");
 });
 
 test("a song's name comes from the library, else from the file", () => {

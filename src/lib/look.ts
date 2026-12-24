@@ -225,6 +225,7 @@ export type Part =
   | "sampler"
   | "sandbox"
   | "cast"
+  | "announce"
   | "schedule"
   | "midi"
   | "decks";
@@ -260,6 +261,7 @@ export const inUse = {
   sampler: (s: Pick<SamplerSnapshot, "playing"> | undefined, recording: boolean, editing: boolean) => recording || editing || !!s?.playing.some(Boolean),
   sandbox: (s: Pick<EngineSnapshot, "sandbox"> | null) => s?.sandbox != null,
   cast: (c: Pick<CastStatus, "live">) => c.live,
+  announce: (s: Pick<EngineSnapshot, "announce"> | null) => !!s?.announce?.playing,
   schedule: (v: { since: number | null } | null) => v?.since != null,
   midi: (devices: readonly unknown[]) => devices.length > 0,
   decks: (four: boolean) => four,

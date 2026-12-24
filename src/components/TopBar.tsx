@@ -7,6 +7,7 @@ import { inUse, shows } from "../lib/look";
 import { useSchedule } from "../lib/schedule";
 import { DECK_COLORS, DECK_NAMES, live, useStore } from "../lib/store";
 import { VideoButton } from "../video/VideoPanel";
+import { AnnounceButton } from "./AnnouncePanel";
 import { UpdateButton } from "./UpdateBanner";
 import { ScheduleButton } from "./SchedulePanel";
 
@@ -205,6 +206,7 @@ export function TopBar() {
   const layout = useStore((s) => s.look.layout);
   const sandbox = useStore((s) => shows(s.look.layout, "sandbox", inUse.sandbox(s.status)));
   const cast = useStore((s) => shows(s.look.layout, "cast", inUse.cast(s.cast)));
+  const announce = useStore((s) => shows(s.look.layout, "announce", inUse.announce(s.status)));
   const midi = useStore((s) => shows(s.look.layout, "midi", inUse.midi(s.midiDevices) || inUse.midi(openHid(s.hid))));
   const decks = useStore((s) => shows(s.look.layout, "decks", inUse.decks(s.fourDecks)));
   const schedule = useSchedule((s) => shows(layout, "schedule", inUse.schedule(s.view)));
@@ -222,7 +224,7 @@ export function TopBar() {
       </div>
       <div className="topbar-right">
         {running && (
-          <span className="audio-info" title={xruns ? `Пропусков буфера: ${xruns}` : "Аудио работает"}>
+          <span className={`audio-info ${xruns ? "lost" : ""}`} title={xruns ? `Пропусков буфера: ${xruns}` : "Аудио работает"}>
             {(rate / 1000).toFixed(1)} kHz{xruns ? ` · ${xruns} xrun` : ""}
           </span>
         )}
@@ -235,6 +237,7 @@ export function TopBar() {
         <UpdateButton />
         <RecButton />
         {cast && <CastButton />}
+        {announce && <AnnounceButton />}
         {schedule && <ScheduleButton />}
         <VideoButton />
         {decks && <DecksSwitch />}

@@ -13,18 +13,22 @@ fn name(d: usize) -> char {
     (b'A' + d as u8) as char
 }
 
-/// Why the sandbox can't start now, if it can't.
-pub fn refusal(routing: Routing, outputs: u16, automix: bool, snap: &EngineSnapshot) -> Option<String> {
-    let phones = match routing {
+/// Where the headphones are switched on.
+pub const PHONES: &str = "«Настройки» → «Звук» → «Схема подключения»: «Колонки + наушники» (карта с 4 выходами) или «Сплит-кабель (моно)»";
+
+/// The app has an output for the headphones.
+pub fn has_phones(routing: Routing, outputs: u16) -> bool {
+    match routing {
         Routing::MasterHeadphones => outputs >= 4,
         Routing::SplitMono => true,
         _ => false,
-    };
-    if !phones {
-        return Some(
-            "Sandbox слышно только в наушниках: «Настройки» → «Звук» → «Схема подключения»: «Колонки + наушники» (карта с 4 выходами) или «Сплит-кабель (моно)»"
-                .into(),
-        );
+    }
+}
+
+/// Why the sandbox can't start now, if it can't.
+pub fn refusal(routing: Routing, outputs: u16, automix: bool, snap: &EngineSnapshot) -> Option<String> {
+    if !has_phones(routing, outputs) {
+        return Some(format!("Sandbox слышно только в наушниках: {PHONES}"));
     }
     if automix {
         return Some("Идёт Automix — выключите его, чтобы репетировать переход".into());
@@ -117,6 +121,7 @@ mod tests {
             recording: false,
             record_dropped: 0,
             sandbox: None,
+            announce: Default::default(),
         }
     }
 

@@ -1,7 +1,8 @@
 //! The event scheduler: things to do at set times. An event puts a track on
-//! (mixed in on deck A or B), shows words on the video screen, or runs an
-//! action-language script; it starts some time after the schedule does, or
-//! at a time of day; it may stop after a while or at a time, and repeat.
+//! (mixed in on deck A or B), shows words or slides on the video screen,
+//! says an announcement, or runs an action-language script; it starts some
+//! time after the schedule does, or at a time of day; it may stop after a
+//! while or at a time, and repeat.
 //! Schedules are kept by name; the current one is the one that runs.
 
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::announce::Phrase;
 use crate::control::run::Input;
 use crate::karaoke::DeckView;
 use crate::AppState;
@@ -45,6 +47,15 @@ pub enum Act {
         #[serde(default)]
         end: String,
     },
+    /// A phrase over the music: a text, or a sound file (`text` is its
+    /// label then). It ends by itself.
+    Announce {
+        text: String,
+        #[serde(default)]
+        file: Option<String>,
+    },
+    /// The slides on the video screen, over films too.
+    Slides,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -195,7 +206,16 @@ impl Event {
                     return Err(format!("Событие {label}: пустой скрипт"));
                 }
             }
-            Act::Track { .. } => {}
+            Act::Announce { text, file } => {
+                let p = Phrase { text: std::mem::take(text), file: file.take() }.cleaned();
+                if p.is_empty() {
+                    return Err(format!("Событие {label}: пустой анонс"));
+                }
+                (*text, *file) = (p.text, p.file);
+                // Nothing to stop.
+                self.stop = Stop::Never;
+            }
+            Act::Track { .. } | Act::Slides => {}
         }
         Ok(self)
     }
@@ -462,13 +482,59 @@ impl Player {
 
 // ------------------------------------------------------------- runtime --
 
+/// The words on the video screen.
+#[derive(Debug, Default)]
+struct Words {
+    /// Whose they are (0: a guest's message; events' ids start at 1).
+    on: Option<(u64, String)>,
+    /// An event's words a guest's message covers for its few seconds.
+    under: Option<(u64, String)>,
+}
+
+impl Words {
+    /// Event `id` puts its words on. The event whose place that was, if
+    /// there was one: it is over.
+    fn start(&mut self, id: u64, text: String) -> Option<u64> {
+        let before = std::mem::take(self);
+        self.on = Some((id, text));
+        [before.on, before.under].into_iter().flatten().map(|w| w.0).find(|&b| b != 0 && b != id)
+    }
+
+    /// Event `id` takes its words off, covered or not; whether the screen
+    /// changes.
+    fn stop(&mut self, id: u64) -> bool {
+        self.under.take_if(|w| w.0 == id);
+        self.on.take_if(|w| w.0 == id).is_some()
+    }
+
+    /// A guest's message, over the event's words, or (None) off them again;
+    /// whether the screen changes.
+    fn guest(&mut self, text: Option<String>) -> bool {
+        let theirs = self.on.as_ref().is_some_and(|w| w.0 == 0);
+        match text {
+            Some(t) => {
+                let was = self.on.replace((0, t));
+                if !theirs {
+                    self.under = was;
+                }
+                true
+            }
+            // (An event has put its own there since.)
+            None if !theirs => false,
+            None => {
+                self.on = self.under.take();
+                true
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Scheduler {
     book: Mutex<Book>,
     run: Mutex<Option<Run>>,
     player: Mutex<Player>,
-    /// The words on the video screen, and the event they are for.
-    message: Mutex<Option<(u64, String)>>,
+    message: Mutex<Words>,
     /// Last look (unix seconds): a few a second is plenty.
     last: Mutex<f64>,
 }
@@ -490,7 +556,7 @@ impl Scheduler {
 
     /// The words on the video screen now.
     pub fn message(&self) -> Option<String> {
-        self.message.lock().unwrap().as_ref().map(|m| m.1.clone())
+        self.message.lock().unwrap().on.as_ref().map(|m| m.1.clone())
     }
 }
 
@@ -557,16 +623,27 @@ fn label(e: &Event) -> String {
             Act::Track { path } => Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             Act::Text { text } => text.chars().take(30).collect(),
             Act::Script { script, .. } => script.chars().take(30).collect(),
+            Act::Announce { text, file } => Phrase { text: text.clone(), file: file.clone() }.label(),
+            Act::Slides => "Слайды".into(),
         }
     } else {
         e.name.clone()
     }
 }
 
-fn set_message(app: &AppHandle, st: &AppState, m: Option<(u64, String)>) {
-    let text = m.as_ref().map(|m| m.1.clone());
-    *st.schedule.message.lock().unwrap() = m;
-    let _ = app.emit("video-message", text);
+/// The words on the screen changed: tell the windows.
+fn tell_message(app: &AppHandle, st: &AppState) {
+    let _ = app.emit("video-message", st.schedule.message());
+}
+
+/// Words of nobody's event (a guest's message) on the video screen, or
+/// (None) off it again: an event's words they covered come back, unless
+/// that event has stopped meanwhile.
+pub fn show(app: &AppHandle, st: &AppState, text: Option<String>) {
+    let new = st.schedule.message.lock().unwrap().guest(text);
+    if new {
+        tell_message(app, st);
+    }
 }
 
 fn run_script(app: &AppHandle, st: &AppState, id: u64, src: &str) {
@@ -590,6 +667,14 @@ fn over(st: &AppState, id: u64) {
     if let Some(r) = st.schedule.run.lock().unwrap().as_mut() {
         r.stopped(id);
     }
+}
+
+/// Event `id` lost its place to something else (the DJ switched its slides
+/// off): the window shows it.
+pub fn gone(app: &AppHandle, id: u64) {
+    let st = app.state::<AppState>();
+    over(&st, id);
+    changed(app, &st);
 }
 
 /// Do what the schedule asks.
@@ -616,11 +701,11 @@ fn perform(app: &AppHandle, st: &AppState, fire: Fire) {
                     }
                 }
                 Act::Text { text } => {
-                    let before = st.schedule.message.lock().unwrap().as_ref().map(|m| m.0).filter(|&b| b != id);
+                    let before = st.schedule.message.lock().unwrap().start(id, text.clone());
                     if let Some(b) = before {
                         over(st, b);
                     }
-                    set_message(app, st, Some((id, text.clone())));
+                    tell_message(app, st);
                     if !crate::video::is_open(app, crate::video::Screen::Video) {
                         let _ = app.emit("schedule-problem", format!("Расписание: текст «{}» — откройте окно видео, чтобы его было видно", label(&e)));
                     }
@@ -632,20 +717,30 @@ fn perform(app: &AppHandle, st: &AppState, fire: Fire) {
                         over(st, id);
                     }
                 }
+                Act::Announce { text, file } => {
+                    // (The voice is made on a thread of its own.)
+                    let p = Phrase { text: text.clone(), file: file.clone() };
+                    crate::announce::say_later(app, p.clone(), move |app, e| {
+                        let _ = app.emit("schedule-problem", crate::announce::not_said(&p, &e));
+                    });
+                    over(st, id);
+                }
+                Act::Slides => {
+                    let (before, wrong) = crate::slides::by_event(app, id);
+                    if let Some(b) = before {
+                        over(st, b);
+                    }
+                    let closed = !crate::video::is_open(app, crate::video::Screen::Video);
+                    let wrong = wrong.or_else(|| closed.then(|| "Расписание: слайды — откройте окно видео, чтобы их было видно".into()));
+                    if let Some(w) = wrong {
+                        let _ = app.emit("schedule-problem", w);
+                    }
+                }
             }
         }
         Fire::Stop { .. } => {
             log::info!("schedule: {} stops", label(&e));
-            match &e.act {
-                Act::Track { .. } => st.schedule.player.lock().unwrap().stop(id),
-                Act::Text { .. } => {
-                    let ours = st.schedule.message.lock().unwrap().as_ref().is_some_and(|m| m.0 == id);
-                    if ours {
-                        set_message(app, st, None);
-                    }
-                }
-                Act::Script { end, .. } => run_script(app, st, id, end),
-            }
+            stop_old(app, st, &e);
         }
     }
 }
@@ -810,17 +905,21 @@ pub fn schedule_set(app: AppHandle, state: State<AppState>, schedule: Schedule) 
     Ok(view(&state))
 }
 
-/// Stop an event that is no longer in the schedule as it was.
+/// Stop what an event started (it may no longer be in the schedule as it
+/// was).
 fn stop_old(app: &AppHandle, st: &AppState, o: &Event) {
     match &o.act {
         Act::Track { .. } => st.schedule.player.lock().unwrap().stop(o.id),
         Act::Text { .. } => {
-            let ours = st.schedule.message.lock().unwrap().as_ref().is_some_and(|m| m.0 == o.id);
+            let ours = st.schedule.message.lock().unwrap().stop(o.id);
             if ours {
-                set_message(app, st, None);
+                tell_message(app, st);
             }
         }
         Act::Script { end, .. } => run_script(app, st, o.id, end),
+        // Said to its end.
+        Act::Announce { .. } => {}
+        Act::Slides => crate::slides::event_over(app, o.id),
     }
 }
 
@@ -922,6 +1021,35 @@ mod tests {
     }
 
     #[test]
+    fn a_guests_message_covers_an_events_words_only_for_a_while() {
+        let mut w = Words::default();
+        let on = |w: &Words| w.on.as_ref().map(|m| m.1.clone());
+        let is = |t: &str| Some(t.to_string());
+        assert_eq!(w.start(5, "Маша!".into()), None);
+        // Two of them, one after the other; then the event's come back.
+        assert!(w.guest(is("привет")) && w.guest(is("ещё")));
+        assert_eq!(on(&w), is("ещё"));
+        assert!(w.guest(None));
+        assert_eq!(on(&w), is("Маша!"));
+        assert!(!w.guest(None), "nothing of a guest's to take off");
+        assert_eq!(on(&w), is("Маша!"));
+        // The event stopped under it: nothing comes back.
+        w.guest(is("привет"));
+        assert!(!w.stop(5), "the guest's message stays");
+        assert_eq!(on(&w), is("привет"));
+        assert!(w.guest(None) && on(&w).is_none());
+        // Another event takes the place of both: the one under is over.
+        w.start(5, "Маша!".into());
+        w.guest(is("привет"));
+        assert_eq!(w.start(6, "Салют".into()), Some(5));
+        assert!(!w.guest(None), "its time ran out after");
+        assert_eq!(on(&w), is("Салют"));
+        assert_eq!(w.start(6, "Салют!".into()), None, "itself again");
+        assert_eq!(w.start(7, "Торт".into()), Some(6));
+        assert!(!w.stop(6) && w.stop(7) && on(&w).is_none());
+    }
+
+    #[test]
     fn times_of_day_come_round() {
         assert_eq!(next_at(at(21, 0), 22 * 60 + 30, &tz()), at(22, 30));
         // Past today: tomorrow.
@@ -999,12 +1127,35 @@ mod tests {
         assert_eq!(s.events[0].stop, Stop::Never);
         let bad = Event { act: Act::Script { script: "plya".into(), end: String::new() }, ..ev(1, When::After { secs: 1.0 }) };
         assert!(Schedule { name: String::new(), events: vec![bad] }.cleaned().unwrap_err().contains("e1"));
+        let act = |act| Event { act, stop: Stop::For { secs: 60.0 }, ..ev(1, When::After { secs: 1.0 }) }.cleaned();
+        let said = act(Act::Announce { text: " Зовём \n к столу ".into(), file: Some(" ".into()) }).unwrap();
+        assert_eq!(said.act, Act::Announce { text: "Зовём к столу".into(), file: None });
+        assert_eq!(said.stop, Stop::Never, "it ends by itself");
+        assert!(act(Act::Announce { text: " ".into(), file: None }).unwrap_err().contains("анонс"));
+        assert!(act(Act::Announce { text: String::new(), file: Some("/a.wav".into()) }).is_ok(), "a file says it all");
+        assert_eq!(act(Act::Slides).unwrap().stop, Stop::For { secs: 60.0 });
         let empty = Event { act: Act::Track { path: " ".into() }, ..ev(1, When::After { secs: 1.0 }) };
         assert!(Schedule::default().events.is_empty() && Schedule { name: String::new(), events: vec![empty] }.cleaned().is_err());
         // Kept as JSON the window understands.
         let json = serde_json::to_value(&s.events[0]).unwrap();
         assert_eq!(json["act"]["kind"], "text");
         assert_eq!(json["when"]["kind"], "after");
+    }
+
+    #[test]
+    fn announcements_and_slides_as_the_window_writes_them() {
+        let act = |json: &str| {
+            let a: Act = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::from_value::<Act>(serde_json::to_value(&a).unwrap()).unwrap(), a);
+            a
+        };
+        assert_eq!(act(r#"{"kind":"announce","text":"Привет"}"#), Act::Announce { text: "Привет".into(), file: None });
+        assert_eq!(act(r#"{"kind":"announce","text":"","file":"/snd/a.wav"}"#), Act::Announce { text: String::new(), file: Some("/snd/a.wav".into()) });
+        assert_eq!(act(r#"{"kind":"slides"}"#), Act::Slides);
+        assert_eq!(serde_json::to_value(Act::Slides).unwrap(), serde_json::json!({ "kind": "slides" }));
+        let name = |act| label(&Event { name: String::new(), act, ..ev(1, When::After { secs: 1.0 }) });
+        assert_eq!(name(Act::Slides), "Слайды");
+        assert_eq!(name(act(r#"{"kind":"announce","text":"","file":"/snd/К столу.wav"}"#)), "К столу");
     }
 
     fn deck(path: Option<&str>, playing: bool) -> DeckView {

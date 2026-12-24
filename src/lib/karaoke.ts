@@ -1,4 +1,5 @@
 // The karaoke queue's helpers: pure functions, tested with `npm test`.
+import { hasWords, searchWords } from "./search.ts";
 import type { LibraryTrack } from "./types.ts";
 
 /** How many songs the search offers. */
@@ -15,14 +16,11 @@ export function songOf(path: string, byPath: Map<string, LibraryTrack>): { title
 /** Songs for the search box: every word somewhere in title, artist or
  * album; karaoke archives (ZIP) first. */
 export function findSongs(tracks: LibraryTrack[], query: string, max = FOUND): LibraryTrack[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = searchWords(query);
   if (!words.length) return [];
   const zip = (t: LibraryTrack) => (/\.zip$/i.test(t.path) ? 0 : 1);
   return tracks
-    .filter((t) => {
-      const hay = `${t.title} ${t.artist} ${t.album}`.toLowerCase();
-      return words.every((w) => hay.includes(w));
-    })
+    .filter((t) => hasWords(`${t.title} ${t.artist} ${t.album}`, words))
     .sort((a, b) => zip(a) - zip(b) || a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title))
     .slice(0, max);
 }

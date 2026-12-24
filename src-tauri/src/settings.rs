@@ -24,6 +24,8 @@ pub struct Settings {
     pub look: crate::look::LookSettings,
     pub podcast: crate::podcast::PodcastSettings,
     pub scratch: crate::scratch::Settings,
+    pub requests: crate::requests::Settings,
+    pub announce: crate::announce::Settings,
 }
 
 const FILE: &str = "settings.json";
@@ -115,6 +117,8 @@ mod tests {
         s.podcast.folder = Some("/Музыка/Подкаст".into());
         s.scratch.over = true;
         s.scratch.pads[0] = "cut".into();
+        s.announce.phrases = vec![crate::announce::Phrase { text: "Встречаем именинницу!".into(), file: None }];
+        s.video.slides.folder = Some("/Картинки/Слайды".into());
         s
     }
 
@@ -163,6 +167,7 @@ mod tests {
         assert_eq!(json(&reread("deep", |f| f["record"]["format"] = "opus".into())), without("record"));
         // In the sound card's own section: the rest stays all the same.
         assert_eq!(json(&reread("routing", |f| f["audio"]["routing"] = "splitEars".into())), without("audio"));
+        assert_eq!(json(&reread("over", |f| f["announce"]["over"] = "bass".into())), without("announce"));
     }
 
     #[test]
