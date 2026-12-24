@@ -1,5 +1,5 @@
 //! Encoders for a live stream (a radio server, or listeners straight in):
-//! Ogg Vorbis everywhere, AAC and MP3 from the system's own encoders. Output
+//! Ogg Vorbis and MP3 everywhere, AAC from the system's own encoder. Output
 //! comes in whole pages or frames, so a listener can join at any chunk.
 
 use std::io::{self, Write};
@@ -409,5 +409,57 @@ mod tests {
         assert!((1.3..2.0).contains(&secs), "{secs} s");
         let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.2, "{peak}");
+    }
+
+    /// Where each MP3 frame starts (MPEG-1 Layer III), from the headers.
+    #[cfg(not(windows))]
+    fn mp3_frames(b: &[u8], rate: usize) -> Vec<usize> {
+        const KBPS: [usize; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+        let (mut at, mut out) = (0, Vec::new());
+        while at < b.len() {
+            assert_eq!((b[at], b[at + 1]), (0xFF, 0xFB), "frame {} at {at}", out.len());
+            out.push(at);
+            at += 144_000 * KBPS[(b[at + 2] >> 4) as usize] / rate + (b[at + 2] >> 1 & 1) as usize;
+        }
+        assert_eq!(at, b.len(), "whole frames only");
+        out
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn mp3_stream_plays_from_any_chunk() {
+        assert!(CastFormat::Mp3.available());
+        for (audio, stream) in [(48000, 48000), (44100, 44100), (96000, 48000)] {
+            let mut e = CastEncoder::new(CastFormat::Mp3, audio, 192, None).unwrap();
+            assert_eq!(e.sample_rate(), stream);
+            assert!(e.header().is_empty(), "no headers, no length: a stream has no end");
+            let input = music(3.0, audio);
+            let (mut out, mut chunks) = (Vec::new(), Vec::new());
+            for c in input.chunks(2 * 777) {
+                let at = out.len();
+                e.encode(c, &mut out).unwrap();
+                if out.len() > at {
+                    mp3_frames(&out[at..], stream as usize);
+                    chunks.push(at);
+                }
+            }
+            assert!(!e.retitle("a", "b", &mut out).unwrap(), "the server carries MP3 titles");
+            let frames = mp3_frames(&out, stream as usize).len();
+            let kbps = out.len() as f64 * 8.0 / (frames as f64 * 1152.0 / stream as f64) / 1000.0;
+            assert!((kbps - 192.0).abs() < 2.0, "{kbps} kbit/s");
+            // A listener joining in the middle.
+            let from = chunks[chunks.len() / 3];
+            let dir = std::env::temp_dir().join(format!("djmode-cast-mp3-{audio}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a.mp3"), &out[from..]).unwrap();
+            let t = crate::decode::decode_file(&dir.join("a.mp3"));
+            std::fs::remove_dir_all(&dir).ok();
+            let t = t.unwrap();
+            assert_eq!(t.sample_rate, stream);
+            let secs = t.frames() as f64 / stream as f64;
+            assert!((1.7..2.2).contains(&secs), "{secs} s");
+            let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!((0.4..0.7).contains(&peak), "{peak}");
+        }
     }
 }

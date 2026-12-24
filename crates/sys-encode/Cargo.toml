@@ -1,6 +1,6 @@
 [package]
 name = "sys-encode"
-description = "Compressed audio from the operating system's own encoders: AAC on macOS, AAC and MP3 on Windows"
+description = "Compressed audio from the operating system's own encoders: AAC on macOS, AAC and MP3 on Windows; MP3 elsewhere from audio2mp3-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,3 +8,8 @@ repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
+# MP3 where the system has no encoder for it (MIT or Apache-2.0; no unsafe,
+# no dependencies). Pinned: its sound is held to numbers in dj-engine's tests.
+[target.'cfg(not(windows))'.dependencies]
+audio2mp3-core = "=0.2.0"

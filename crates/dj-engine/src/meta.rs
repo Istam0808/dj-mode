@@ -1,4 +1,5 @@
-//! Tag reading (title, artist, BPM, key…) with Lofty.
+//! Tag reading (title, artist, BPM, key…) with Lofty; of WebM and Matroska,
+//! which it does not know, with Symphonia.
 
 use std::path::Path;
 
@@ -34,6 +35,97 @@ fn tagged(path: &Path) -> Option<lofty::file::TaggedFile> {
     Probe::open(path).and_then(|p| p.read()).ok()
 }
 
+/// WebM and Matroska: tags are read, never written.
+fn is_matroska(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["webm", "mkv", "mka"].iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
+/// The length of a WebM or Matroska file, and what tags it has. (Without
+/// touching the sound: a film may hold a kind nothing here decodes.)
+fn read_matroska(path: &Path, meta: &mut TrackMeta) {
+    let Ok(mut format) = crate::decode::probe(path) else { return };
+    meta.duration = crate::decode::claimed_secs(&*format).unwrap_or(0.0);
+    let set = |field: &mut String, v: &str| {
+        if field.is_empty() {
+            *field = v.trim().to_string();
+        }
+    };
+    let mut album_artist = String::new();
+    if let Some(rev) = format.metadata().skip_to_latest() {
+        let own = rev.media.tags.iter();
+        let tracks = rev.per_track.iter().flat_map(|t| t.metadata.tags.iter());
+        for tag in own.chain(tracks) {
+            let value = tag.raw.value.to_string();
+            let key = tag.raw.key.to_ascii_uppercase();
+            // "ALBUM@ARTIST": what the tag is about, when it is said.
+            let (about, name) = key.split_once('@').unwrap_or(("", &key));
+            match (about, name) {
+                ("ALBUM", "TITLE") | (_, "ALBUM") => set(&mut meta.album, &value),
+                ("" | "TRACK" | "SONG" | "MOVIE", "TITLE") => set(&mut meta.title, &value),
+                ("ALBUM", "ARTIST") => set(&mut album_artist, &value),
+                (_, "ARTIST") => set(&mut meta.artist, &value),
+                (_, "GENRE") => set(&mut meta.genre, &value),
+                (_, "COMMENT") => set(&mut meta.comment, &value),
+                (_, "DATE" | "DATE_RELEASED") => {
+                    meta.year = meta.year.or(value.get(..4).and_then(|y| y.parse().ok()).filter(|&y| y > 0));
+                }
+                _ => {}
+            }
+        }
+    }
+    // (Of a file without a picture ffmpeg says so about its only artist.)
+    set(&mut meta.artist, &album_artist);
+    if meta.title.is_empty() {
+        meta.title = matroska_title(path).unwrap_or_default().trim().to_string();
+    }
+}
+
+/// The title in the header of a WebM or Matroska file: ffmpeg writes it there
+/// and not into the tags, and Symphonia keeps it to itself.
+fn matroska_title(path: &Path) -> Option<String> {
+    use std::io::{BufReader, Read};
+    const SEGMENT: u32 = 0x1853_8067;
+    const INFO: u32 = 0x1549_A966;
+    const CLUSTER: u32 = 0x1F43_B675;
+    const TITLE: u32 = 0x7BA9;
+    /// A number whose first byte says how many follow; `keep` leaves the
+    /// mark of the length in, as ids are written.
+    fn number(r: &mut impl Read, keep: bool) -> Option<u64> {
+        let mut b = [0u8];
+        r.read_exact(&mut b).ok()?;
+        let len = b[0].leading_zeros() + 1;
+        if len > 8 {
+            return None;
+        }
+        let mut n = if keep { b[0] as u64 } else { b[0] as u64 & ((1 << (8 - len)) - 1) };
+        for _ in 1..len {
+            r.read_exact(&mut b).ok()?;
+            n = n << 8 | b[0] as u64;
+        }
+        Some(n)
+    }
+    let mut r = BufReader::new(std::fs::File::open(path).ok()?);
+    // The header, then the segment and the first things in it, up to the
+    // sound; in the info block, what is in that.
+    let mut first = true;
+    for _ in 0..200 {
+        let id = u32::try_from(number(&mut r, true)?).ok()?;
+        let size = number(&mut r, false)?;
+        match id {
+            SEGMENT | INFO if !first => {}
+            CLUSTER => return None,
+            TITLE => {
+                let mut text = Vec::new();
+                r.by_ref().take(size.min(1024)).read_to_end(&mut text).ok()?;
+                return Some(String::from_utf8_lossy(&text).trim_end_matches('\0').to_string());
+            }
+            _ => r.seek_relative(i64::try_from(size).ok()?).ok()?,
+        }
+        first = false;
+    }
+    None
+}
+
 /// Read tags and audio properties. Never fails: a file without readable
 /// tags gets its file name as title.
 pub fn read_meta(path: &Path) -> TrackMeta {
@@ -64,6 +156,8 @@ pub fn read_meta(path: &Path) -> TrackMeta {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
         }
+    } else if is_matroska(path) {
+        read_matroska(path, &mut meta);
     }
 
     if meta.title.is_empty() {
@@ -165,6 +259,9 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
     if crate::zipped::is_zip(path) {
         return Err("в архиве ZIP теги не меняются".into());
     }
+    if is_matroska(path) {
+        return Err("В WebM и MKV теги не пишутся. Если в файле нет названия, оно берётся из имени файла".into());
+    }
     let year = edit.parsed_year()?;
     let bpm = edit.parsed_bpm()?;
     let mut tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
@@ -232,13 +329,30 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), String> {
 }
 
 /// Give `to` the tags of `from` (cover included) with `title`; the lyrics
-/// stay behind (their times are the original's).
+/// stay behind (their times are the original's). What Lofty finds no tag for
+/// is as the library shows it: read from a Matroska file, or from the name.
 pub fn copy_tags(from: &Path, to: &Path, title: &str) -> Result<(), String> {
     let mut dest = Probe::open(to).and_then(|p| p.read()).map_err(|e| e.to_string())?;
     let kind = dest.primary_tag_type();
     let mut tag = tagged(from).and_then(|t| t.primary_tag().or(t.first_tag()).cloned()).unwrap_or_else(|| lofty::tag::Tag::new(kind));
     tag.re_map(kind);
     tag.remove_key(ItemKey::Lyrics);
+    let shown = read_meta(from);
+    if tag.artist().is_none() && !shown.artist.is_empty() {
+        tag.set_artist(shown.artist);
+    }
+    if tag.album().is_none() && !shown.album.is_empty() {
+        tag.set_album(shown.album);
+    }
+    if tag.genre().is_none() && !shown.genre.is_empty() {
+        tag.set_genre(shown.genre);
+    }
+    if tag.comment().is_none() && !shown.comment.is_empty() {
+        tag.set_comment(shown.comment);
+    }
+    if let (None, Some(year)) = (tag.date(), shown.year) {
+        tag.set_date(lofty::tag::items::Timestamp { year, ..Default::default() });
+    }
     tag.set_title(title.to_string());
     dest.insert_tag(tag);
     dest.save_to_path(to, lofty::config::WriteOptions::default()).map_err(|e| e.to_string())
@@ -352,5 +466,81 @@ mod tests {
         assert!(e.parsed_bpm().is_err());
         assert_eq!(TagEdit { bpm: Some(" 127,456 ".into()), ..TagEdit::default() }.parsed_bpm(), Ok(Some(127.46)));
         assert!(TagEdit::default().is_empty());
+    }
+
+    #[test]
+    fn webm_names_come_from_the_file_or_its_name() {
+        use crate::decode::films::{self, el};
+        let dir = films::dir("names");
+        let sound = films::opus(vec![films::OPUS_SILENCE.to_vec(); 100], 312, 48000);
+        let read = |name: &str, info: &[Vec<u8>], tags: &[Vec<u8>]| {
+            let path = dir.join(name);
+            std::fs::write(&path, films::film(&sound, info, tags)).unwrap();
+            let m = read_meta(&path);
+            (m.title, m.artist, m.year, m.duration)
+        };
+        let of = |t: &str, a: &str, y, d| (t.to_string(), a.to_string(), y, d);
+        // As ffmpeg writes it: the title in the header, the rest as tags.
+        let title = el(0x7BA9, "Ночной рейс".as_bytes());
+        let tags = films::tags(None, &[("ARTIST", "Kora"), ("DATE", "20190412"), ("ENCODER", "Lavf")]);
+        assert_eq!(read("a - b.webm", &[films::duration(2.5), title.clone()], &[tags]), of("Ночной рейс", "Kora", Some(2019), 2.5));
+        // A title among the tags goes first: the track's, not the album's.
+        for (level, want) in [(30, "Sunset"), (50, "Ночной рейс")] {
+            let tags = films::tags(Some(level), &[("TITLE", "Sunset"), ("ARTIST", "Kora")]);
+            assert_eq!(read("c.mkv", std::slice::from_ref(&title), &[tags]), of(want, "Kora", None, 0.0));
+        }
+        // With a picture, what is about the film is about the track.
+        let clip = films::Sound { picture: true, ..films::opus(vec![films::OPUS_SILENCE.to_vec(); 10], 312, 48000) };
+        let path = dir.join("d.mkv");
+        std::fs::write(&path, films::film(&clip, &[], &[films::tags(None, &[("TITLE", "Sunset"), ("ARTIST", "Kora")])])).unwrap();
+        let m = read_meta(&path);
+        assert_eq!((m.title.as_str(), m.artist.as_str()), ("Sunset", "Kora"));
+        // Nothing written: the file's name.
+        assert_eq!(read("Kora - Night.mka", &[films::duration(2.0)], &[]), of("Night", "Kora", None, 2.0));
+        // A file cut short, or not a film at all.
+        for (name, bytes) in [("Kora - Cut.webm", films::film(&sound, &[], &[])[..40].to_vec()), ("Kora - Text.mkv", b"hello".to_vec())] {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!((read_meta(&path).artist.as_str(), read_meta(&path).duration), ("Kora", 0.0), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_has_the_tags_the_library_shows() {
+        use crate::decode::films;
+        let dir = films::dir("copy");
+        let flac = file_in(Format::Flac, "copy-to");
+        let shown = |from: &Path, to: &str| {
+            let to = dir.join(to);
+            std::fs::copy(&flac, &to).unwrap();
+            copy_tags(from, &to, "Night (Edit)").unwrap();
+            let m = read_meta(&to);
+            (m.title, m.artist, m.album, m.genre, m.comment, m.year)
+        };
+        let of = |a: &str, al: &str, g: &str, c: &str, y| ("Night (Edit)".to_string(), a.to_string(), al.to_string(), g.to_string(), c.to_string(), y);
+        // Matroska, whose tags Lofty does not know.
+        let mka = dir.join("a.mka");
+        let sound = films::opus(vec![films::OPUS_SILENCE.to_vec(); 10], 312, 48000);
+        let tags = films::tags(Some(30), &[("TITLE", "Night"), ("ARTIST", "Kora"), ("ALBUM", "Sea"), ("GENRE", "House"), ("COMMENT", "peak time"), ("DATE", "2019")]);
+        std::fs::write(&mka, films::film(&sound, &[], &[tags])).unwrap();
+        assert_eq!(shown(&mka, "1.flac"), of("Kora", "Sea", "House", "peak time", Some(2019)));
+        // No tags at all: the file's name says whose it is.
+        let wav = file_in(Format::Wav, "copy-from");
+        assert_eq!(shown(&wav, "2.flac"), of("Some Artist", "", "", "", None));
+        // Tags of its own are not touched by its name.
+        write_tags(&wav, &TagEdit { title: Some("Sun".into()), artist: Some("Mira".into()), year: Some("1998".into()), ..TagEdit::default() }).unwrap();
+        assert_eq!(shown(&wav, "3.flac"), of("Mira", "", "", "", Some(1998)));
+        for dir in [dir.as_path(), flac.parent().unwrap(), wav.parent().unwrap()] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn webm_and_mkv_are_not_written_to() {
+        for name in ["a.webm", "b.MKV", "c.mka"] {
+            let e = write_tags(Path::new(name), &TagEdit { title: Some("x".into()), ..TagEdit::default() }).unwrap_err();
+            assert!(e.starts_with("В WebM и MKV теги не пишутся"), "{name}: {e}");
+        }
     }
 }

@@ -760,10 +760,7 @@ impl Deck {
             DeckCmd::SetStems(s) => {
                 // Late parts of a track no longer here go straight out.
                 if self.track.as_ref().is_some_and(|t| t.id == s.track_id) {
-                    self.stems_out = self.stems.replace(s);
-                    // Until now the whole track was heard: fade from it to
-                    // the levels already asked for.
-                    self.stem_gains = stems::ALL_ON;
+                    self.take_stems(s);
                 } else {
                     self.stems_out = Some(s);
                 }
@@ -1185,9 +1182,13 @@ impl Deck {
         self.color.set_resonance(r.color.resonance());
         std::mem::swap(&mut self.fx, &mut r.fx);
         self.met.on = r.met.on;
-        // Parts that came during the rehearsal, and the levels it left.
-        if self.stems.is_none() && r.stems.as_ref().is_some_and(|p| self.track.as_ref().is_some_and(|t| t.id == p.track_id)) {
-            self.stems = r.stems.clone();
+        // Parts that came during the rehearsal (the first ones, or better
+        // ones), and the levels it left.
+        if let Some(p) = r.stems.clone() {
+            let ours = self.track.as_ref().is_some_and(|t| t.id == p.track_id);
+            if ours && !self.stems.as_ref().is_some_and(|s| Arc::ptr_eq(s, &p)) {
+                self.take_stems(p);
+            }
         }
         self.stem_to = r.stem_to;
         // Censoring sent during the rehearsal (nothing is freed here).
@@ -1203,6 +1204,28 @@ impl Deck {
             self.censor_out = self.censor.take();
         }
         self.track.take()
+    }
+
+    /// Take up parts of the track on the deck; the ones held till now go
+    /// out to be freed. (Clones and drops here only count: the deck, or
+    /// `stems_out`, still holds what they point to.)
+    fn take_stems(&mut self, s: Arc<Stems>) {
+        match (self.track.clone(), self.stems.clone()) {
+            // The parts come again, split better: fade from the old ones at
+            // the levels they play at. From the whole track, a muted voice
+            // would burst out. (Under key lock the stretcher's overlapping
+            // windows smooth the change.)
+            (Some(track), Some(old)) => {
+                if !self.kl.active && self.prev_v != 0.0 {
+                    let src = Source::new(&track, Some(&old), self.stem_gains);
+                    self.capture_from(&src, self.pos, self.prev_v, self.xf_len);
+                }
+            }
+            // Until now the whole track was heard: the next block fades from
+            // it to the levels already asked for.
+            _ => self.stem_gains = stems::ALL_ON,
+        }
+        self.stems_out = self.stems.replace(s);
     }
 
     fn let_go_of_stems(&mut self) {
@@ -1803,6 +1826,80 @@ mod tests {
         // Parts of a track no longer here are not taken up.
         d.handle(DeckCmd::SetStems(parts.clone()));
         assert!(d.stems.is_none() && d.take_stems_out().is_some());
+    }
+
+    #[test]
+    fn parts_that_come_again_let_no_muted_voice_out() {
+        use std::f64::consts::TAU;
+        let voice = |t: f64| 0.2 * (TAU * 440.0 * t).sin();
+        let bass = |t: f64| 0.3 * (TAU * 55.0 * t).sin();
+        let track = deck_with(4.0, move |t| (voice(t) + bass(t)) as f32).track.clone().unwrap();
+        let split = |t: &Track| stems::separate(t, 2, &stems::Job::default()).unwrap();
+        let first = Arc::new(split(&track));
+        let mut quiet = stems::ALL_ON;
+        quiet[stems::VOCAL] = 0.0;
+        let playing = |key_lock: bool, parts: Option<&Arc<Stems>>| {
+            let mut d = Deck::new(SR, XfAssign::Thru);
+            d.handle(DeckCmd::Load(track.clone()));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            d.handle(DeckCmd::SetStemGains(quiet));
+            if let Some(p) = parts {
+                d.handle(DeckCmd::SetStems(p.clone()));
+            }
+            // New parts will come right at a peak of the voice.
+            d.handle(DeckCmd::Seek(917.25 / 440.0 - 4096.0 / SR));
+            d.handle(DeckCmd::Play);
+            let mut x = vec![0.0f32; 4096 * 2];
+            d.render(&mut x);
+            (d, x)
+        };
+        let after = |d: &mut Deck| {
+            let mut x = vec![0.0f32; 2048];
+            d.render(&mut x);
+            x
+        };
+
+        // The same parts once more, straight to the deck or in a rehearsal:
+        // it plays on as one that was sent nothing.
+        for (key_lock, rehearsal) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut d, _) = playing(key_lock, Some(&first));
+            let (mut calm, _) = playing(key_lock, Some(&first));
+            let again = Arc::new(split(&track));
+            if rehearsal {
+                let mut stand_in = Deck::new(SR, XfAssign::Thru);
+                stand_in.stand_in_for(&mut d);
+                stand_in.handle(DeckCmd::SetStems(again.clone()));
+                assert!(stand_in.take_stems_out().is_some_and(|p| Arc::ptr_eq(&p, &first)));
+                d.take_back_from(&mut stand_in);
+            } else {
+                d.handle(DeckCmd::SetStems(again.clone()));
+            }
+            assert!(d.stems.as_ref().is_some_and(|p| Arc::ptr_eq(p, &again)), "the new ones are taken up");
+            assert!(d.take_stems_out().is_some_and(|p| Arc::ptr_eq(&p, &first)), "the old ones go out to be freed");
+            let burst = after(&mut d).iter().zip(after(&mut calm)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(burst < 0.001, "key lock {key_lock}, rehearsal {rehearsal}: a burst of {burst}");
+        }
+
+        // A rehearsal that brought no other parts leaves the deck its own.
+        let (mut d, _) = playing(false, Some(&first));
+        let mut stand_in = Deck::new(SR, XfAssign::Thru);
+        stand_in.stand_in_for(&mut d);
+        d.take_back_from(&mut stand_in);
+        assert!(d.take_stems_out().is_none() && d.stems.as_ref().is_some_and(|p| Arc::ptr_eq(p, &first)));
+
+        // Parts that sound different, and the first ones, after the whole
+        // track: a fade, not a click. (These ones find no voice.)
+        let mut other = split(&deck_with(4.0, move |t| bass(t) as f32).track.clone().unwrap());
+        other.track_id = track.id;
+        let other = Arc::new(other);
+        for (had, new) in [(Some(&first), &other), (None, &first)] {
+            let (mut d, mut x) = playing(false, had);
+            d.handle(DeckCmd::SetStems(new.clone()));
+            x.extend(after(&mut d));
+            let left: Vec<f32> = x.chunks_exact(2).map(|f| f[0]).skip(2048).collect();
+            let jump = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.03, "a click: {jump}");
+        }
     }
 
     #[test]

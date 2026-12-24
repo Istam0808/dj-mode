@@ -24,6 +24,11 @@ impl Waveform {
         self.data.len() / 4
     }
 
+    /// Length of the sound it was made from, seconds (to a bin).
+    pub fn secs(&self) -> f64 {
+        if self.rate > 0.0 { self.bins() as f64 / self.rate } else { 0.0 }
+    }
+
     /// Last audible moment, seconds: the end of the last bin louder than
     /// [`SILENT`]. `None` if it is all silence.
     pub fn sound_end(&self) -> Option<f64> {
@@ -117,5 +122,8 @@ mod tests {
         assert_eq!(Waveform { rate: 10.0, data }.sound_end(), Some(0.8));
         assert_eq!(Waveform { rate: 10.0, data: vec![0; 40] }.sound_end(), None);
         assert_eq!(Waveform { rate: 0.0, data: vec![255; 40] }.sound_end(), None);
+        assert_eq!(Waveform { rate: 10.0, data: vec![0; 40] }.secs(), 1.0);
+        assert_eq!(Waveform { rate: 0.0, data: vec![0; 40] }.secs(), 0.0);
+        assert!((compute(&[0.1; 44100 * 2], 44100).secs() - 2.0).abs() < 0.01);
     }
 }

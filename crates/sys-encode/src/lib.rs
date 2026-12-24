@@ -1,6 +1,7 @@
 //! Compressed audio from the encoders the operating system already has, so
 //! no codec with a restrictive license ships in the app: AAC (.m4a) through
 //! AudioToolbox on macOS; AAC and MP3 through Media Foundation on Windows.
+//! MP3 elsewhere comes from audio2mp3-core (MIT or Apache-2.0).
 //! Files, and live streams (AAC in ADTS frames, MP3 frames as they are).
 
 use std::io;
@@ -8,6 +9,8 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(not(windows))]
+mod mp3;
 #[cfg(windows)]
 mod win;
 
@@ -22,11 +25,11 @@ impl Codec {
     pub fn available(self) -> bool {
         match self {
             Codec::Aac => cfg!(any(target_os = "macos", windows)),
-            Codec::Mp3 => cfg!(windows),
+            Codec::Mp3 => true,
         }
     }
 
-    /// Sample rates the system encoders take.
+    /// Sample rates the encoders take.
     pub fn supports_rate(self, sample_rate: u32) -> bool {
         matches!(sample_rate, 44100 | 48000) || (self == Codec::Mp3 && sample_rate == 32000)
     }
@@ -47,43 +50,52 @@ impl Codec {
 
 /// Interleaved stereo `f32` in, a compressed file out.
 pub struct Encoder {
+    inner: FileInner,
+}
+
+enum FileInner {
     #[cfg(target_os = "macos")]
-    inner: mac::Encoder,
+    System(mac::Encoder),
     #[cfg(windows)]
-    inner: win::Encoder,
+    System(win::Encoder),
+    #[cfg(not(windows))]
+    Mp3(mp3::Encoder),
 }
 
 impl Encoder {
     /// A new file at `path` (replaced if it exists), at about `kbps`.
     pub fn create(path: &Path, codec: Codec, sample_rate: u32, kbps: u32) -> io::Result<Encoder> {
         check_codec(codec, sample_rate)?;
-        #[cfg(target_os = "macos")]
-        return Ok(Encoder { inner: mac::Encoder::create(path, codec, sample_rate, kbps)? });
-        #[cfg(windows)]
-        return Ok(Encoder { inner: win::Encoder::create(path, codec, sample_rate, kbps)? });
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = (path, kbps);
-            unreachable!("no system encoders here")
-        }
+        let inner = match codec {
+            #[cfg(not(windows))]
+            Codec::Mp3 => FileInner::Mp3(mp3::Encoder::create(path, sample_rate, kbps)?),
+            #[cfg(target_os = "macos")]
+            Codec::Aac => FileInner::System(mac::Encoder::create(path, codec, sample_rate, kbps)?),
+            #[cfg(windows)]
+            _ => FileInner::System(win::Encoder::create(path, codec, sample_rate, kbps)?),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            Codec::Aac => unreachable!("no AAC encoder here"),
+        };
+        Ok(Encoder { inner })
     }
 
     pub fn write(&mut self, frames: &[f32]) -> io::Result<()> {
-        #[cfg(any(target_os = "macos", windows))]
-        return self.inner.write(frames);
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = frames;
-            unreachable!()
+        match &mut self.inner {
+            #[cfg(any(target_os = "macos", windows))]
+            FileInner::System(e) => e.write(frames),
+            #[cfg(not(windows))]
+            FileInner::Mp3(e) => e.write(frames),
         }
     }
 
     /// Flush and close the file.
     pub fn finish(self) -> io::Result<()> {
-        #[cfg(any(target_os = "macos", windows))]
-        return self.inner.finish();
-        #[cfg(not(any(target_os = "macos", windows)))]
-        unreachable!()
+        match self.inner {
+            #[cfg(any(target_os = "macos", windows))]
+            FileInner::System(e) => e.finish(),
+            #[cfg(not(windows))]
+            FileInner::Mp3(e) => e.finish(),
+        }
     }
 }
 
@@ -122,24 +134,32 @@ pub fn adts_header(sample_rate: u32, payload: usize) -> [u8; 7] {
 pub struct StreamEncoder {
     codec: Codec,
     sample_rate: u32,
+    inner: StreamInner,
+}
+
+enum StreamInner {
     #[cfg(target_os = "macos")]
-    inner: mac::Stream,
+    System(mac::Stream),
     #[cfg(windows)]
-    inner: win::Stream,
+    System(win::Stream),
+    #[cfg(not(windows))]
+    Mp3(mp3::Stream),
 }
 
 impl StreamEncoder {
     pub fn new(codec: Codec, sample_rate: u32, kbps: u32) -> io::Result<StreamEncoder> {
         check_codec(codec, sample_rate)?;
-        #[cfg(target_os = "macos")]
-        return Ok(StreamEncoder { codec, sample_rate, inner: mac::Stream::new(sample_rate, kbps)? });
-        #[cfg(windows)]
-        return Ok(StreamEncoder { codec, sample_rate, inner: win::Stream::new(codec, sample_rate, kbps) });
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = kbps;
-            unreachable!("no system encoders here")
-        }
+        let inner = match codec {
+            #[cfg(not(windows))]
+            Codec::Mp3 => StreamInner::Mp3(mp3::Stream::new(sample_rate, kbps)?),
+            #[cfg(target_os = "macos")]
+            Codec::Aac => StreamInner::System(mac::Stream::new(sample_rate, kbps)?),
+            #[cfg(windows)]
+            _ => StreamInner::System(win::Stream::new(codec, sample_rate, kbps)),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            Codec::Aac => unreachable!("no AAC encoder here"),
+        };
+        Ok(StreamEncoder { codec, sample_rate, inner })
     }
 
     /// Interleaved stereo in; the frames it completes are appended to `out`
@@ -152,12 +172,11 @@ impl StreamEncoder {
             }
             out.extend_from_slice(f);
         };
-        #[cfg(any(target_os = "macos", windows))]
-        return self.inner.encode(data, &mut frame);
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            let _ = (data, &mut frame);
-            unreachable!()
+        match &mut self.inner {
+            #[cfg(any(target_os = "macos", windows))]
+            StreamInner::System(s) => s.encode(data, &mut frame),
+            #[cfg(not(windows))]
+            StreamInner::Mp3(s) => s.encode(data, &mut frame),
         }
     }
 }

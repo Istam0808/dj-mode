@@ -4,6 +4,9 @@ DJ Mode is MIT OR Apache-2.0. The app also contains the code below, under its ow
 
 - `crates/dj-engine/vendor/`: Signalsmith Stretch and Signalsmith Linear (MIT); the license texts are next to the sources.
 - Ogg Vorbis recording: libvorbis with the aoTuV tunings and libogg, built from source through the `vorbis_rs` crate (BSD-3-Clause). Their notices follow.
+- MP3 recording and broadcast everywhere but on Windows: [audio2mp3-core](https://crates.io/crates/audio2mp3-core) (MIT OR Apache-2.0; its filter window and Huffman tables come from minimp3, CC0). Its notice follows. On Windows the system's encoder is used.
+- Opus playback: [symphonia-opus](https://github.com/jiztastamablastamarang/symphonia-opus) (MPL-2.0), unchanged. Its source is there and at [crates.io](https://crates.io/crates/symphonia-opus); the license is at [mozilla.org/MPL/2.0](https://mozilla.org/MPL/2.0/).
+- Playback of the other formats: [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0), unchanged; its source is there and at [crates.io](https://crates.io/crates/symphonia).
 
 ## libvorbis (aoTuV)
 
@@ -70,4 +73,30 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## audio2mp3-core
+
+```
+MIT License
+
+Copyright (c) 2026 audio2mp3-core contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```

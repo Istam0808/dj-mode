@@ -244,8 +244,12 @@ impl Core {
                     });
                 }
             }
+            // After each command, not once at the end: a deck has room for
+            // one of each on the way out, so a second command for it in the
+            // same block (or the sandbox ending before one) would free the
+            // first right here, in the audio callback.
+            self.sweep_stems();
         }
-        self.sweep_stems();
     }
 
     fn handle_mixer(&mut self, m: MixerCmd) {
@@ -1144,6 +1148,59 @@ mod tests {
         assert_eq!(Arc::strong_count(&parts), 1);
         let snap = c.shared.snapshot();
         assert!(!snap.decks[0].stems && snap.decks[0].stem_gains == crate::stems::ALL_ON);
+    }
+
+    #[test]
+    fn commands_in_one_block_free_nothing_in_the_callback() {
+        use crate::command::Censor;
+        let tone = || Arc::new(Track::new(48000, (0..48000).flat_map(|i| [(i as f32 * 0.05).sin() * 0.3; 2]).collect()));
+        let split = |t: &Track| Arc::new(crate::stems::separate(t, 2, &crate::stems::Job::default()).unwrap());
+        let quiet = |t: &Track| Arc::new(Censor { track_id: t.id, zones: vec![(0.1, 0.2)], voice: true });
+        let (mut c, mut tx, mut g) = sandbox_core();
+        let mut run = |c: &mut Core, cmds: Vec<Command>| {
+            cmds.into_iter().for_each(|x| tx.push(x).ok().unwrap());
+            c.process(&mut vec![0.0; 4 * 256]);
+        };
+
+        // Weak references tell: what a deck lets go of is still there after
+        // the callback, waiting in the queue, and gone once that is emptied.
+        let (t1, t2) = (tone(), tone());
+        let (a, b, last) = (split(&t1), split(&t1), split(&t2));
+        let (x, y) = (quiet(&t2), quiet(&t2));
+        let gone = [Arc::downgrade(&a), Arc::downgrade(&b)];
+        let gone_censor = [Arc::downgrade(&x), Arc::downgrade(&y)];
+        let kept = Arc::downgrade(&last);
+        let cmds = [
+            DeckCmd::Load(t1),
+            DeckCmd::SetStems(a),
+            DeckCmd::SetStems(b),
+            DeckCmd::Load(t2.clone()),
+            DeckCmd::SetStems(last),
+            DeckCmd::SetCensor(Some(x)),
+            DeckCmd::SetCensor(Some(y)),
+            DeckCmd::SetCensor(None),
+            DeckCmd::Play,
+        ];
+        run(&mut c, cmds.into_iter().map(|x| Command::Deck(0, x)).collect());
+        assert!(gone.iter().all(|p| p.strong_count() == 1), "parts freed in the callback");
+        assert!(gone_censor.iter().all(|p| p.strong_count() == 1), "censoring freed in the callback");
+        while g.pop().is_ok() {}
+        assert!(gone.iter().all(|p| p.strong_count() == 0) && gone_censor.iter().all(|p| p.strong_count() == 0));
+        assert_eq!(kept.strong_count(), 1, "the deck holds the last ones");
+
+        // Better parts come during a rehearsal; it ends and another track is
+        // loaded, all in one block.
+        run(&mut c, vec![Command::Mixer(MixerCmd::Sandbox(true))]);
+        assert!(c.shared.snapshot().sandbox.is_some());
+        let better = split(&t2);
+        let new = Arc::downgrade(&better);
+        run(&mut c, vec![Command::Deck(0, DeckCmd::SetStems(better))]);
+        while g.pop().is_ok() {}
+        assert_eq!(kept.strong_count(), 1, "what the audience hears");
+        run(&mut c, vec![Command::Mixer(MixerCmd::Sandbox(false)), Command::Deck(0, DeckCmd::Load(tone()))]);
+        assert!(kept.strong_count() == 1 && new.strong_count() == 2, "{} {}", kept.strong_count(), new.strong_count());
+        while g.pop().is_ok() {}
+        assert!(kept.strong_count() == 0 && new.strong_count() == 0);
     }
 
     #[test]

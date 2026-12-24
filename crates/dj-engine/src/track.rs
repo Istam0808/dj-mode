@@ -34,7 +34,8 @@ const CHUNK_BYTES: u64 = CHUNK_LEN as u64 * 4;
 /// Tracks longer than this play from a temporary file instead of memory:
 /// DJ mixes, concerts, long videos. Stems are not split for them either.
 pub const STREAM_AFTER_SECS: f64 = 20.0 * 60.0;
-/// How long a track of unknown length may get before decoding stops.
+/// How long a track may get before decoding stops, if the file does not say
+/// or says less.
 const MAX_UNKNOWN_SECS: usize = 8 * 3600;
 
 pub struct Track {
@@ -58,13 +59,12 @@ impl Track {
         Self { id: next_id(), sample_rate, frames: AtomicUsize::new(frames), store: Store::Memory(samples) }
     }
 
-    /// An empty chunked track to decode into, with room for `expected`
-    /// frames and some more (or [`MAX_UNKNOWN_SECS`] if not known).
+    /// An empty chunked track to decode into. `expected` is only what the
+    /// file says it holds, in frames: there is room for some more, and for
+    /// [`MAX_UNKNOWN_SECS`] whatever it says (a pointer per chunk).
     pub(crate) fn chunked(sample_rate: u32, expected: Option<usize>) -> Self {
-        let room = match expected {
-            Some(n) => n + n / 4 + 16 * CHUNK_FRAMES,
-            None => MAX_UNKNOWN_SECS * sample_rate as usize,
-        };
+        let said = expected.map_or(0, |n| n + n / 4 + 16 * CHUNK_FRAMES);
+        let room = said.max(MAX_UNKNOWN_SECS * sample_rate as usize);
         let n = room.div_ceil(CHUNK_FRAMES).max(1);
         let chunks = Chunks {
             slots: (0..n).map(|_| AtomicPtr::new(ptr::null_mut())).collect(),
