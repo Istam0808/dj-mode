@@ -102,6 +102,9 @@ fn busy(st: &AppState) -> Option<&'static str> {
     if st.broadcast.lock().unwrap().is_some() {
         return Some("идёт трансляция");
     }
+    if st.podcast.adding() {
+        return Some("готовится выпуск подкаста");
+    }
     None
 }
 

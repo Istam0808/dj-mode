@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { COLOR_FX, colorFxDef, MIX_FX } from "../lib/fx";
+import { useEscape } from "../lib/hooks";
 import { inUse, RESONANCE, shows } from "../lib/look";
+import { showScratchView, useScratch } from "../lib/scratchStore";
 import { DECK_COLORS, DECK_NAMES, externalPairs, live, shownDecks, useStore } from "../lib/store";
 import type { CrossfaderCurve, XfAssign } from "../lib/types";
 import { Fader } from "./Fader";
 import { FxRack, MASTER_COLOR } from "./FxRack";
 import { Knob } from "./Knob";
+import { ScratchView } from "./ScratchView";
 import { VuMeter } from "./VuMeter";
 
 /** Picks what the deck's filter knob does. */
@@ -133,17 +136,11 @@ function MixFxPick() {
 /** The master effects, over the top of the mixer while open. */
 function MasterFxPanel() {
   const open = useStore((s) => s.masterFxOpen);
-  useEffect(() => {
-    if (!open) return;
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") useStore.setState({ masterFxOpen: false });
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [open]);
+  const box = useRef<HTMLDivElement>(null);
+  useEscape(open, box, () => useStore.setState({ masterFxOpen: false }));
   if (!open) return null;
   return (
-    <div className="master-fx-panel" style={{ "--deck": MASTER_COLOR } as React.CSSProperties}>
+    <div className="master-fx-panel" ref={box} style={{ "--deck": MASTER_COLOR } as React.CSSProperties}>
       <header>
         <span>MASTER FX</span>
         <small>на весь микс, в такт играющей деке</small>
@@ -293,11 +290,14 @@ export function Mixer() {
   const layout = useStore((s) => s.look.layout);
   const pickMaster = useStore((s) => shows(s.look.layout, "masterFx", inUse.masterFx(s.status, s.masterFxOpen)));
   const mixFx = useStore((s) => s.mixFx);
+  const scratchOpen = useScratch((s) => s.open);
+  const pickScratch = useStore((s) => shows(s.look.layout, "scratch", inUse.scratch(s.status, scratchOpen)));
   const st = useStore.getState();
   // Four decks: C A · master · B D, the outer channels for the lower decks.
   return (
     <section className={`mixer ${external ? "external" : ""} ${four ? "four" : ""}`}>
       <MasterFxPanel />
+      <ScratchView />
       <div className="mixer-top">
         {four && <Channel deck={2} four />}
         <Channel deck={0} four={four} />
@@ -334,6 +334,11 @@ export function Mixer() {
               aria-expanded={fxOpen}
             >
               FX
+            </button>
+          )}
+          {pickScratch && (
+            <button className={`master-fx-btn scr-btn ${scratchOpen ? "open" : ""}`} onClick={() => showScratchView(null)} title="Волны двух дек у кроссфейдера" aria-expanded={scratchOpen}>
+              СКРЕТЧ
             </button>
           )}
         </div>

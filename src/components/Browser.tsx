@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { dropOnSamplerPad } from "../lib/sampler";
+import { dropOnBankPad } from "../lib/scratchStore";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
 import { rowHeight } from "../lib/look";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, shownDecks, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, shownDecks, trackPosition, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
 import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
@@ -297,6 +298,7 @@ export function Browser() {
         const st = useStore.getState();
         const el = document.elementFromPoint(ev.clientX, ev.clientY);
         if (dropOnSamplerPad(el, t.path)) return;
+        if (dropOnBankPad(el, t.path)) return;
         const deck = el?.closest("[data-deck]");
         if (deck) {
           st.loadTrack(Number(deck.getAttribute("data-deck")), t.path);
@@ -570,7 +572,7 @@ function AutomixBar({ queued }: { queued: number }) {
     if (am.mixing) status = "Сведение…";
     else if (am.deck != null && am.mixAt != null) {
       const d = live.status?.decks[am.deck];
-      const left = d && d.playing ? (am.mixAt - livePosition(am.deck, now || performance.now())) / (1 + d.tempo) : null;
+      const left = d && d.playing ? (am.mixAt - trackPosition(am.deck, now || performance.now())) / (1 + d.tempo) : null;
       status =
         left == null
           ? `Дека ${DECK_NAMES[am.deck]} на паузе`

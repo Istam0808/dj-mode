@@ -22,6 +22,8 @@ pub struct Settings {
     pub update: crate::update::Settings,
     pub timecode: dj_engine::TimecodeConfig,
     pub look: crate::look::LookSettings,
+    pub podcast: crate::podcast::PodcastSettings,
+    pub scratch: crate::scratch::Settings,
 }
 
 const FILE: &str = "settings.json";
@@ -110,6 +112,9 @@ mod tests {
         s.censor.words = vec!["слово".into()];
         s.update.auto = false;
         s.timecode.device = Some("Traktor Audio 6".into());
+        s.podcast.folder = Some("/Музыка/Подкаст".into());
+        s.scratch.over = true;
+        s.scratch.pads[0] = "cut".into();
         s
     }
 

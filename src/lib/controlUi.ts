@@ -8,6 +8,7 @@ import { fxDef } from "./fx";
 import { layoutFrom } from "./look";
 import { PAD_PAGES, padDown, padUp } from "./pads";
 import { samplerPadDown, samplerPadUp } from "./sampler";
+import { showScratchView } from "./scratchStore";
 import { lowerPlaying, useStore, type PadPage } from "./store";
 import type { ControlUi } from "./types";
 
@@ -93,6 +94,8 @@ export function handleControlUi(u: ControlUi) {
       if (next) s.setLayout(next);
       return;
     }
+    case "scratchView":
+      return showScratchView(u.on);
     case "load":
       if (s.selected) s.loadTrack(u.deck, s.selected);
       return;

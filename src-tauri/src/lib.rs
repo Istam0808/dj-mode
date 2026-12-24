@@ -21,6 +21,7 @@ mod mixplan;
 mod net;
 mod online;
 mod phrases;
+mod podcast;
 mod previews;
 mod remote;
 mod presets;
@@ -29,6 +30,8 @@ mod sampler;
 mod sampler_prep;
 mod sandbox;
 mod schedule;
+mod scratch;
+mod scratch_bank;
 mod settings;
 mod stems;
 mod suggest;
@@ -52,10 +55,13 @@ use tauri::{Emitter, Manager};
 pub const UI_DECKS: usize = 4;
 
 /// What the app knows about the track on a deck (the engine knows the rest).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DeckSlot {
     /// Bumped on every load request, so late results of an older load are dropped.
     pub generation: u64,
+    /// The last load asked for: a scratch-bank sample takes the deck (and
+    /// `generation`) only once its file is open.
+    pub wanted: u64,
     pub track_id: u64,
     /// The decoded track (shared with the engine), for recording samples.
     pub track: Option<Arc<Track>>,
@@ -72,9 +78,11 @@ pub struct DeckSlot {
     pub hot_labels: Vec<cues::Label>,
     /// The file whose last load on this deck failed.
     pub failed: Option<String>,
-    /// Splitting the track into stems, and whether the engine has them.
+    /// Splitting the track into stems, and the stems once the engine has them.
     pub stems_job: Option<Arc<dj_engine::stems::Job>>,
-    pub stems_ready: bool,
+    pub stems: Option<Arc<dj_engine::stems::Stems>>,
+    /// The track is a file of a scratch bank: (bank, pad).
+    pub sample: Option<(usize, usize)>,
 }
 
 pub struct Paths {
@@ -105,10 +113,14 @@ pub struct AppState {
     /// When the app started (a clock for timeouts).
     pub started: Instant,
     pub sampler: Mutex<sampler::SamplerState>,
+    /// Scratch banks, and the tracks put aside for them (locked last: see
+    /// the module).
+    pub scratch_bank: Mutex<scratch_bank::State>,
     /// The recording under way, if any.
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
     /// The live stream under way, if any.
     pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
+    pub podcast: podcast::Podcast,
     pub remote: remote::Remote,
     pub video: video::Video,
     pub updates: update::Updates,
@@ -154,7 +166,8 @@ pub fn run() {
             std::fs::create_dir_all(&data)?;
             std::fs::create_dir_all(&cache)?;
 
-            let settings = settings::load(&data);
+            let mut settings = settings::load(&data);
+            settings.scratch = settings.scratch.cleaned();
             // Before anything slow: the window is there at once.
             look::open_main(app.handle(), &settings.look.cleaned())?;
             let mut automix = automix::Runtime::default();
@@ -164,6 +177,7 @@ pub fn run() {
             karaoke.karaoke.settings = settings.karaoke;
             karaoke.queue = db.karaoke_queue();
             let sampler = sampler::SamplerState::load(&data);
+            let scratch_bank = scratch_bank::State::load(&data);
             let sync = control::SyncSettings::load(&data);
             let folders = db.folders();
 
@@ -197,8 +211,10 @@ pub fn run() {
                 timecode: Mutex::new(None),
                 started: Instant::now(),
                 sampler: Mutex::new(sampler),
+                scratch_bank: Mutex::new(scratch_bank),
                 recorder: Mutex::new(None),
                 broadcast: Mutex::new(None),
+                podcast: podcast::Podcast::default(),
                 remote: remote::Remote::default(),
                 video: video::Video::default(),
                 updates: update::Updates::default(),
@@ -206,6 +222,8 @@ pub fn run() {
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
+            scratch::tell(app.handle());
+            scratch_bank::tell(app.handle());
             control::midi::start(app.handle().clone());
             control::clock::start(app.handle().clone());
             timecode::start(&app.state::<AppState>());
@@ -248,6 +266,7 @@ pub fn run() {
             commands::mixer_action,
             commands::load_track,
             commands::eject,
+            commands::clone_deck,
             commands::set_grid,
             commands::reset_grid,
             commands::deck_waveform,
@@ -306,6 +325,17 @@ pub fn run() {
             timecode::timecode_apply,
             timecode::timecode_calibrate,
             sandbox::sandbox_set,
+            scratch::scratch_get,
+            scratch::scratch_set,
+            scratch::scratch_save,
+            scratch::scratch_delete,
+            scratch::scratch_pad,
+            scratch::scratch_stop,
+            scratch::scratch_try,
+            scratch_bank::scratch_banks_get,
+            scratch_bank::scratch_banks_set,
+            scratch_bank::scratch_bank_load,
+            scratch_bank::scratch_bank_back,
             import::import_sources,
             import::import_preview,
             import::import_library,
@@ -397,6 +427,15 @@ pub fn run() {
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,
+            podcast::podcast_get,
+            podcast::podcast_set,
+            podcast::podcast_cover,
+            podcast::podcast_cover_image,
+            podcast::podcast_draft,
+            podcast::podcast_add,
+            podcast::podcast_cancel,
+            podcast::podcast_edit,
+            podcast::podcast_remove,
         ])
         .on_window_event(|w, e| {
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {

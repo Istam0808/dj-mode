@@ -50,6 +50,65 @@ export interface DeckSnapshot {
   stems: boolean;
   /** Stem levels 0 … 1: vocal, melody, bass, kick, hi-hat. */
   stemGains: number[];
+  /** Silent while the record moves backwards. */
+  noReverse: boolean;
+  /** Back in phase after a scratch by hand and a change of tempo. */
+  beatHold: boolean;
+  /** A scratch pattern running over the track; position and rate above stay
+   * the track's own. `beat` null: waiting for the beat to start on. */
+  scratch: { id: number; beat: number | null; position: number; rate: number; over: boolean } | null;
+}
+
+/** How the record moves within a stroke. */
+export type StrokeCurve = "smooth" | "even" | "early" | "late";
+
+export interface Stroke {
+  /** How long it takes, beats. */
+  beats: number;
+  /** How far the record goes, in beats of record; back is negative, 0 is held still. */
+  travel: number;
+  curve: StrokeCurve;
+}
+
+export interface ScratchPattern {
+  id: string;
+  name: string;
+  strokes: Stroke[];
+  /** Where the fader is shut, in beats of the pattern: [from, to]. */
+  closed: [number, number][];
+  builtIn: boolean;
+}
+
+export interface ScratchView {
+  patterns: ScratchPattern[];
+  /** The pattern on each pad of the page SCRATCH, by id. */
+  pads: string[];
+  /** The track is heard under the scratch. */
+  over: boolean;
+  /** Scratches start on the beat. */
+  quantize: boolean;
+}
+
+/** Where a file of a scratch bank starts from. */
+export type LoadPoint = { kind: "start" } | { kind: "cue" } | { kind: "hot"; index: number } | { kind: "time"; secs: number };
+
+export interface BankPad {
+  path: string;
+  name: string;
+  color: string | null;
+  at: LoadPoint;
+}
+
+export interface ScratchBank {
+  name: string;
+  pads: (BankPad | null)[];
+}
+
+export interface ScratchBanks {
+  active: number;
+  banks: ScratchBank[];
+  /** Per deck: the pad ([bank, pad]) whose file is on it, and the title of the track put aside for it. */
+  decks: { pad: [number, number] | null; back: string | null }[];
 }
 
 /** When tracks are split into stems. */
@@ -613,7 +672,7 @@ export type DeckAction =
   | { type: "loopIn" | "loopOut" | "loopExit" | "reloop" | "loopHalve" | "loopDouble" | "loopRollEnd" }
   | { type: "seek" | "setTempo" | "setBend" | "autoLoop" | "loopRoll" | "beatJump" | "scratchMove" | "setKeyShift"; value: number }
   | { type: "setVolume" | "setGainDb" | "setFilter"; value: number }
-  | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "setMetronome" | "scratchTouch" | "setPfl"; value: boolean }
+  | { type: "setSync" | "setQuantize" | "setKeyLock" | "setSlip" | "setMetronome" | "scratchTouch" | "setPfl" | "setNoReverse" | "setBeatHold"; value: boolean }
   | { type: "hotCue" | "hotCueRelease" | "hotCueDelete"; value: number }
   | { type: "savedLoop" | "savedLoopJump" | "savedLoopDelete"; value: number }
   | { type: "slice"; value: { index: number; beats: number } }
@@ -710,6 +769,8 @@ export interface RecordStopped {
   folder: string;
   secs: number;
   bytes: number;
+  /** Files it is in. */
+  parts: number;
   tracks: number;
   error: string | null;
 }
@@ -794,6 +855,7 @@ export type ControlUi =
   | { kind: "sandbox"; on: boolean }
   | { kind: "broadcast"; on: boolean }
   | { kind: "layout"; name: Layout | "next" }
+  | { kind: "scratchView"; on: boolean | null }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };
 
 /** A phone or tablet connected as a remote. */
@@ -1058,4 +1120,73 @@ export interface CleanExported {
   title: string;
   /** Seconds. */
   length: number;
+}
+
+// --------------------------------------------------------------- podcast --
+
+export interface PodcastShow {
+  title: string;
+  author: string;
+  description: string;
+  /** `ru`, `en-US`. */
+  language: string;
+  /** Where the folder will be on the web. */
+  address: string;
+  explicit: boolean;
+  /** There is a cover (the app looks for itself). */
+  cover: boolean;
+}
+
+export interface PodcastTrack {
+  secs: number;
+  artist: string;
+  title: string;
+}
+
+/** What the user writes about an episode. */
+export interface PodcastEpisodeText {
+  number: number;
+  title: string;
+  description: string;
+  /** Tracks in the description and as chapters. */
+  tracklist: boolean;
+}
+
+export interface PodcastEpisode extends PodcastEpisodeText {
+  guid: string;
+  /** RFC 3339. */
+  date: string;
+  secs: number;
+  /** Of the file now; 0: it is not in the folder any more. */
+  bytes: number;
+  file: string;
+  tracks: PodcastTrack[];
+}
+
+export interface NewPodcastEpisode extends PodcastEpisodeText {
+  /** The recording. */
+  path: string;
+}
+
+export interface PodcastDraft {
+  path: string;
+  number: number;
+  title: string;
+  secs: number;
+  tracks: PodcastTrack[];
+  /** Made into MP3 (otherwise copied as it is). */
+  convert: boolean;
+}
+
+export interface PodcastView {
+  show: PodcastShow;
+  folder: string;
+  /** Newest first. */
+  episodes: PodcastEpisode[];
+  /** The feed's address, once there is a feed. */
+  feed: string | null;
+  /** What the feed still needs: "title", "cover", "address". */
+  missing: string[];
+  /** Why the folder cannot be used, if it cannot. */
+  problem: string | null;
 }

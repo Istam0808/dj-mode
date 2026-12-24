@@ -885,15 +885,27 @@ fn rename_free(file: &Path, dir: &Path, name: &str, ext: &str) -> PathBuf {
     file.to_path_buf()
 }
 
-/// The decks as they are now, for `deck_for`.
-fn decks_now(st: &AppState, gen0: &[u64; UI_DECKS]) -> [DeckNow; UI_DECKS] {
+/// The decks something else than the DJ's hand is using.
+fn all_reserved(st: &AppState) -> [bool; UI_DECKS] {
     // Each lock alone, none held while another is taken.
-    let snap = st.engine.snapshot();
-    let shown = st.remote.shown();
     let sandbox = crate::sandbox::deck(st);
     let automix = st.automix.lock().unwrap().automix.on;
     let karaoke = st.karaoke.lock().unwrap().karaoke.now().is_some();
     let schedule = st.schedule.playing_track();
+    // Automix, karaoke and the scheduler play on A and B.
+    std::array::from_fn(|d| sandbox == Some(d) || (d < 2 && (automix || karaoke || schedule)))
+}
+
+/// The deck is taken by Automix, karaoke, the schedule or the sandbox.
+pub(crate) fn reserved(st: &AppState, deck: usize) -> bool {
+    all_reserved(st).get(deck).copied().unwrap_or(false)
+}
+
+/// The decks as they are now, for `deck_for`.
+fn decks_now(st: &AppState, gen0: &[u64; UI_DECKS]) -> [DeckNow; UI_DECKS] {
+    let snap = st.engine.snapshot();
+    let shown = st.remote.shown();
+    let reserved = all_reserved(st);
     let gens = generations(st);
     std::array::from_fn(|d| {
         let e = snap.decks.get(d);
@@ -901,8 +913,7 @@ fn decks_now(st: &AppState, gen0: &[u64; UI_DECKS]) -> [DeckNow; UI_DECKS] {
             shown: d < shown,
             playing: e.is_some_and(|x| x.playing),
             loaded: e.is_some_and(|x| x.loaded),
-            // Automix, karaoke and the scheduler play on A and B.
-            reserved: sandbox == Some(d) || (d < 2 && (automix || karaoke || schedule)),
+            reserved: reserved[d],
             touched: gens[d] != gen0[d],
         }
     })

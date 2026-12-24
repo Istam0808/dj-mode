@@ -43,6 +43,8 @@ pub fn refusal(routing: Routing, outputs: u16, automix: bool, snap: &EngineSnaps
         format!("На деке {n} луп — выйдите из него")
     } else if s.roll.is_some() || s.slice.is_some() {
         format!("На деке {n} ролл или слайсер — отпустите")
+    } else if s.scratch.is_some() {
+        format!("На деке {n} идёт скретч — дождитесь конца")
     } else if s.slip_position.is_some() {
         format!("На деке {n} идёт Slip — дождитесь возврата")
     } else if s.fx_on.iter().any(|&on| on) {
@@ -138,6 +140,9 @@ mod tests {
         assert!(ok(Routing::SplitMono, 2, &snap(vec![playing.clone(), playing.clone()])).unwrap().contains("больше одного"));
         let fx = DeckSnapshot { fx_on: vec![false, true, false], ..playing.clone() };
         assert_eq!(ok(Routing::SplitMono, 2, &snap(vec![quiet.clone(), fx])).unwrap(), "На деке B включены эффекты — выключите их");
+        let scratch = dj_engine::ScratchSnapshot { id: 0, beat: None, position: 1.0, rate: 0.0, over: false };
+        let scratched = DeckSnapshot { scratch: Some(scratch), ..playing.clone() };
+        assert_eq!(ok(Routing::SplitMono, 2, &snap(vec![scratched])).unwrap(), "На деке A идёт скретч — дождитесь конца");
         let silent = DeckSnapshot { out_gain: 0.0, ..playing };
         assert!(ok(Routing::SplitMono, 2, &snap(vec![silent])).unwrap().starts_with("Деку A не слышно"));
     }

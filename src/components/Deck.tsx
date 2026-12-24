@@ -22,17 +22,17 @@ import {
   KEYCUE_PAGES,
   LOOP_SIZES,
   PAD_PAGES,
-  padDown,
-  padUp,
+  padHandlers,
   SLICE_STEPS,
 } from "../lib/pads";
 import { emptyPadHelp, REC_BEATS } from "../lib/sampler";
-import { DECK_COLORS, DECK_NAMES, live, livePosition, useStore, type PadPage } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, trackPosition, useStore, type PadPage } from "../lib/store";
 import { Fader } from "./Fader";
 import { FxRack } from "./FxRack";
 import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
+import { BankPads, BankParams, ScratchPads, ScratchParams } from "./ScratchPads";
 import { UserPadEditor } from "./UserPadEditor";
 import { hotCueColor, hotCueName } from "./waveDraw";
 import { MediaTags } from "../video/VideoPanel";
@@ -189,7 +189,7 @@ function usePhraseText(deck: number) {
     const info = useStore.getState().decks[deck];
     const d = live.status?.decks[deck];
     if (!info.structure || !d?.loaded || d.trackId !== info.trackId) return "";
-    const p = phraseAt(info.structure.phrases, livePosition(deck, now));
+    const p = phraseAt(info.structure.phrases, trackPosition(deck, now));
     if (!p) return "";
     const m = memo.current;
     if (p.n !== m.n || p.of !== m.of) memo.current = { n: p.n, of: p.of, text: `фраза ${p.n}/${p.of}` };
@@ -209,7 +209,7 @@ function MixOutChip({ deck, a, more }: { deck: number; a: MixAdvice; more: strin
     const el = ref.current;
     const d = live.status?.decks[deck];
     if (!el || !d?.loaded) return;
-    const pos = livePosition(deck, now);
+    const pos = trackPosition(deck, now);
     const beats = pos < a.outAt ? beatsBetween(deck, pos, a.outAt) : null;
     const c = countdown(a.outAt, a.len, pos, d.tempo, beats == null ? null : beats / 4);
     // Far off, the chip also says the second the mix starts at.
@@ -272,14 +272,14 @@ function DeckTimes({ deck }: { deck: number }) {
     <div className="deck-times">
       <LiveText
         className="elapsed"
-        get={(now) => (live.status?.decks[deck]?.loaded ? formatTime(livePosition(deck, now), true) : "0:00.0")}
+        get={(now) => (live.status?.decks[deck]?.loaded ? formatTime(trackPosition(deck, now), true) : "0:00.0")}
       />
       <LiveText
         className="remaining"
         get={(now) => {
           const d = live.status?.decks[deck];
           if (!d?.loaded) return "-0:00.0";
-          return "-" + formatTime(d.duration - livePosition(deck, now), true);
+          return "-" + formatTime(d.duration - trackPosition(deck, now), true);
         }}
       />
       <LiveText
@@ -287,7 +287,7 @@ function DeckTimes({ deck }: { deck: number }) {
         get={(now) => {
           const d = live.status?.decks[deck];
           if (!d?.loaded || !d.bpm) return "";
-          const beat = Math.floor((livePosition(deck, now) - d.firstBeat) / (60 / d.bpm));
+          const beat = Math.floor((trackPosition(deck, now) - d.firstBeat) / (60 / d.bpm));
           const bar = Math.floor(beat / 4) + 1;
           return `${bar}.${(((beat % 4) + 4) % 4) + 1}`;
         }}
@@ -357,22 +357,6 @@ function PitchColumn({ deck }: { deck: number }) {
 
 /** Press and release handlers for one pad: acts on pointer down, releases on
  *  pointer up (also when the pointer leaves the window). */
-function padHandlers(deck: number, page: PadPage, i: number) {
-  return {
-    onPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
-      if (e.button !== 0) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      padDown(deck, page, i, e.shiftKey);
-    },
-    onPointerUp() {
-      padUp(deck, page, i);
-    },
-    onPointerCancel() {
-      padUp(deck, page, i);
-    },
-  };
-}
-
 /** `slot`: the block's own page. Keys and controllers play the first one's. */
 function Pads({ deck, slot = "padPage" }: { deck: number; slot?: "padPage" | "padPage2" }) {
   const page = useStore((s) => s.deckUi[deck][slot]);
@@ -440,6 +424,8 @@ function Pads({ deck, slot = "padPage" }: { deck: number; slot?: "padPage" | "pa
       {page === "jump" && <JumpPads deck={deck} />}
       {page === "slicer" && <SlicerPads deck={deck} />}
       {page === "sampler" && <SamplerPads deck={deck} />}
+      {page === "scratch" && <ScratchPads deck={deck} />}
+      {page === "scratch_bank" && <BankPads deck={deck} />}
       {page === "user" && <UserPads deck={deck} />}
     </div>
   );
@@ -522,6 +508,10 @@ function PadParams({ deck, page }: { deck: number; page: PadPage }) {
           REC {beatsLabel(samplerRec)}
         </button>
       );
+    case "scratch":
+      return <ScratchParams deck={deck} />;
+    case "scratch_bank":
+      return <BankParams />;
     case "keycue": {
       const range = `${formatShift(ui.keycueBase)}…${formatShift(ui.keycueBase + 7)}`;
       return (

@@ -9,6 +9,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
 import { ImportDialog } from "./ImportDialog";
 import { usePicks } from "../lib/picks";
+import { openPodcast, usePodcast } from "../lib/podcast";
 
 function same(a: Source, b: Source): boolean {
   if (a.kind !== b.kind) return false;
@@ -44,6 +45,18 @@ export function dayLabel(day: string, now = new Date()): string {
 }
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
+
+/** Opens the podcast window; how far the episode being added is. */
+function PodcastRow() {
+  const adding = usePodcast((s) => (s.adding == null ? null : Math.floor(s.adding * 100)));
+  return (
+    <button data-podcast className="folder list-item podcast" onClick={openPodcast} title="Записи миксов как выпуски подкаста: папка с feed.xml для вашего хостинга">
+      <span className="folder-icon">◉</span>
+      <span className="list-name">Подкаст</span>
+      {adding != null && <span className="count">{adding} %</span>}
+    </button>
+  );
+}
 
 /** Folders, playlists, the Sidelist and the history: what the browser lists. */
 export function LibrarySidebar() {
@@ -407,6 +420,7 @@ export function LibrarySidebar() {
         ) : (
           <div className="folder-note">Трек попадает сюда, когда прозвучал 45 секунд</div>
         ))}
+      <PodcastRow />
 
       <AnalyzeBar />
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}

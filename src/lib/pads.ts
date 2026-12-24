@@ -2,7 +2,9 @@
 // on-screen pads and the keyboard.
 import { api } from "./api";
 import { ROLL_SIZES } from "./format";
+import { untilLetGo } from "./hold";
 import { samplerPadDown, samplerPadUp } from "./sampler";
+import { bankPadDown, scratchPadDown, scratchPadUp } from "./scratchStore";
 import { useStore, type PadPage } from "./store";
 
 export const PAD_PAGES: { id: PadPage; label: string; help: string }[] = [
@@ -15,6 +17,8 @@ export const PAD_PAGES: { id: PadPage; label: string; help: string }[] = [
   { id: "jump", label: "BEAT JUMP", help: "Прыжок назад или вперёд на 1, 4, 16 или 32 доли" },
   { id: "slicer", label: "SLICER", help: "Участок трека делится на 8 шагов; пэд зацикливает свой шаг, пока зажат, не сбиваясь с бита" },
   { id: "sampler", label: "SAMPLER", help: "Пэды активного банка сэмплера. Пустой пэд своего банка записывает с этой деки включённый луп или выбранное число долей. Shift — стоп" },
+  { id: "scratch", label: "SCRATCH", help: "Автоскретч в такт: нажать — один раз, держать — повторять. Трек идёт дальше под ним. Shift — остановить, правый клик — изменить" },
+  { id: "scratch_bank", label: "SCRATCH BANK", help: "Пэд ставит на деку свой файл с нужного места. Shift — вернуть прежний трек туда, где он был. Правый клик — изменить" },
   { id: "user", label: "СВОИ", help: "Свои действия: каждый пэд выполняет скрипт. Правый клик по пэду — изменить" },
 ];
 
@@ -57,6 +61,10 @@ export function padDown(deck: number, page: PadPage, i: number, shift: boolean) 
       return api.deck(deck, { type: "slice", value: { index: i, beats: useStore.getState().deckUi[deck].sliceBeats } });
     case "sampler":
       return samplerPadDown(i, shift, deck);
+    case "scratch":
+      return scratchPadDown(deck, i, shift);
+    case "scratch_bank":
+      return bankPadDown(deck, i, shift);
     case "user":
       return api.controlPad(i, deck, true);
   }
@@ -72,6 +80,8 @@ export function padUp(deck: number, page: PadPage, i: number) {
       return api.deck(deck, { type: "loopRollEnd" });
     case "sampler":
       return samplerPadUp(i);
+    case "scratch":
+      return scratchPadUp(deck, i);
     case "user":
       return api.controlPad(i, deck, false);
     case "cueloop":
@@ -83,6 +93,19 @@ export function padUp(deck: number, page: PadPage, i: number) {
       return api.deck(deck, page === "cueloop" ? { type: "loopRollEnd" } : { type: "hotCueRelease", value: cue });
     }
   }
+}
+
+/** What a pad on the screen does with the pointer: held until it is let go,
+ * wherever that is, and also when the pad is on the screen no longer. */
+export function padHandlers(deck: number, page: PadPage, i: number) {
+  return {
+    onPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+      if (e.button !== 0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      padDown(deck, page, i, e.shiftKey);
+      untilLetGo(e.pointerId, () => padUp(deck, page, i));
+    },
+  };
 }
 
 /** Slice of the 8 the track is in right now (the real position, under any slip). */

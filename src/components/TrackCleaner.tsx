@@ -23,7 +23,7 @@ import {
 import { formatPoint, formatTime } from "../lib/format";
 import { useCanvas } from "../lib/hooks";
 import { pal } from "../lib/palette";
-import { DECK_NAMES, livePosition, shownDecks, useStore } from "../lib/store";
+import { DECK_NAMES, shownDecks, trackPosition, useStore } from "../lib/store";
 import type { CleanExported, CleanInfo, PoiInfo } from "../lib/types";
 import { drawBands } from "./waveDraw";
 
@@ -100,7 +100,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
     return () => window.clearInterval(id);
   }, [deck]);
 
-  const pos = deck >= 0 ? livePosition(deck) : null;
+  const pos = deck >= 0 ? trackPosition(deck) : null;
   const playing = deck >= 0 && !!useStore.getState().status?.decks[deck]?.playing;
   // Keep the playhead in the close view while it plays.
   useEffect(() => {
@@ -206,7 +206,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
     ctx.strokeRect(Math.round(xAt(win.start)) + 0.5, 0.5, Math.max(3, xAt(win.len)) - 1, h - 1);
     if (deck >= 0) {
       ctx.fillStyle = pal.ink;
-      ctx.fillRect(Math.round(xAt(livePosition(deck))), 0, 1, h);
+      ctx.fillRect(Math.round(xAt(trackPosition(deck))), 0, 1, h);
     }
   });
 
@@ -255,7 +255,7 @@ export function TrackCleaner({ path, onClose }: { path: string; onClose: () => v
       ctx.fillRect(Math.round(hover), 14, 1, h - 14);
     }
     if (deck >= 0) {
-      const x = Math.round(xAt(livePosition(deck)));
+      const x = Math.round(xAt(trackPosition(deck)));
       ctx.fillStyle = pal.ink;
       ctx.fillRect(x - 1, 0, 2, h);
     }

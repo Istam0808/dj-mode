@@ -17,7 +17,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::recorder::{DeckNow, Tracklist};
+use crate::recorder::{decks_now, Tracklist};
 use crate::net::{base64, lan_ip};
 use crate::AppState;
 
@@ -833,18 +833,11 @@ fn loudest(app: &AppHandle, snap: &EngineSnapshot) -> Option<(String, String)> {
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
     let Some(session) = st.broadcast.lock().unwrap().clone() else { return };
+    let heard = snap.heard();
+    let samples = st.scratch_bank.lock().unwrap().sampled(&heard);
     let added = {
         let decks = st.decks.lock().unwrap();
-        let heard = snap.heard();
-        let now: Vec<DeckNow> = decks
-            .iter()
-            .zip(heard.iter())
-            .map(|(slot, d)| DeckNow {
-                track_id: if d.loaded { d.track_id } else { 0 },
-                heard: d.playing && d.out_gain > HEARD_GAIN,
-                meta: slot.meta.as_ref().filter(|_| slot.track_id == d.track_id),
-            })
-            .collect();
+        let now = decks_now(&decks, &heard, &samples);
         let mut tl = session.tracklist.lock().unwrap();
         tl.update(session.started.elapsed().as_secs_f64(), &now);
         tl.entries.last().cloned()

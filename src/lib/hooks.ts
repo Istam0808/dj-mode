@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
+import { escapeIsFor } from "./escape";
 
 /** Run `cb` on every animation frame while mounted. */
 export function useAnimationFrame(cb: (now: number) => void) {
@@ -58,6 +59,28 @@ export function useCanvas(
   useAnimationFrame(paint);
 
   return ref;
+}
+
+/**
+ * Escape for a dialog or a panel over the window, while `on`; `box` is an
+ * element in it. Whose the key is gets settled before anyone acts on it: by the
+ * time it comes up here, the dialog it was for may be gone.
+ */
+export function useEscape(on: boolean, box: RefObject<Element | null>, act: () => void) {
+  const latest = useRef(act);
+  latest.current = act;
+  useEffect(() => {
+    if (!on) return;
+    let ours = false;
+    const settle = (e: KeyboardEvent) => (ours = e.key === "Escape" && escapeIsFor(box.current, e.target, document.querySelectorAll(".modal-backdrop")));
+    const key = () => ours && latest.current();
+    window.addEventListener("keydown", settle, true);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("keydown", settle, true);
+      window.removeEventListener("keydown", key);
+    };
+  }, [on, box]);
 }
 
 /**

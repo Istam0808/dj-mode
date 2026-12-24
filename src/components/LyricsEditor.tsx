@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { DECK_NAMES, livePosition, shownDecks, useStore } from "../lib/store";
+import { DECK_NAMES, shownDecks, trackPosition, useStore } from "../lib/store";
 import { lrcTime, nextRow, outOfOrder, plainText, readLyrics, rowAt, setTime, writeLyrics, type LyricDoc } from "../lib/lyricsEdit";
 import type { LyricsInfo } from "../lib/types";
 
@@ -83,7 +83,7 @@ export function LyricsEditor({ path, onClose }: { path: string; onClose: () => v
   };
   const stamp = () => {
     if (deck < 0 || !doc.rows[at]) return;
-    const d = setTime(doc, at, livePosition(deck));
+    const d = setTime(doc, at, trackPosition(deck));
     edit(d);
     setAt(nextRow(d.rows, at));
   };
@@ -154,7 +154,7 @@ export function LyricsEditor({ path, onClose }: { path: string; onClose: () => v
   };
   const close = () => !touched && onClose();
 
-  const pos = deck >= 0 ? livePosition(deck) : 0;
+  const pos = deck >= 0 ? trackPosition(deck) : 0;
   const playing = deck >= 0 && !!useStore.getState().status?.decks[deck]?.playing;
   const sung = deck >= 0 ? rowAt(doc.rows, pos + 0.05) : -1;
   const wrong = outOfOrder(doc.rows);

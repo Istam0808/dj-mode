@@ -8,11 +8,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use dj_engine::EngineSnapshot;
+use dj_engine::{DeckSnapshot, EngineSnapshot};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::db::{HistoryDay, ListView, Play};
-use crate::{library, AppState};
+use crate::{library, AppState, DeckSlot};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -222,6 +222,9 @@ pub struct DeckNow {
     pub track_id: u64,
     pub heard: bool,
     pub path: Option<String>,
+    /// A scratch-bank sample is on it: the track before it is put aside and
+    /// comes back.
+    pub sample: bool,
 }
 
 /// What changed: plays to log (file, when it came in, deck) and files to put
@@ -237,6 +240,11 @@ pub fn observe(watch: &mut Vec<DeckWatch>, decks: &[DeckNow], now: Instant, cloc
     let mut seen = Seen::default();
     watch.resize_with(decks.len(), DeckWatch::default);
     for (i, (w, d)) in watch.iter_mut().zip(decks).enumerate() {
+        if d.sample {
+            // As if nothing were loaded over the track; time stands still.
+            w.last = None;
+            continue;
+        }
         if d.track_id != w.track_id {
             // The track leaves the deck.
             if let (false, Some(p), Some(t)) = (w.logged, w.path.take(), w.loaded) {
@@ -269,26 +277,28 @@ pub fn observe(watch: &mut Vec<DeckWatch>, decks: &[DeckNow], now: Instant, cloc
     seen
 }
 
+/// The decks for the history. `heard`: as the audience hears them (in the
+/// sandbox, not the rehearsal); `samples`: see `scratch_bank::State::sampled`.
+pub fn decks_now(slots: &[DeckSlot], heard: &[DeckSnapshot], samples: &[bool]) -> Vec<DeckNow> {
+    let deck = |(i, d): (usize, &DeckSnapshot)| {
+        let id = if d.loaded { d.track_id } else { 0 };
+        DeckNow {
+            track_id: id,
+            heard: d.playing && d.out_gain > HEARD_GAIN,
+            path: slots.get(i).filter(|s| s.track_id == id).and_then(|s| s.meta.as_ref()).map(|m| m.path.clone()),
+            sample: samples.get(i) == Some(&true),
+        }
+    };
+    heard.iter().enumerate().map(deck).collect()
+}
+
 /// From the status thread, ~60 times a second.
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
+    let heard = snap.heard();
+    let samples = st.scratch_bank.lock().unwrap().sampled(&heard);
     let Seen { plays, sidelist: later } = {
-        let slots = st.decks.lock().unwrap();
-        // What the audience hears (in the sandbox, not the rehearsal).
-        let decks: Vec<DeckNow> = snap
-            .heard()
-            .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                let id = if d.loaded { d.track_id } else { 0 };
-                DeckNow {
-                    track_id: id,
-                    heard: d.playing && d.out_gain > HEARD_GAIN,
-                    path: slots.get(i).filter(|s| s.track_id == id).and_then(|s| s.meta.as_ref()).map(|m| m.path.clone()),
-                }
-            })
-            .collect();
-        drop(slots);
+        let decks = decks_now(&st.decks.lock().unwrap(), &heard, &samples);
         observe(&mut st.watch.lock().unwrap(), &decks, Instant::now(), library::now())
     };
 
@@ -323,8 +333,11 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Tracks with ids from here on are samples of a scratch bank.
+    const SAMPLE: u64 = 100;
+
     fn deck(id: u64, heard: bool, path: &str) -> DeckNow {
-        DeckNow { track_id: id, heard, path: (!path.is_empty()).then(|| path.to_string()) }
+        DeckNow { track_id: id, heard, path: (!path.is_empty()).then(|| path.to_string()), sample: id >= SAMPLE }
     }
 
     /// Run `secs` of 50 ms ticks with deck A as given and B empty.
@@ -362,5 +375,28 @@ mod tests {
         // A quick look (under 10 s) does not count.
         run(&mut w, &mut t, 3.0, &deck(2, false, "/b"));
         assert!(run(&mut w, &mut t, 1.0, &deck(0, false, "")).sidelist.is_empty());
+    }
+
+    #[test]
+    fn samples_leave_no_trace_and_the_track_before_them_goes_on() {
+        let mut w = Vec::new();
+        let mut t = Instant::now();
+        assert_eq!(run(&mut w, &mut t, 30.0, &deck(1, true, "/a")), Seen::default());
+        // Two samples, long and heard: neither they nor the track they are
+        // over get anywhere.
+        assert_eq!(run(&mut w, &mut t, 60.0, &deck(SAMPLE, true, "/ahh.wav")), Seen::default());
+        assert_eq!(run(&mut w, &mut t, 60.0, &deck(SAMPLE + 1, true, "/fresh.wav")), Seen::default());
+        // The track is back: its 30 seconds still count, the 120 do not.
+        assert_eq!(run(&mut w, &mut t, 14.0, &deck(1, true, "/a")), Seen::default());
+        assert_eq!(run(&mut w, &mut t, 2.0, &deck(1, true, "/a")).plays, [("/a".to_string(), 1000, 0)]);
+        // A track that never played, a sample over it, then another track:
+        // it has left the deck.
+        run(&mut w, &mut t, 12.0, &deck(2, false, "/b"));
+        assert_eq!(run(&mut w, &mut t, 5.0, &deck(SAMPLE + 2, true, "/ahh.wav")), Seen::default());
+        assert_eq!(run(&mut w, &mut t, 1.0, &deck(3, false, "/c")).sidelist, ["/b"]);
+        // A sample on an empty deck, then ejected.
+        run(&mut w, &mut t, 1.0, &deck(0, false, ""));
+        run(&mut w, &mut t, 60.0, &deck(SAMPLE + 3, true, "/ahh.wav"));
+        assert_eq!(run(&mut w, &mut t, 1.0, &deck(0, false, "")), Seen::default());
     }
 }

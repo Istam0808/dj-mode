@@ -1,5 +1,6 @@
 //! Commands the web UI invokes, and the events it receives.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -9,13 +10,14 @@ use dj_engine::analysis::{analyze, Analysis, Waveform};
 use dj_engine::decode::{self, DecodeError};
 use dj_engine::meta::{read_meta, TrackMeta};
 use dj_engine::{
-    AudioConfig, Beatgrid, ColorFx, CrossfaderCurve, DeckCmd, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, XfAssign,
+    AudioConfig, Beatgrid, ColorFx, CrossfaderCurve, CuePoint, CueSet, DeckCmd, DeckSnapshot, DeviceInfo, Engine, FxKind, MixerCmd, StreamInfo, Track, XfAssign,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{cache, cues, library, settings, AppState, UI_DECKS};
+use crate::scratch_bank::{self, LoadPoint, Stash};
+use crate::{cache, cues, library, settings, AppState, DeckSlot, UI_DECKS};
 
 pub(crate) type CmdResult<T> = Result<T, String>;
 
@@ -27,10 +29,18 @@ pub(crate) fn check_deck(deck: usize) -> CmdResult<()> {
     }
 }
 
+/// The deck's name on the screen.
+pub(crate) fn letter(deck: usize) -> char {
+    (b'A' + deck as u8) as char
+}
+
+/// The command queue is full: the audio thread is not running.
+pub(crate) const NO_ANSWER: &str = "Дека не отвечает — проверьте звуковую карту в настройках";
+
 /// The deck the audience hears in the sandbox keeps its track.
 fn not_heard_in_sandbox(state: &AppState, deck: usize) -> CmdResult<()> {
     if crate::sandbox::deck(state) == Some(deck) {
-        let n = (b'A' + deck as u8) as char;
+        let n = letter(deck);
         return Err(format!("Дека {n} сейчас звучит в зале (Sandbox) — загрузите на другую деку или выйдите из Sandbox"));
     }
     Ok(())
@@ -111,6 +121,8 @@ pub enum DeckAction {
     SetFxParam { slot: usize, index: usize, value: f32 },
     ScratchTouch(bool),
     ScratchMove(f64),
+    SetNoReverse(bool),
+    SetBeatHold(bool),
     SetVolume(f32),
     SetGainDb(f32),
     SetEq { band: usize, value: f32 },
@@ -165,6 +177,8 @@ impl From<DeckAction> for DeckCmd {
             A::SetFxParam { slot, index, value } => DeckCmd::SetFxParam { slot, index, value },
             A::ScratchTouch(on) => DeckCmd::ScratchTouch(on),
             A::ScratchMove(s) => DeckCmd::ScratchMove(s),
+            A::SetNoReverse(on) => DeckCmd::SetNoReverse(on),
+            A::SetBeatHold(on) => DeckCmd::SetBeatHold(on),
             A::SetVolume(v) => DeckCmd::SetVolume(v),
             A::SetGainDb(g) => DeckCmd::SetGainDb(g),
             A::SetEq { band, value } => DeckCmd::SetEq(band, value),
@@ -317,15 +331,103 @@ pub fn load_track(app: AppHandle, deck: usize, path: String) -> CmdResult<()> {
 
 /// Start loading `path` on `deck` (see `load_track`).
 pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResult<()> {
+    load_on(app, deck, path, How::default())
+}
+
+/// How a file goes on a deck.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct How {
+    /// Where the deck stands then (else: as the track is left).
+    pub at: Option<LoadPoint>,
+    /// Cue points in place of the stored ones.
+    pub cues: Option<CueSet>,
+    /// Play at once.
+    pub play: bool,
+    /// A sample from this pad (bank, pad) of the scratch banks: the DJ's own
+    /// track is put aside for it, and CUE goes to its load point.
+    pub sample: Option<(usize, usize)>,
+}
+
+/// A file open for a deck.
+pub(crate) struct Opened {
+    pub generation: u64,
+    pub track: Arc<Track>,
+    pub meta: TrackMeta,
+    pub cues: Option<CueSet>,
+    pub hot_labels: Vec<cues::Label>,
+}
+
+/// What was there before a load.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Cue points of the track put aside, still to be saved.
+    pub unsaved: Option<(PathBuf, CueSet)>,
+    /// A track put aside that will not come back (freed without the locks).
+    pub gone: Option<Stash>,
+    /// The scratch banks look different now.
+    pub banks_changed: bool,
+}
+
+/// The file takes the deck: in the engine and in what the app knows, under
+/// one lock, so a copy or a way back in between finds one track in both.
+/// `before`: the deck as the engine last had it, for a sample. An error: it
+/// may not, and nothing changed.
+pub(crate) fn take_deck(e: &Engine, deck: usize, slot: &mut DeckSlot, bank: &mut scratch_bank::State, new: Opened, how: &How, before: Option<&DeckSnapshot>) -> CmdResult<Left> {
+    if how.sample.is_some() {
+        scratch_bank::still_free(deck, slot, before)?;
+    }
+    let track_id = new.track.id;
+    // (A track put aside keeps the parts it has.)
+    crate::stems::stop(slot);
+    let mut left = Left { banks_changed: how.sample.is_some() || slot.sample.is_some(), ..Left::default() };
+    let wanted = slot.wanted;
+    if how.sample.is_some() {
+        left.unsaved = bank.put_aside(deck, slot, before, track_id);
+    } else {
+        left.gone = bank.stash[deck].take();
+        left.banks_changed |= left.gone.is_some();
+    }
+    e.deck(deck, DeckCmd::Load(new.track.clone()));
+    if let Some(c) = &new.cues {
+        e.restore_cues(deck, track_id, c);
+    }
+    if let Some(t) = how.at.map(|at| at.secs(new.cues.as_ref())) {
+        // (A parked deck moves with its cue point.)
+        e.deck(deck, if how.sample.is_some() { DeckCmd::RestoreCue { track_id, point: CuePoint::Cue(t) } } else { DeckCmd::Seek(t) });
+    }
+    if how.play {
+        e.deck(deck, DeckCmd::Play);
+    }
+    *slot = DeckSlot {
+        generation: new.generation,
+        wanted,
+        track_id,
+        track: Some(new.track),
+        meta: Some(new.meta),
+        hot_labels: new.hot_labels,
+        sample: how.sample,
+        ..DeckSlot::default()
+    };
+    Ok(left)
+}
+
+/// The loading itself, for every way a file gets on a deck.
+pub(crate) fn load_on(app: &AppHandle, deck: usize, path: String, how: How) -> CmdResult<()> {
     check_deck(deck)?;
     let state = app.state::<AppState>();
     not_heard_in_sandbox(&state, deck)?;
     let generation = state.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let sample = how.sample.is_some();
     {
         let mut decks = state.decks.lock().unwrap();
-        decks[deck].generation = generation;
-        decks[deck].failed = None;
-        crate::stems::cancel(&mut decks[deck]);
+        decks[deck].wanted = generation;
+        // A sample that does not open leaves the deck as it was, so until
+        // then its track goes on being read, analysed and split.
+        if !sample {
+            decks[deck].generation = generation;
+            decks[deck].failed = None;
+            crate::stems::cancel(&mut decks[deck]);
+        }
     }
     let app = app.clone();
 
@@ -333,51 +435,81 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
         .name(format!("load-deck-{deck}"))
         .spawn(move || {
             let st = app.state::<AppState>();
-            let current = || st.decks.lock().unwrap()[deck].generation == generation;
+            // Whether the deck is this load's: a sample's once it is on it.
+            let taken = Cell::new(!sample);
+            let ours = |s: &DeckSlot| if taken.get() { s.generation == generation } else { s.wanted == generation };
+            let current = || ours(&st.decks.lock().unwrap()[deck]);
             let p = PathBuf::from(&path);
             let meta = read_meta(&p);
-            let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
+            if !sample {
+                let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
+            }
 
             // Playable as soon as its first moments are decoded.
             let loading = match decode::open(&p, &|| !current()) {
                 Ok(l) => l,
                 // Another track was loaded meanwhile; nothing to report.
                 Err(DecodeError::Cancelled) => return,
+                Err(e) if sample => {
+                    crate::control::note(&app, format!("Не удалось открыть файл: {}", decode_error(&e)));
+                    return;
+                }
                 Err(e) => {
                     st.decks.lock().unwrap()[deck].failed = Some(path.clone());
                     let _ = app.emit("deck-error", DeckError { deck, path, message: decode_error(&e) });
                     return;
                 }
             };
-            if !current() {
-                return;
-            }
             let track = loading.track().clone();
             let track_id = track.id;
             let duration = track.duration();
-            st.engine.deck(deck, DeckCmd::Load(track.clone()));
-            if let Some(c) = cues::load(&st.paths.data, &p) {
-                st.engine.restore_cues(deck, track_id, &c);
-            }
             let hot_labels = cues::load_labels(&st.paths.data, &p);
-            {
+            let new = Opened {
+                generation,
+                track: track.clone(),
+                meta: meta.clone(),
+                cues: how.cues.or_else(|| cues::load(&st.paths.data, &p)),
+                hot_labels: hot_labels.clone(),
+            };
+            let taking = {
                 let mut decks = st.decks.lock().unwrap();
-                let slot = &mut decks[deck];
-                slot.cues_dirty = None;
-                slot.hot_labels.clone_from(&hot_labels);
-                slot.track_id = track_id;
-                slot.track = Some(track.clone());
-                slot.meta = Some(meta.clone());
-                slot.analysis = None;
-                slot.grid = None;
-                slot.waveform = None;
-                slot.structure = None;
-                crate::stems::cancel(slot);
+                if !ours(&decks[deck]) {
+                    return;
+                }
+                // As late as can be: the file may have been long in opening.
+                let before = if sample { st.engine.snapshot().decks.into_iter().nth(deck) } else { None };
+                let mut bank = st.scratch_bank.lock().unwrap();
+                take_deck(&st.engine, deck, &mut decks[deck], &mut bank, new, &how, before.as_ref())
+            };
+            let left = match taking {
+                Ok(l) => l,
+                Err(why) => {
+                    crate::control::note(&app, why);
+                    return;
+                }
+            };
+            taken.set(true);
+            drop(left.gone);
+            if let Some((file, c)) = left.unsaved {
+                if let Some(labels) = cues::save(&st.paths.data, &file, &c) {
+                    st.scratch_bank.lock().unwrap().relabel(deck, &file, labels);
+                }
+            }
+            if sample {
+                st.scratch_bank.lock().unwrap().saved(deck, &st.paths.data);
             }
             let loaded_path = meta.path.clone();
             crate::video::track_loaded(&app, deck, track_id, &p, &meta.title, &meta.artist);
+            if sample {
+                let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
+            }
             let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id, meta, duration, hot_labels });
-            crate::sampler::track_loaded(&app, &loaded_path);
+            if left.banks_changed {
+                scratch_bank::tell(&app);
+            }
+            if !sample {
+                crate::sampler::track_loaded(&app, &loaded_path);
+            }
 
             // A track analysed before gets its grid and waveform right away,
             // while the rest of it decodes.
@@ -404,10 +536,23 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
                 }
             }
 
-            crate::stems::track_loaded(&app, deck, generation);
+            if !sample {
+                crate::stems::track_loaded(&app, deck, generation);
+            }
         })
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The cue point of a track that has none of its own: the first audible beat.
+pub(crate) fn first_cue(grid: Option<Beatgrid>, first_sound: f64) -> f64 {
+    match grid {
+        Some(g) => {
+            let t = g.nearest_beat(first_sound);
+            if t < 0.0 { t + g.beat_len() } else { t }
+        }
+        None => first_sound,
+    }
 }
 
 /// Give the deck its grid, key and waveform (and the browser its BPM and
@@ -415,9 +560,13 @@ pub(crate) fn start_load(app: &AppHandle, deck: usize, path: String) -> CmdResul
 #[allow(clippy::too_many_arguments)]
 fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Path, path: &str, analysis: Analysis, waveform: Waveform) -> bool {
     let st = app.state::<AppState>();
-    if st.decks.lock().unwrap()[deck].generation != generation {
-        return false;
-    }
+    let sample = {
+        let decks = st.decks.lock().unwrap();
+        if decks[deck].generation != generation {
+            return false;
+        }
+        decks[deck].sample.is_some()
+    };
 
     // A grid set by hand wins over the detected one and keeps its bars; a
     // detected one is renumbered so that beat 0 opens a bar. Going back to
@@ -427,40 +576,25 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
     let settled = if edited.is_some() { crate::phrases::settle(edited, &analysis, &waveform) } else { detected.clone() };
     let grid = settled.grid;
 
-    // Default cue: the first audible beat.
-    let auto_cue = Some(match grid {
-        Some(g) => {
-            let t = g.nearest_beat(analysis.first_sound);
-            if t < 0.0 { t + g.beat_len() } else { t }
-        }
-        None => analysis.first_sound,
-    });
-    st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue });
-
-    let (key, camelot) = crate::library::track_key(&st.paths.data, p, &analysis);
+    // (A sample has its load point.)
+    let auto_cue = (!sample).then(|| first_cue(grid, analysis.first_sound));
     crate::suggest::remember(&st, path, &analysis, &waveform);
-    let event = DeckAnalyzed {
-        deck,
-        track_id,
-        bpm: grid.map(|g| g.bpm),
-        first_beat: grid.map(|g| g.first_beat),
-        anchors: cues::anchor_pairs(grid),
-        grid_edited: edited.is_some(),
-        key: key.clone(),
-        camelot: camelot.clone(),
-        waveform_rate: waveform.rate,
-        loudness_db: analysis.loudness_db,
-        structure: crate::phrases::view_if(grid, settled.structure.as_deref()),
-    };
     let secs = waveform.secs();
-    {
+    let slot = {
         let mut decks = st.decks.lock().unwrap();
         let slot = &mut decks[deck];
+        if slot.generation != generation {
+            return false;
+        }
+        st.engine.deck(deck, DeckCmd::SetBeatgrid { track_id, grid: grid.map(Box::new), auto_cue });
         slot.analysis = Some(Analysis { grid: detected.grid, ..analysis });
         slot.grid = grid;
         slot.waveform = Some(Arc::new(waveform));
         slot.structure = settled.structure;
-    }
+        slot.clone()
+    };
+    let Some(event) = analyzed_event(&st, deck, &slot, p, edited.is_some()) else { return true };
+    let (key, camelot) = (event.key.clone(), event.camelot.clone());
     let _ = app.emit("deck-analyzed", event);
 
     // Keep the browser's BPM / key columns in step (and the length, if the
@@ -470,6 +604,100 @@ fn analyzed(app: &AppHandle, deck: usize, generation: u64, track_id: u64, p: &Pa
         let _ = app.emit("library-track-updated", t);
     }
     true
+}
+
+/// What the window hears of the analysed track in `slot`, the file at `p`.
+fn analyzed_event(st: &AppState, deck: usize, slot: &DeckSlot, p: &Path, grid_edited: bool) -> Option<DeckAnalyzed> {
+    let (analysis, waveform) = (slot.analysis.as_ref()?, slot.waveform.as_ref()?);
+    let (key, camelot) = crate::library::track_key(&st.paths.data, p, analysis);
+    Some(DeckAnalyzed {
+        deck,
+        track_id: slot.track_id,
+        bpm: slot.grid.map(|g| g.bpm),
+        first_beat: slot.grid.map(|g| g.first_beat),
+        anchors: cues::anchor_pairs(slot.grid),
+        grid_edited,
+        key,
+        camelot,
+        waveform_rate: waveform.rate,
+        loudness_db: analysis.loudness_db,
+        structure: crate::phrases::view_if(slot.grid, slot.structure.as_deref()),
+    })
+}
+
+/// Tell the window all of a track that came on the deck without a load.
+fn tell_deck(app: &AppHandle, st: &AppState, deck: usize, slot: &DeckSlot) {
+    let (Some(meta), Some(track)) = (&slot.meta, &slot.track) else { return };
+    let p = Path::new(&meta.path);
+    let _ = app.emit("deck-loading", DeckLoading { deck, meta: meta.clone() });
+    let _ = app.emit("deck-loaded", DeckLoaded { deck, track_id: slot.track_id, meta: meta.clone(), duration: track.duration(), hot_labels: slot.hot_labels.clone() });
+    if let Some(e) = analyzed_event(st, deck, slot, p, cues::load_grid(&st.paths.data, p).is_some()) {
+        let _ = app.emit("deck-analyzed", e);
+    }
+}
+
+/// The engine and the slot have a track they did not have to load (a copy,
+/// or one that was put aside): the rest that goes with it.
+pub(crate) fn follow_up(app: &AppHandle, deck: usize, generation: u64) -> CmdResult<()> {
+    let app = app.clone();
+    thread::Builder::new()
+        .name(format!("load-deck-{deck}"))
+        .spawn(move || {
+            let st = app.state::<AppState>();
+            let slot = st.decks.lock().unwrap()[deck].clone();
+            if slot.generation != generation {
+                return;
+            }
+            tell_deck(&app, &st, deck, &slot);
+            scratch_bank::tell(&app);
+            if let Some(m) = &slot.meta {
+                crate::video::track_loaded(&app, deck, slot.track_id, Path::new(&m.path), &m.title, &m.artist);
+            }
+            // (It may take a minute to split.)
+            drop(slot);
+            crate::stems::track_came(&app, deck, generation);
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Put the track of deck `from` on deck `to` too: the same place, the same
+/// tempo, in sync.
+#[tauri::command]
+pub fn clone_deck(app: AppHandle, from: usize, to: usize) -> CmdResult<()> {
+    check_deck(from)?;
+    check_deck(to)?;
+    if from == to {
+        return Err("Копия — с другой деки".into());
+    }
+    let st = app.state::<AppState>();
+    scratch_bank::may_take(&st, to, true)?;
+    let generation = st.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let gone = {
+        let mut decks = st.decks.lock().unwrap();
+        let mut bank = st.scratch_bank.lock().unwrap();
+        copy_deck(&st.engine, &mut decks, &mut bank, from, to, generation)?
+    };
+    drop(gone);
+    follow_up(&app, to, generation)
+}
+
+/// The copy itself. Returns the track put aside on `to`: it is given up.
+pub(crate) fn copy_deck(e: &Engine, decks: &mut [DeckSlot], bank: &mut scratch_bank::State, from: usize, to: usize, generation: u64) -> CmdResult<Option<Stash>> {
+    let track = decks[from].track.as_ref().ok_or_else(|| format!("На деке {} нет трека", letter(from)))?;
+    // It is read and analysed for its own deck: with another load there the
+    // copy would be left with half a track.
+    if !track.is_complete() || decks[from].analysis.is_none() {
+        return Err(format!("Дека {} ещё загружается", letter(from)));
+    }
+    if !e.clone_deck(from, to) {
+        return Err(NO_ANSWER.into());
+    }
+    crate::stems::cancel(&mut decks[to]);
+    // All of the slot that belongs to the track, and nothing that was about
+    // to happen to the deck.
+    decks[to] = DeckSlot { generation, wanted: generation, sample: None, cues_dirty: None, failed: None, stems_job: None, ..decks[from].clone() };
+    Ok(bank.stash[to].take())
 }
 
 #[derive(Clone, Serialize)]
@@ -564,10 +792,15 @@ pub fn eject(app: AppHandle, state: State<AppState>, deck: usize) -> CmdResult<(
     not_heard_in_sandbox(&state, deck)?;
     let mut decks = state.decks.lock().unwrap();
     crate::stems::cancel(&mut decks[deck]);
-    decks[deck] = crate::DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
+    let was_sample = decks[deck].sample.is_some();
+    decks[deck] = DeckSlot { generation: decks[deck].generation + 1, ..Default::default() };
     state.engine.deck(deck, DeckCmd::Unload);
+    let gone = state.scratch_bank.lock().unwrap().stash[deck].take();
     drop(decks);
     crate::video::deck_cleared(&app, deck);
+    if was_sample || gone.is_some() {
+        scratch_bank::tell(&app);
+    }
     Ok(())
 }
 
@@ -711,6 +944,8 @@ mod tests {
             cmd(r#"{"type":"setFxParam","value":{"slot":1,"index":1,"value":0.25}}"#),
             DeckCmd::SetFxParam { slot: 1, index: 1, value } if value == 0.25
         ));
+        assert!(matches!(cmd(r#"{"type":"setNoReverse","value":true}"#), DeckCmd::SetNoReverse(true)));
+        assert!(matches!(cmd(r#"{"type":"setBeatHold","value":false}"#), DeckCmd::SetBeatHold(false)));
         assert!(matches!(cmd(r#"{"type":"loopRoll","value":0.25}"#), DeckCmd::LoopRoll(b) if b == 0.25));
         assert!(matches!(cmd(r#"{"type":"loopRollEnd"}"#), DeckCmd::LoopRollEnd));
         assert!(matches!(cmd(r#"{"type":"hotCueRelease","value":3}"#), DeckCmd::HotCueRelease(3)));

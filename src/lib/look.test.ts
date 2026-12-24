@@ -124,6 +124,10 @@ test("what counts as in use", () => {
   assert.equal(inUse.colorFx({ colorFx: "filter", resonance: 1 }), true, "the filter whistles, and the slider is in this menu");
   assert.equal(inUse.mixFx(null), false);
   assert.equal(inUse.mixFx("echo"), true);
+  assert.equal(inUse.scratch(null, false), false);
+  assert.equal(inUse.scratch({ decks: [{ scratch: null }, {}] }, false), false);
+  assert.equal(inUse.scratch({ decks: [{ scratch: null }, { scratch: { beat: null } }] }, false), true, "waiting for the beat");
+  assert.equal(inUse.scratch(null, true), true, "its waves are open");
   assert.equal(inUse.curve("full"), false);
   assert.equal(inUse.curve("cut"), true);
 

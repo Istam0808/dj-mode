@@ -6,6 +6,7 @@ import { installKeyboard } from "./lib/keyboard";
 import { startMixwatch } from "./lib/mixwatch";
 import { startPicks } from "./lib/picks";
 import { dropOnSamplerPad } from "./lib/sampler";
+import { dropOnBankPad, startScratch } from "./lib/scratchStore";
 import { startBridge, useStore } from "./lib/store";
 import { startVideoFeed } from "./video/feed";
 import { Browser, DragGhost } from "./components/Browser";
@@ -13,6 +14,8 @@ import { Deck } from "./components/Deck";
 import { Help } from "./components/Help";
 import { Mixer } from "./components/Mixer";
 import { Sampler } from "./components/Sampler";
+import { ScratchBankEditor } from "./components/ScratchBankEditor";
+import { ScratchEditor } from "./components/ScratchEditor";
 import { Controllers } from "./components/Controllers";
 import { DownloadsTray } from "./components/DownloadsTray";
 import { LinkCard, useLinkPaste } from "./components/LinkCard";
@@ -21,6 +24,7 @@ import { ThemeEditor } from "./components/ThemeEditor";
 import { TopBar } from "./components/TopBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ScheduleWindow } from "./components/SchedulePanel";
+import { PodcastWindow } from "./components/PodcastPanel";
 import { WaveformStrip } from "./components/WaveformStrip";
 
 /** Files a deck plays: audio, video clips, karaoke ZIPs. */
@@ -40,6 +44,7 @@ function useOsDrop() {
         const deck = el?.closest("[data-deck]")?.getAttribute("data-deck");
         const audio = paths.find((p) => AUDIO_RE.test(p));
         if (audio && dropOnSamplerPad(el, audio)) return;
+        if (audio && dropOnBankPad(el, audio)) return;
         if (deck != null && audio) {
           useStore.getState().loadTrack(Number(deck), audio);
           return;
@@ -76,6 +81,7 @@ function Decks() {
 
 export default function App() {
   const toast = useStore((s) => s.toast);
+  const toastAction = useStore((s) => s.toastAction);
   const sandbox = useStore((s) => s.status?.sandbox != null);
   const layout = useStore((s) => s.look.layout);
   useEffect(() => {
@@ -84,10 +90,12 @@ export default function App() {
     const stopPicks = startPicks();
     const stopMix = startMixwatch();
     const stopKeys = installKeyboard();
+    const stopScratch = startScratch();
     return () => {
       stopPicks();
       stopMix();
       stopKeys();
+      stopScratch();
     };
   }, []);
   useEffect(() => {
@@ -118,12 +126,30 @@ export default function App() {
       <Settings />
       <ThemeEditor />
       <Help />
+      <ScratchEditor />
+      <ScratchBankEditor />
       <Controllers />
       <ScheduleWindow />
+      <PodcastWindow />
       <UpdateBanner />
       <LinkCard />
       <DownloadsTray />
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className={`toast ${toastAction ? "with-action" : ""}`}>
+          {toast}
+          {toastAction && (
+            <button
+              className="small"
+              onClick={() => {
+                useStore.setState({ toast: null, toastAction: null });
+                toastAction.run();
+              }}
+            >
+              {toastAction.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

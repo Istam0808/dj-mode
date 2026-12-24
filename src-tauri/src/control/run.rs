@@ -39,6 +39,10 @@ pub struct DeckView {
     pub fx_on: [bool; FX_SLOTS],
     pub roll: Option<f64>,
     pub stems: StemLevels,
+    /// The automatic scratch playing: its pad (or the editor's run).
+    pub scratch: Option<u32>,
+    pub no_reverse: bool,
+    pub beat_hold: bool,
 }
 
 /// Stem levels, 0…1 (all on by default).
@@ -162,6 +166,7 @@ pub struct World {
     pub karaoke: KaraokeView,
     /// The event schedule is running.
     pub schedule: bool,
+    pub scratch: ScratchWorld,
     pub mirror: Mirror,
     pub vars: HashMap<String, f64>,
     /// Seconds (any steady clock), for the jog.
@@ -188,6 +193,35 @@ pub struct KaraokeView {
     pub waiting: usize,
     /// Censoring is on.
     pub censor: bool,
+}
+
+/// The scratch settings and banks, as the scripts see them (`crate::scratch`
+/// and `crate::scratch_bank` keep it up to date).
+#[derive(Clone, Debug, Default)]
+pub struct ScratchWorld {
+    pub over: bool,
+    pub quantize: bool,
+    /// Per deck: the pad of the active bank whose file is on it.
+    pub on: [Option<usize>; DECKS],
+    /// Per deck: a track is put aside for it.
+    pub back: [bool; DECKS],
+}
+
+/// What a script asks of the scratches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScratchAction {
+    /// A pad of the page SCRATCH.
+    Pad { deck: usize, pad: usize, down: bool },
+    Stop(usize),
+    Over(bool),
+    Quantize(bool),
+    /// The deck across onto this one.
+    Clone { to: usize },
+    /// The file of a pad of the active bank.
+    Bank { deck: usize, pad: usize },
+    /// The track from before the bank.
+    BankBack(usize),
+    BankNext,
 }
 
 /// What a script asks of the karaoke queue.
@@ -256,6 +290,8 @@ pub enum Ui {
     Sandbox { on: bool },
     /// The live stream on or off, with the saved settings.
     Broadcast { on: bool },
+    /// The scratch view by the crossfader (none: the other way round).
+    ScratchView { on: Option<bool> },
     /// Effect parameter of the deck's first slot with an effect: `value`
     /// 0…1, or `by` encoder steps.
     FxParam { deck: usize, index: usize, value: Option<f64>, by: Option<f64> },
@@ -273,6 +309,7 @@ pub enum Effect {
     Karaoke(KaraokeAction),
     /// The event schedule started or stopped.
     Schedule(bool),
+    Scratch(ScratchAction),
 }
 
 /// What to do when the button that ran a script is let go.
@@ -624,6 +661,33 @@ impl Run<'_> {
             }
             "saved_loop" if press => self.deck(d, DeckAction::SavedLoop(index(args))),
             "saved_loop_jump" if press => self.deck(d, DeckAction::SavedLoopJump(index(args))),
+            "scratch" if press => {
+                let pad = index(args);
+                self.emit(Effect::Scratch(ScratchAction::Pad { deck: d, pad, down: true }));
+                self.release.push(Release::Effect(Effect::Scratch(ScratchAction::Pad { deck: d, pad, down: false })));
+            }
+            "scratch_stop" if press => self.emit(Effect::Scratch(ScratchAction::Stop(d))),
+            "scratch_over" if press => {
+                let on = switch(args, self.w.scratch.over);
+                self.w.scratch.over = on;
+                self.emit(Effect::Scratch(ScratchAction::Over(on)));
+            }
+            "scratch_quantize" if press => {
+                let on = switch(args, self.w.scratch.quantize);
+                self.w.scratch.quantize = on;
+                self.emit(Effect::Scratch(ScratchAction::Quantize(on)));
+            }
+            "no_reverse" if press => self.deck(d, DeckAction::SetNoReverse(switch(args, view.no_reverse))),
+            "beat_hold" if press => self.deck(d, DeckAction::SetBeatHold(switch(args, view.beat_hold))),
+            "clone" if press => self.emit(Effect::Scratch(ScratchAction::Clone { to: d })),
+            "scratch_bank" if press => self.emit(Effect::Scratch(ScratchAction::Bank { deck: d, pad: index(args) })),
+            "scratch_bank_back" if press => self.emit(Effect::Scratch(ScratchAction::BankBack(d))),
+            "scratch_bank_next" if press => self.emit(Effect::Scratch(ScratchAction::BankNext)),
+            "scratch_view" if press => {
+                // Only the window knows whether it is open.
+                let on = args.first().and_then(Arg::word).filter(|w| *w != "toggle").map(|w| w == "on");
+                self.emit(Effect::Ui(Ui::ScratchView { on }));
+            }
             "jump" => {
                 let size = self.w.mirror.decks[d].jump_beats;
                 let beats = match (args.first(), self.input) {
@@ -873,6 +937,10 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "vinyl" => b(m.vinyl),
         "touched" => b(m.touched),
         "metronome" => b(view.metronome),
+        "scratching" => b(view.scratch.is_some()),
+        "no_reverse" => b(view.no_reverse),
+        "beat_hold" => b(view.beat_hold),
+        "scratch_over" => b(w.scratch.over),
         "sandbox" => b(w.sandbox),
         "broadcast" => b(w.broadcast),
         "video" => b(w.video.open),
@@ -938,6 +1006,14 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "loop" | "loop_exit" | "reloop" | "loop_halve" | "loop_double" | "loop_in" | "loop_out" => view.looping,
                 "roll" => view.roll.is_some(),
                 "saved_loop" | "saved_loop_jump" => view.saved_loops.get(slot).copied().unwrap_or(false),
+                "scratch" => view.scratch == Some(slot as u32),
+                "scratch_stop" => view.scratch.is_some(),
+                "scratch_over" => w.scratch.over,
+                "scratch_quantize" => w.scratch.quantize,
+                "no_reverse" => view.no_reverse,
+                "beat_hold" => view.beat_hold,
+                "scratch_bank" => w.scratch.on[d] == Some(slot),
+                "scratch_bank_back" => w.scratch.back[d],
                 "stem" => stem_index(&c.args).is_some_and(|k| view.stems.0[k] > 0.0),
                 "only_stem" => stem_index(&c.args).is_some_and(|k| view.stems.0 == only(k)),
                 "stems" => crate::stems::preset(word).is_some_and(|g| view.stems.0 == g),
@@ -1089,6 +1165,55 @@ mod tests {
         assert_eq!(lit(&w, "schedule"), Some(true));
         let (e, _) = run(&mut w, "if schedule then schedule off else schedule on", 0, Input::Press);
         assert_eq!(e, [Effect::Schedule(false)]);
+    }
+
+    #[test]
+    fn scratches_and_banks() {
+        use ScratchAction as S;
+        let mut w = world();
+        let lit = |w: &World, src: &str, d| light(w, &parse(src).unwrap(), d);
+        let one = |e: S| [Effect::Scratch(e)];
+        // Held: it repeats until the button is let go.
+        let (e, rel) = run(&mut w, "scratch 3", 1, Input::Press);
+        assert_eq!(e, one(S::Pad { deck: 1, pad: 2, down: true }));
+        assert_eq!(release(&mut w, rel, 0.3), one(S::Pad { deck: 1, pad: 2, down: false }));
+        assert!(run(&mut w, "scratch 3", 1, Input::Abs(1.0)).0.is_empty(), "a fader plays no scratches");
+        w.decks[1].scratch = Some(2);
+        assert_eq!((lit(&w, "scratch 3", 1), lit(&w, "scratch 2", 1), lit(&w, "scratch 3", 0)), (Some(true), Some(false), Some(false)));
+        assert_eq!((lit(&w, "scratch_stop", 1), lit(&w, "scratch_stop", 0)), (Some(true), Some(false)));
+        let (e, _) = run(&mut w, "if scratching then scratch_stop else scratch 1", 1, Input::Press);
+        assert_eq!(e, one(S::Stop(1)));
+        // The switches of the page.
+        assert_eq!(lit(&w, "scratch_over", 0), Some(false));
+        assert_eq!(run(&mut w, "scratch_over", 0, Input::Press).0, one(S::Over(true)));
+        assert_eq!(lit(&w, "scratch_over", 0), Some(true));
+        assert_eq!(run(&mut w, "if scratch_over then scratch_over off", 0, Input::Press).0, one(S::Over(false)));
+        w.scratch.quantize = true;
+        assert_eq!(run(&mut w, "scratch_quantize", 0, Input::Press).0, one(S::Quantize(false)));
+        assert_eq!(run(&mut w, "scratch_quantize on", 0, Input::Press).0, one(S::Quantize(true)));
+        assert_eq!(lit(&w, "scratch_quantize", 0), Some(true));
+        // The helpers are the deck's.
+        assert_eq!(decks(&run(&mut w, "no_reverse on; other beat_hold", 0, Input::Press).0), [(0, DeckAction::SetNoReverse(true)), (1, DeckAction::SetBeatHold(true))]);
+        (w.decks[0].no_reverse, w.decks[1].beat_hold) = (true, true);
+        assert_eq!((lit(&w, "no_reverse", 0), lit(&w, "no_reverse", 1), lit(&w, "beat_hold", 1)), (Some(true), Some(false), Some(true)));
+        let (e, _) = run(&mut w, "if no_reverse and B beat_hold then no_reverse", 0, Input::Press);
+        assert_eq!(decks(&e), [(0, DeckAction::SetNoReverse(false))]);
+        assert_eq!(run(&mut w, "clone", 1, Input::Press).0, one(S::Clone { to: 1 }));
+        assert_eq!(lit(&w, "clone", 1), None);
+        // The bank.
+        assert_eq!(run(&mut w, "other scratch_bank 2", 0, Input::Press).0, one(S::Bank { deck: 1, pad: 1 }));
+        w.scratch.on[1] = Some(1);
+        w.scratch.back[1] = true;
+        assert_eq!((lit(&w, "scratch_bank 2", 1), lit(&w, "scratch_bank 1", 1), lit(&w, "scratch_bank 2", 0)), (Some(true), Some(false), Some(false)));
+        assert_eq!((lit(&w, "scratch_bank_back", 1), lit(&w, "scratch_bank_back", 0)), (Some(true), Some(false)));
+        assert_eq!(run(&mut w, "B scratch_bank_back; scratch_bank_next", 0, Input::Press).0, [Effect::Scratch(S::BankBack(1)), Effect::Scratch(S::BankNext)]);
+        // The view is the window's.
+        let view = |on| [Effect::Ui(Ui::ScratchView { on })];
+        assert_eq!(run(&mut w, "scratch_view", 0, Input::Press).0, view(None));
+        assert_eq!(run(&mut w, "scratch_view on", 0, Input::Press).0, view(Some(true)));
+        assert_eq!(run(&mut w, "scratch_view off", 0, Input::Press).0, view(Some(false)));
+        assert_eq!(lit(&w, "scratch_view", 0), None);
+        assert_eq!(serde_json::to_string(&Ui::ScratchView { on: None }).unwrap(), r#"{"kind":"scratchView","on":null}"#);
     }
 
     #[test]

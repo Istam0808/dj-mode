@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use dj_engine::encode::{self, Format, Quality};
 use dj_engine::meta::TrackMeta;
-use dj_engine::{EngineSnapshot, LiveInput, MixerCmd, RecordTap};
+use dj_engine::{DeckSnapshot, EngineSnapshot, LiveInput, MixerCmd, RecordTap};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{settings, AppState, UI_DECKS};
+use crate::{settings, AppState, DeckSlot, UI_DECKS};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -85,13 +85,30 @@ impl Default for RecordSettings {
 
 // ---------------------------------------------------------- tracklist --
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     /// Seconds into the recording when the track came in.
     pub secs: f64,
     pub artist: String,
     pub title: String,
+}
+
+impl Entry {
+    /// `Artist — Title`, or what there is of it.
+    pub fn name(&self) -> String {
+        match (self.artist.is_empty(), self.title.is_empty()) {
+            (false, false) => format!("{} — {}", self.artist, self.title),
+            (true, _) => self.title.clone(),
+            (false, true) => self.artist.clone(),
+        }
+    }
+
+    /// When it came in: `0:03:05`.
+    pub fn clock(&self) -> String {
+        let s = self.secs.max(0.0) as u64;
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -107,6 +124,24 @@ pub struct DeckNow<'a> {
     pub track_id: u64,
     pub heard: bool,
     pub meta: Option<&'a TrackMeta>,
+    /// A file of a scratch bank: an instrument, not a track of the mix.
+    pub sample: bool,
+}
+
+/// The decks for the tracklist. `heard`: as the audience hears them (in the
+/// sandbox, not the rehearsal); `samples`: see `scratch_bank::State::sampled`.
+pub fn decks_now<'a>(slots: &'a [DeckSlot], heard: &[DeckSnapshot], samples: &[bool]) -> Vec<DeckNow<'a>> {
+    slots
+        .iter()
+        .zip(heard)
+        .zip(samples)
+        .map(|((slot, d), &sample)| DeckNow {
+            track_id: if d.loaded { d.track_id } else { 0 },
+            heard: d.playing && d.out_gain > HEARD_GAIN,
+            meta: slot.meta.as_ref().filter(|_| slot.track_id == d.track_id),
+            sample,
+        })
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +155,11 @@ impl Tracklist {
     pub fn update(&mut self, now: f64, decks: &[DeckNow]) -> Vec<Entry> {
         let mut added = Vec::new();
         for (w, d) in self.watch.iter_mut().zip(decks) {
+            if d.sample {
+                // The track it is over comes back, and is not a new one.
+                w.since = None;
+                continue;
+            }
             if w.track_id != d.track_id {
                 *w = Watch { track_id: d.track_id, ..Watch::default() };
             }
@@ -207,18 +247,40 @@ pub fn cue_sheet(title: &str, parts: &[(String, f64)], entries: &[Entry]) -> Str
 
 /// One line per track: `0:00:00  Artist — Title`.
 pub fn tracklist_text(entries: &[Entry]) -> String {
-    entries
-        .iter()
-        .map(|e| {
-            let s = e.secs.max(0.0) as u64;
-            let name = match (e.artist.is_empty(), e.title.is_empty()) {
-                (false, false) => format!("{} — {}", e.artist, e.title),
-                (true, _) => e.title.clone(),
-                (false, true) => e.artist.clone(),
-            };
-            format!("{}:{:02}:{:02}  {name}\n", s / 3600, s / 60 % 60, s % 60)
-        })
-        .collect()
+    entries.iter().map(|e| format!("{}  {}\n", e.clock(), e.name())).collect()
+}
+
+/// Seconds from the mm:ss:ff of a .cue sheet (minutes may pass 99).
+fn cue_secs(s: &str) -> Option<f64> {
+    let mut parts = s.trim().split(':').map(|p| p.parse::<u32>().ok());
+    let (m, s, f) = (parts.next()??, parts.next()??, parts.next()??);
+    (parts.next().is_none() && s < 60 && f < 75).then(|| m as f64 * 60.0 + s as f64 + f as f64 / 75.0)
+}
+
+/// The tracks of a .cue sheet, as [`cue_sheet`] writes it. `None` for a
+/// recording in several files: the times start anew in each.
+pub fn parse_cue(text: &str) -> Option<Vec<Entry>> {
+    let mut files = 0;
+    let mut tracks: Vec<(Option<f64>, Entry)> = Vec::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let (word, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
+        let rest = rest.trim();
+        let text = || rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(rest).to_string();
+        match (word.to_ascii_uppercase().as_str(), tracks.last_mut()) {
+            ("FILE", _) => files += 1,
+            ("TRACK", _) => tracks.push((None, Entry { secs: 0.0, artist: String::new(), title: String::new() })),
+            // (Before the first track they are about the whole sheet.)
+            ("TITLE", Some((_, e))) => e.title = text(),
+            ("PERFORMER", Some((_, e))) => e.artist = text(),
+            ("INDEX", Some((at, _))) => {
+                if let Some(("01" | "1", time)) = rest.split_once(char::is_whitespace) {
+                    *at = cue_secs(time);
+                }
+            }
+            _ => {}
+        }
+    }
+    (files == 1).then(|| tracks.into_iter().filter_map(|(at, e)| Some(Entry { secs: at?, ..e })).collect())
 }
 
 // ------------------------------------------------------------ session --
@@ -277,6 +339,12 @@ impl Session {
         self.frames.load(Relaxed) as f64 / self.sample_rate as f64
     }
 
+    /// Whether `path` is a file this recording writes.
+    pub fn writes(&self, path: &Path) -> bool {
+        let Ok(path) = path.canonicalize() else { return false };
+        self.parts.lock().unwrap().iter().any(|(name, _)| self.folder.join(name).canonicalize().is_ok_and(|p| p == path))
+    }
+
     /// Name of file `k`: numbered (with the track's name) when splitting
     /// per track; otherwise the stem, then size parts.
     fn part_name(&self, k: usize, track: Option<&str>) -> String {
@@ -330,11 +398,13 @@ struct RecordStopped {
     folder: String,
     secs: f64,
     bytes: u64,
+    /// Files it is in: more than one when split, or past 4 GiB of WAV.
+    parts: usize,
     tracks: usize,
     error: Option<String>,
 }
 
-fn default_folder(app: &AppHandle) -> CmdResult<PathBuf> {
+pub(crate) fn default_folder(app: &AppHandle) -> CmdResult<PathBuf> {
     let music = app.path().audio_dir().or_else(|_| app.path().home_dir()).map_err(|e| e.to_string())?;
     Ok(music.join("DJ Mode"))
 }
@@ -517,6 +587,7 @@ fn wrap_up(session: &Session) -> RecordStopped {
         folder: session.folder.to_string_lossy().into_owned(),
         secs: session.secs(),
         bytes: session.bytes.load(Relaxed),
+        parts: session.parts.lock().unwrap().len(),
         tracks: session.tracklist.lock().unwrap().entries.len(),
         error: session.error.lock().unwrap().clone(),
     };
@@ -570,19 +641,11 @@ fn idle_status() -> RecordStatus {
 pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
     let st = app.state::<AppState>();
     let Some(session) = st.recorder.lock().unwrap().clone() else { return };
+    let heard = snap.heard();
+    let samples = st.scratch_bank.lock().unwrap().sampled(&heard);
     let added = {
         let decks = st.decks.lock().unwrap();
-        // What the audience hears (in the sandbox, not the rehearsal).
-        let heard = snap.heard();
-        let now: Vec<DeckNow> = decks
-            .iter()
-            .zip(heard.iter())
-            .map(|(slot, d)| DeckNow {
-                track_id: if d.loaded { d.track_id } else { 0 },
-                heard: d.playing && d.out_gain > HEARD_GAIN,
-                meta: slot.meta.as_ref().filter(|_| slot.track_id == d.track_id),
-            })
-            .collect();
+        let now = decks_now(&decks, &heard, &samples);
         let mut tl = session.tracklist.lock().unwrap();
         let added = tl.update(session.secs(), &now);
         // A new file for each new track (not the first, nor one that came
@@ -725,7 +788,7 @@ mod tests {
         let (a, b) = (meta("Ann", "One"), meta("Bob", "Two"));
         let mut t = Tracklist::default();
         let step = |t: &mut Tracklist, now: f64, ha: bool, hb: bool| {
-            !t.update(now, &[DeckNow { track_id: 1, heard: ha, meta: Some(&a) }, DeckNow { track_id: 2, heard: hb, meta: Some(&b) }]).is_empty()
+            !t.update(now, &[DeckNow { track_id: 1, heard: ha, meta: Some(&a), sample: false }, DeckNow { track_id: 2, heard: hb, meta: Some(&b), sample: false }]).is_empty()
         };
         assert!(!step(&mut t, 0.0, true, false));
         assert!(step(&mut t, 8.0, true, false), "A logged after 8 s, at 0");
@@ -737,9 +800,25 @@ mod tests {
         assert!(step(&mut t, 68.0, false, true));
         assert_eq!(t.entries.iter().map(|e| (e.secs, e.title.as_str())).collect::<Vec<_>>(), [(0.0, "One"), (60.0, "Two")]);
         // A new track on deck A counts again.
-        t.update(70.0, &[DeckNow { track_id: 3, heard: true, meta: None }, DeckNow { track_id: 2, heard: true, meta: Some(&b) }]);
-        t.update(80.0, &[DeckNow { track_id: 3, heard: true, meta: None }, DeckNow { track_id: 2, heard: true, meta: Some(&b) }]);
+        t.update(70.0, &[DeckNow { track_id: 3, heard: true, meta: None, sample: false }, DeckNow { track_id: 2, heard: true, meta: Some(&b), sample: false }]);
+        t.update(80.0, &[DeckNow { track_id: 3, heard: true, meta: None, sample: false }, DeckNow { track_id: 2, heard: true, meta: Some(&b), sample: false }]);
         assert_eq!(t.entries.len(), 3);
+    }
+
+    #[test]
+    fn a_scratch_sample_is_no_track_of_the_mix() {
+        let (a, ahh) = (meta("Ann", "One"), meta("", "ahh"));
+        let mut t = Tracklist::default();
+        let step = |t: &mut Tracklist, now: f64, sample: bool| {
+            let d = if sample { DeckNow { track_id: 9, heard: true, meta: Some(&ahh), sample } } else { DeckNow { track_id: 1, heard: true, meta: Some(&a), sample } };
+            t.update(now, &[d]).len()
+        };
+        step(&mut t, 0.0, false);
+        assert_eq!(step(&mut t, 10.0, false), 1);
+        // Twenty seconds of a sample over it, and the track is back.
+        assert_eq!((step(&mut t, 20.0, true), step(&mut t, 40.0, true)), (0, 0));
+        assert_eq!((step(&mut t, 41.0, false), step(&mut t, 60.0, false)), (0, 0), "not a second time");
+        assert_eq!(t.entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["One"]);
     }
 
     #[test]
@@ -760,6 +839,38 @@ mod tests {
         let cue = cue_sheet("x", &parts, &[e(0.0, "", "One"), e(150.0, "", "Two")]);
         let idx: Vec<&str> = cue.lines().filter(|l| l.contains("INDEX") || l.starts_with("FILE")).collect();
         assert_eq!(idx, ["FILE \"a.wav\" WAVE", "    INDEX 01 00:00:00", "FILE \"a (2).wav\" WAVE", "    INDEX 01 00:00:00", "    INDEX 01 00:50:00"]);
+    }
+
+    #[test]
+    fn a_cue_sheet_is_read_back() {
+        let e = |secs: f64, artist: &str, title: &str| Entry { secs, artist: artist.into(), title: title.into() };
+        let entries = [
+            e(12.5, "Ann", "One \"live\""),
+            e(185.04, "", "Two"),
+            e(600.0, "Боб & <Ко>", ""),
+            e(601.0, "", ""),
+            e(7505.5, "  TITLE \"x\"", "INDEX 01\n00:00:00 🎧"),
+        ];
+        let got = parse_cue(&cue_sheet("DJ Mode", &[("mix.flac".into(), 0.0)], &entries)).unwrap();
+        assert_eq!(got.len(), entries.len());
+        for (i, (a, b)) in entries.iter().zip(&got).enumerate() {
+            // What a sheet can hold: the first track at 0, 75ths of a
+            // second, no double quotes and no line breaks.
+            let secs = if i == 0 { 0.0 } else { a.secs };
+            assert!((b.secs - secs).abs() <= 0.5 / 75.0 + 1e-9, "{b:?}");
+            assert_eq!((&b.artist, &b.title), (&cue_text(&a.artist), &cue_text(&a.title)));
+        }
+        assert!(got[4].secs > 125.0 * 60.0, "past 99 minutes");
+        assert_eq!(parse_cue(&cue_sheet("x", &[("a.wav".into(), 0.0)], &[])), Some(vec![]));
+        // Over two files, or over none.
+        let parts = [("a.wav".to_string(), 0.0), ("a (2).wav".to_string(), 100.0)];
+        assert_eq!(parse_cue(&cue_sheet("x", &parts, &entries)), None);
+        assert_eq!(parse_cue(""), None);
+        // Other programs': a mark in front, Windows line ends, the gap
+        // before a track, no quotes, times that are none.
+        let other = "\u{feff}REM DATE 2026\r\nperformer \"VA\"\r\nFILE \"x.mp3\" MP3\r\n  TRACK 01 AUDIO\r\n    TITLE Untitled\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:02:37\r\n\
+                     \x20 TRACK 02 AUDIO\r\n    TITLE \"Lost\"\r\n    INDEX 01 00:75:00\r\n  TRACK 03 AUDIO\r\n    TITLE \"No time\"\r\n";
+        assert_eq!(parse_cue(other), Some(vec![e(2.0 + 37.0 / 75.0, "", "Untitled")]));
     }
 
     /// Silence, then a tone, through the tap into WAV parts, with a tracklist.
@@ -788,7 +899,8 @@ mod tests {
         pump(&session, tap, Output { writer, format: Format::Wav, bits: 16, quality: Quality::High, part_bytes: 48000 * 4 + 44, mic: None }, &|| true);
         let done = wrap_up(&session);
 
-        assert_eq!(done.error, None);
+        assert_eq!((done.error, done.parts), (None, 3));
+        assert!(session.writes(&dir.join("mix - part 2.wav")) && !session.writes(&dir.join("mix.cue")) && !session.writes(Path::new("/nowhere.wav")));
         assert_eq!(session.frames.load(Relaxed), tone as u64, "the silence before is left out");
         let parts = session.parts.lock().unwrap().clone();
         assert_eq!(parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["mix.wav", "mix - part 2.wav", "mix - part 3.wav"]);

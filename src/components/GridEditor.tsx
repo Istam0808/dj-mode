@@ -23,7 +23,7 @@ import {
   withBpm,
   type Grid,
 } from "../lib/grid";
-import { live, livePosition, useStore } from "../lib/store";
+import { live, trackPosition, useStore } from "../lib/store";
 
 /** Grid nudge, in seconds; with Shift, the fine step. */
 const NUDGE = 0.005;
@@ -80,7 +80,7 @@ export function GridEditor({ deck }: { deck: number }) {
   const grid: Grid | null = d.bpm ? (d.anchors.length >= 2 ? { bpm: d.bpm, firstBeat: d.firstBeat, anchors: d.anchors } : { bpm: d.bpm, firstBeat: d.firstBeat }) : null;
   const floating = !!grid && isFloating(grid);
   const undo = history.get(d.trackId) ?? [];
-  const pos = () => livePosition(deck);
+  const pos = () => trackPosition(deck);
 
   const clearTaps = () => {
     tapper.current.reset();

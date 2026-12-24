@@ -383,7 +383,7 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                     crate::stems::wanted(app, d);
                 }
                 if crate::commands::send_deck(&st, d, a).is_err() {
-                    note(app, "Дека не отвечает — проверьте звуковую карту в настройках");
+                    note(app, crate::commands::NO_ANSWER);
                 }
             }
             Effect::Mixer(a) => crate::commands::send_mixer(&st, a),
@@ -406,6 +406,11 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::KaraokeAction::Censor(on) => crate::censor::set_on(app, on),
             },
             Effect::Schedule(on) => crate::schedule::set_running(app, on),
+            Effect::Scratch(a) => {
+                if let Err(e) = scratch(app, &st, a) {
+                    note(app, e);
+                }
+            }
             Effect::Ui(u) => {
                 let _ = app.emit("control-ui", u);
             }
@@ -413,6 +418,21 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
     }
     if !shown.is_empty() {
         let _ = app.emit("control-mixer", shown);
+    }
+}
+
+fn scratch(app: &AppHandle, st: &AppState, a: run::ScratchAction) -> CmdResult<()> {
+    use crate::{scratch, scratch_bank};
+    use run::ScratchAction as A;
+    match a {
+        A::Pad { deck, pad, down } => scratch::press(st, deck, pad, down),
+        A::Stop(deck) => scratch::stop(st, deck),
+        A::Over(on) => scratch::set_over(app, on),
+        A::Quantize(on) => scratch::set_quantize(app, on),
+        A::Clone { to } => crate::commands::clone_deck(app.clone(), to ^ 1, to),
+        A::Bank { deck, pad } => scratch_bank::put(app, deck, pad),
+        A::BankBack(deck) => scratch_bank::back(app, deck),
+        A::BankNext => scratch_bank::next(app),
     }
 }
 
@@ -434,6 +454,9 @@ fn view(s: &DeckSnapshot) -> DeckView {
         duration: s.duration,
         roll: s.roll,
         stems: run::StemLevels(s.stem_gains),
+        scratch: s.scratch.map(|x| x.id),
+        no_reverse: s.no_reverse,
+        beat_hold: s.beat_hold,
         ..DeckView::default()
     };
     for (i, h) in s.hot_cues.iter().take(HOT_CUES).enumerate() {
@@ -898,6 +921,29 @@ mod tests {
         rt.world.broadcast = true;
         assert_eq!(rt.press("k7", "broadcast", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: false })]);
         assert_eq!(rt.press("k8", "broadcast on", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: true })]);
+    }
+
+    #[test]
+    fn a_pad_plays_a_scratch_while_it_is_held() {
+        use midi::{decode, Kind, Mode};
+        let mut rt = Runtime::new(default_keymap(), default_pads());
+        rt.midi_maps = vec![map(Kind::Note, 20, Mode::Button, "scratch 1"), map(Kind::Note, 21, Mode::Button, "scratch 2")];
+        let msg = |b: &[u8]| decode(b).unwrap();
+        let pad = |pad, down| Effect::Scratch(run::ScratchAction::Pad { deck: 0, pad, down });
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x90, 20, 127])), [pad(0, true)]);
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x90, 21, 127])), [pad(1, true)]);
+        // Each lets go of its own.
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x80, 20, 0])), [pad(0, false)]);
+        assert_eq!(rt.midi_in("Pult", &msg(&[0x80, 21, 0])), [pad(1, false)]);
+        // Its light, from what the engine says.
+        rt.midi_leds();
+        let scratch = dj_engine::ScratchSnapshot { id: 1, beat: Some(0.5), position: 3.0, rate: -1.0, over: false };
+        rt.world.decks[0] = view(&DeckSnapshot { loaded: true, scratch: Some(scratch), beat_hold: true, ..Default::default() });
+        assert!(rt.world.decks[0].beat_hold && !rt.world.decks[0].no_reverse);
+        assert_eq!(rt.midi_leds(), [("Pult".to_string(), [0x90, 21, 127])]);
+        // A key held when the window loses the focus.
+        rt.press("key:KeyP", "scratch 8", 1, Input::Press);
+        assert_eq!(rt.release_all("key:"), [Effect::Scratch(run::ScratchAction::Pad { deck: 1, pad: 7, down: false })]);
     }
 
     #[test]

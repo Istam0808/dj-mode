@@ -220,6 +220,7 @@ export type Part =
   | "padParams"
   | "colorFx"
   | "mixFx"
+  | "scratch"
   | "curve"
   | "sampler"
   | "sandbox"
@@ -252,6 +253,8 @@ export const inUse = {
   /** The resonance is in the same menu, and the filter knob sounds with it. */
   colorFx: (c: { colorFx: ColorFx; resonance: number }) => c.colorFx !== "filter" || c.resonance !== RESONANCE,
   mixFx: (kind: string | null) => kind !== null,
+  /** A pattern runs (or waits for the beat) on a deck, or the view is open. */
+  scratch: (s: { decks: readonly { scratch?: unknown }[] } | null, open: boolean) => open || !!s?.decks.some((d) => d.scratch),
   curve: (curve: CrossfaderCurve) => curve !== "full",
   /** Sounding, recording or about to, or a sample being edited. */
   sampler: (s: Pick<SamplerSnapshot, "playing"> | undefined, recording: boolean, editing: boolean) => recording || editing || !!s?.playing.some(Boolean),

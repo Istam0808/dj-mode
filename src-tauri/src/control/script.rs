@@ -178,6 +178,7 @@ const STEMS: &str = "Стемы";
 const VIDEO: &str = "Видео";
 const KARAOKE: &str = "Караоке";
 const AUTO: &str = "Расписание";
+const SCRATCH: &str = "Скретч";
 
 /// Video effects, as the window has them.
 pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
@@ -186,7 +187,7 @@ pub const VIDEO_FX: &[&str] = crate::video::EFFECTS;
 pub const STEM_NAMES: &[&str] = &dj_engine::stems::NAMES;
 pub const STEM_PRESETS: &[&str] = &["all", "acapella", "instrumental", "drums", "no_drums"];
 
-pub const PAD_PAGES: &[&str] = &["cues", "cueloop", "keycue", "roll", "loop", "saved", "jump", "slicer", "sampler", "user", "next", "prev"];
+pub const PAD_PAGES: &[&str] = &["cues", "cueloop", "keycue", "roll", "loop", "saved", "jump", "slicer", "sampler", "scratch", "scratch_bank", "user", "next", "prev"];
 
 pub static VERBS: &[Verb] = &[
     v("play", Sig::Switch, DECK, "Play / пауза (on — играть, off — пауза)"),
@@ -219,6 +220,17 @@ pub static VERBS: &[Verb] = &[
     v("saved_loop_jump", Sig::Index(dj_engine::SAVED_LOOPS), LOOPS, "Прыгнуть в сохранённый луп N"),
     v("jump", Sig::Jump, LOOPS, "Прыжок: jump -4, jump 16, jump back / forward — на размер деки"),
     v("jump_size", Sig::Size, LOOPS, "Размер прыжка деки: up, down или число долей"),
+    v("scratch", Sig::Index(8), SCRATCH, "Автоскретч с пэда N страницы SCRATCH: нажать — один раз, держать — повторять"),
+    v("scratch_stop", Sig::Bare, SCRATCH, "Остановить автоскретч сразу"),
+    g("scratch_over", Sig::Switch, SCRATCH, "Скретч поверх трека / вместо него"),
+    g("scratch_quantize", Sig::Switch, SCRATCH, "Начинать скретч с доли"),
+    v("no_reverse", Sig::Switch, SCRATCH, "Без обратного хода: тишина, пока пластинка идёт назад"),
+    v("beat_hold", Sig::Switch, SCRATCH, "Держать долю: после скретча и смены темпа дека снова в доле"),
+    v("clone", Sig::Bare, SCRATCH, "Копия деки напротив на эту деку: то же место и темп"),
+    v("scratch_bank", Sig::Index(8), SCRATCH, "Файл с пэда N банка для скретча — на деку"),
+    v("scratch_bank_back", Sig::Bare, SCRATCH, "Вернуть трек, который был до банка для скретча"),
+    g("scratch_bank_next", Sig::Bare, SCRATCH, "Следующий банк для скретча"),
+    g("scratch_view", Sig::Switch, SCRATCH, "Окно скретча у кроссфейдера: открыть / закрыть"),
     level("volume", 0.0, 100.0, 100.0, false, MIX, "Громкость канала, 0…100"),
     level("gain", -12.0, 12.0, 1.0, false, MIX, "Gain в дБ, −12…12"),
     level("eq_low", -100.0, 100.0, 100.0, false, MIX, "Низы: −100 (выключить)…0…100"),
@@ -292,6 +304,10 @@ pub static QUERIES: &[QueryDef] = &[
     q("vinyl", false, "джог в режиме винила"),
     q("touched", false, "джог зажат"),
     q("metronome", false, "метроном"),
+    q("scratching", false, "автоскретч идёт"),
+    q("no_reverse", false, "включено «Без обратного хода»"),
+    q("beat_hold", false, "включено «Держать долю»"),
+    q("scratch_over", false, "скретч звучит поверх трека"),
     q("sandbox", false, "идёт Sandbox"),
     q("broadcast", false, "идёт трансляция"),
     q("video", false, "открыто окно видео"),
@@ -942,6 +958,14 @@ mod tests {
         assert!(e("play)").message.contains("Лишняя"));
         assert_eq!(e("play sync").message, "Не хватает «;» перед «sync»");
         assert!(parse("pad_page loop").is_ok(), "a page named like an action");
+        assert!(parse("pad_page scratch; pad_page scratch_bank").is_ok());
+        assert!(parse("scratch 1; no_reverse on").is_ok());
+        assert!(parse("other scratch_bank 2").is_ok());
+        assert!(e("scratch").message.contains("нужен номер"));
+        assert!(e("scratch 9").message.contains("от 1 до 8"));
+        assert!(e("scratch_stop 1").message.contains("Лишнее"));
+        assert!(e("scratch_over maybe").message.contains("on, off или toggle"));
+        assert!(e("if clone then play").message.contains("действие, а не условие"));
         assert!(e("volume 5 kg").message.contains("Лишнее"));
         assert!(e("volume 5kg").message.contains("единица"));
         assert!(e("loop 1/0").message.contains("ноль"));
@@ -967,6 +991,11 @@ mod tests {
         for v in VERBS.iter().filter(|v| v.sig == Sig::Level) {
             assert!(v.range.0 < v.range.1, "{}", v.name);
         }
+        for v in VERBS.iter().filter(|v| v.group == SCRATCH) {
+            let src = if v.sig == Sig::Index(8) { format!("B {} 8", v.name) } else { v.name.to_string() };
+            assert_eq!(call(&parse(&src).unwrap()).verb.name, v.name);
+        }
+        assert_eq!(VERBS.iter().filter(|v| v.group == SCRATCH).count(), 11);
         // Queries and verbs that share a name mean the same thing.
         assert!(query("hotcue").is_some() && verb("hotcue").is_some());
     }

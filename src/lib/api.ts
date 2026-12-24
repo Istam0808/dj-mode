@@ -28,6 +28,11 @@ import type {
   ScheduleView,
   CleanInfo,
   CleanExported,
+  NewPodcastEpisode,
+  PodcastDraft,
+  PodcastEpisodeText,
+  PodcastShow,
+  PodcastView,
   PadChange,
   KaraokeState,
   LyricsInfo,
@@ -49,6 +54,10 @@ import type {
   RecordSettings,
   RemoteView,
   RecordSource,
+  ScratchBank,
+  ScratchBanks,
+  ScratchPattern,
+  ScratchView,
   SamplerAction,
   SamplerView,
   ScriptError,
@@ -402,6 +411,35 @@ export const api = {
   setRecordSettings(settings: RecordSettings) {
     return invoke<void>("set_record_settings", { settings });
   },
+  podcastGet() {
+    return invoke<PodcastView>("podcast_get");
+  },
+  /** About the podcast, or another folder for it ("": the usual one). */
+  podcastSet(change: { show?: PodcastShow; folder?: string }) {
+    return invoke<PodcastView>("podcast_set", { show: change.show ?? null, folder: change.folder ?? null });
+  },
+  podcastCover(jpeg: Uint8Array) {
+    return invoke<PodcastView>("podcast_cover", jpeg);
+  },
+  podcastCoverImage() {
+    return invoke<ArrayBuffer>("podcast_cover_image");
+  },
+  podcastDraft(path: string) {
+    return invoke<PodcastDraft>("podcast_draft", { path });
+  },
+  /** On the way `podcast-progress`. */
+  podcastAdd(episode: NewPodcastEpisode) {
+    return invoke<PodcastView>("podcast_add", { episode });
+  },
+  podcastCancel() {
+    return invoke<void>("podcast_cancel");
+  },
+  podcastEdit(guid: string, episode: PodcastEpisodeText) {
+    return invoke<PodcastView>("podcast_edit", { guid, episode });
+  },
+  podcastRemove(guid: string) {
+    return invoke<PodcastView>("podcast_remove", { guid });
+  },
   broadcastStart() {
     return invoke<void>("broadcast_start");
   },
@@ -537,6 +575,46 @@ export const api = {
   },
   themeExport(id: string, path: string) {
     return invoke<void>("theme_export", { id, path });
+  },
+  scratchGet() {
+    return invoke<ScratchView>("scratch_get");
+  },
+  scratchSet(change: Partial<Pick<ScratchView, "pads" | "over" | "quantize">>) {
+    return invoke<ScratchView>("scratch_set", { change });
+  },
+  /** An empty id: kept as a new pattern. `pad`: put on this pad too. */
+  scratchSave(pattern: Omit<ScratchPattern, "builtIn">, pad: number | null) {
+    return invoke<{ id: string; view: ScratchView }>("scratch_save", { pattern, pad });
+  },
+  scratchDelete(id: string) {
+    return invoke<ScratchView>("scratch_delete", { id });
+  },
+  scratchPad(deck: number, pad: number, down: boolean) {
+    return invoke<void>("scratch_pad", { deck, pad, down });
+  },
+  scratchStop(deck: number) {
+    return invoke<void>("scratch_stop", { deck });
+  },
+  /** The editor's: play this pattern over and over; null: let go of it. */
+  scratchTry(deck: number, pattern: Omit<ScratchPattern, "builtIn"> | null) {
+    return invoke<void>("scratch_try", { deck, pattern });
+  },
+  scratchBanksGet() {
+    return invoke<ScratchBanks>("scratch_banks_get");
+  },
+  /** All the banks at once; they come back cleaned. */
+  scratchBanksSet(banks: { active: number; banks: ScratchBank[] }) {
+    return invoke<ScratchBanks>("scratch_banks_set", { banks });
+  },
+  scratchBankLoad(deck: number, pad: number) {
+    return invoke<void>("scratch_bank_load", { deck, pad });
+  },
+  scratchBankBack(deck: number) {
+    return invoke<void>("scratch_bank_back", { deck });
+  },
+  /** The track of deck `from` on deck `to` as well: same place, same tempo. */
+  cloneDeck(from: number, to: number) {
+    return invoke<void>("clone_deck", { from, to });
   },
   samplerGet() {
     return invoke<SamplerView>("sampler_get");

@@ -6,9 +6,12 @@ import { api } from "./api";
 import { watchDownloads } from "./downloads";
 import { watchUpdates } from "./update";
 import { watchSchedule } from "./schedule";
+import { draftEpisode, watchPodcast } from "./podcast";
+import { inFolder } from "./podcastInfo";
 import { colorFxDef, DEFAULT_MASTER_FX, defaultSlots, sendFx, syncFx, type FxPreset, type FxSlotUi } from "./fx";
 import { fileStamp, formatBytes, formatDuration } from "./format";
 import { cleanLook, RESONANCE, type Layout, type LookSettings, type Theme } from "./look";
+import { headAt, trackAt, underAt } from "./scratch";
 import { saveLook, takeSavedLook } from "./theme";
 import type {
   AudioStatus,
@@ -86,22 +89,27 @@ export const live = {
 /** Which of the lower two decks (C, D) play: they cannot be put away then. */
 export const lowerPlaying = () => [2, 3].filter((d) => live.status?.decks[d]?.playing);
 
-/** Playhead (seconds), extrapolated between status updates. */
+/** Seconds since the latest status, no more than it is good for. */
+const since = (now: number) => Math.min((now - live.receivedAt) / 1000, 0.1);
+
+/** Playhead (seconds), extrapolated between status updates: for pictures. A
+ * scratch in place of the track moves it. */
 export function livePosition(deck: number, now = performance.now()): number {
   const d = live.status?.decks[deck];
-  if (!d) return 0;
-  if (d.rate === 0) return d.position;
-  const dt = Math.min((now - live.receivedAt) / 1000, 0.1);
-  return Math.max(0, Math.min(d.duration, d.position + d.rate * dt));
+  return d ? headAt(d, since(now)) : 0;
 }
 
-/** Where the track runs underneath a slip action or loop roll, if any. */
+/** Where the track itself is, whatever scratches over it: for times, points
+ * and countdowns. */
+export function trackPosition(deck: number, now = performance.now()): number {
+  const d = live.status?.decks[deck];
+  return d ? trackAt(d, since(now)) : 0;
+}
+
+/** Where the track runs underneath a scratch, a slip action or a loop roll, if any. */
 export function liveSlipPosition(deck: number, now = performance.now()): number | null {
   const d = live.status?.decks[deck];
-  if (d?.slipPosition == null) return null;
-  if (!d.playing) return d.slipPosition;
-  const dt = Math.min((now - live.receivedAt) / 1000, 0.1);
-  return Math.min(d.duration, d.slipPosition + (1 + d.tempo) * dt);
+  return d ? underAt(d, since(now)) : null;
 }
 
 export interface DeckInfo {
@@ -160,7 +168,7 @@ export interface Channel {
   xf: XfAssign;
 }
 
-export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler" | "user";
+export type PadPage = "cues" | "cueloop" | "keycue" | "roll" | "loop" | "saved" | "jump" | "slicer" | "sampler" | "scratch" | "scratch_bank" | "user";
 
 export interface SamplerUi {
   volume: number;
@@ -236,6 +244,11 @@ export interface DragState {
   y: number;
 }
 
+export interface ToastAction {
+  label: string;
+  run(): void;
+}
+
 interface State {
   status: EngineSnapshot | null;
   decks: DeckInfo[];
@@ -302,6 +315,8 @@ interface State {
   externalMixer: number;
   midiDevices: MidiDevice[];
   toast: string | null;
+  /** A button in the toast. */
+  toastAction: ToastAction | null;
 
   /** Keys and the "own" pads, as the backend runs them. */
   keys: KeyBinding[];
@@ -336,7 +351,7 @@ interface State {
   setMasterVolume(v: number): void;
   setPhones(volume: number, mix: number): void;
   loadTrack(deck: number, path: string): void;
-  notify(msg: string): void;
+  notify(msg: string, action?: ToastAction): void;
 }
 
 export const useStore = create<State>()((set, get) => ({
@@ -480,6 +495,7 @@ export const useStore = create<State>()((set, get) => ({
   userPads: [],
   padLights: Array.from({ length: DECKS }, () => Array(8).fill(null)),
   toast: null,
+  toastAction: null,
 
   record: { recording: false, waiting: false, secs: 0, bytes: 0, file: "", folder: "", dropped: 0, tracks: 0 },
   cast: { live: false, state: "off", error: null, secs: 0, bytes: 0, listeners: 0, title: "", links: [], target: "direct" },
@@ -555,10 +571,11 @@ export const useStore = create<State>()((set, get) => ({
     }
     api.load(deck, path).catch((e) => get().notify(String(e)));
   },
-  notify(msg) {
-    set({ toast: msg });
+  notify(msg, action) {
+    set({ toast: msg, toastAction: action ?? null });
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => set({ toast: null }), 3500);
+    // (With a button it stays until there was time to press it.)
+    toastTimer = window.setTimeout(() => set({ toast: null, toastAction: null }), action ? 10000 : 3500);
   },
 }));
 
@@ -733,7 +750,11 @@ export async function startBridge() {
     const notify = useStore.getState().notify;
     if (r.error) notify(r.error);
     else if (r.secs === 0) notify("Запись остановлена: звука так и не было, файл не сохранён");
-    else notify(`Запись сохранена: ${r.file} — ${formatDuration(r.secs)}, ${formatBytes(r.bytes)}${r.tracks ? `, треков: ${r.tracks}` : ""}`);
+    else {
+      // (Of a recording in several files none is the whole mix.)
+      const podcast = r.parts === 1 ? { label: "В подкаст", run: () => void draftEpisode(inFolder(r.folder, r.file)) } : undefined;
+      notify(`Запись сохранена: ${r.file} — ${formatDuration(r.secs)}, ${formatBytes(r.bytes)}${r.tracks ? `, треков: ${r.tracks}` : ""}`, podcast);
+    }
   });
 
   await listen<SamplerView>("sampler-changed", (e) => useStore.setState({ sampler: e.payload }));
@@ -785,6 +806,7 @@ export async function startBridge() {
   await watchDownloads((msg) => useStore.getState().notify(msg));
   await watchUpdates();
   await watchSchedule((msg) => useStore.getState().notify(msg));
+  await watchPodcast((msg) => useStore.getState().notify(msg));
 
   await listen<ListView[]>("lists-changed", (e) => {
     const s = useStore.getState();
