@@ -254,7 +254,7 @@ pub fn tracklist_text(entries: &[Entry]) -> String {
 fn cue_secs(s: &str) -> Option<f64> {
     let mut parts = s.trim().split(':').map(|p| p.parse::<u32>().ok());
     let (m, s, f) = (parts.next()??, parts.next()??, parts.next()??);
-    (parts.next().is_none() && s < 60 && f < 75).then(|| m as f64 * 60.0 + s as f64 + f as f64 / 75.0)
+    (parts.next().is_none() && s < 60 && f < 75).then_some(m as f64 * 60.0 + s as f64 + f as f64 / 75.0)
 }
 
 /// The tracks of a .cue sheet, as [`cue_sheet`] writes it. `None` for a
