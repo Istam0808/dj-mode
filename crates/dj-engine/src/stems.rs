@@ -25,6 +25,7 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
+use crate::analysis::waveform;
 use crate::track::{Track, View};
 
 pub const STEMS: usize = 5;
@@ -70,6 +71,33 @@ impl Stems {
         gains[k] = 1.0;
         let src = Source::new(track, Some(self), gains);
         (0..self.frames as isize).flat_map(|i| <[f32; 2]>::from(src.frame(i))).collect()
+    }
+
+    /// How loud every part gets in each bin of the track's `Waveform`, for
+    /// drawing: [`STEMS`] bytes a bin in [`NAMES`] order, 0-255 against the
+    /// track's loudest peak (both channels together, as the waveform is).
+    pub fn envelopes(&self, track: &Track) -> Vec<u8> {
+        let hop = waveform::hop(track.sample_rate);
+        let view = track.view();
+        let mut peak = 1e-6f32;
+        let mut raw: Vec<[f32; STEMS]> = Vec::with_capacity(self.frames.div_ceil(hop));
+        for start in (0..self.frames).step_by(hop) {
+            let mut top = [0.0f32; STEMS];
+            for i in start..(start + hop).min(self.frames) {
+                let (l, r) = view.frame(i as isize);
+                let mut rest = (l + r) * 0.5;
+                peak = peak.max(rest.abs());
+                for (k, t) in top[..KEPT].iter_mut().enumerate() {
+                    let (l, r) = self.part(k, i);
+                    let x = (l + r) * 0.5;
+                    *t = t.max(x.abs());
+                    rest -= x;
+                }
+                top[HIHAT] = top[HIHAT].max(rest.abs());
+            }
+            raw.push(top);
+        }
+        raw.iter().flatten().map(|v| ((v / peak).min(1.0) * 255.0).round() as u8).collect()
     }
 }
 
@@ -419,6 +447,51 @@ mod tests {
             println!("{}: {:?}", NAMES[j], share.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>());
             assert_eq!(best, j, "{} went to {}", NAMES[j], NAMES[best]);
             assert!(share[j] > 0.6, "{}: {share:?}", NAMES[j]);
+        }
+    }
+
+    #[test]
+    fn envelopes_follow_the_parts() {
+        let bins_of = |t: &Track| waveform::compute(&t.mono(), SR).bins();
+        let (_, track) = parts(4.0);
+        let stems = separate(&track, 4, &Job::default()).unwrap();
+        let env = stems.envelopes(&track);
+        assert_eq!(env.len(), STEMS * bins_of(&track));
+
+        let rate = SR as f64 / waveform::hop(SR) as f64;
+        let top = |k: usize, from: f64, to: f64| ((from * rate) as usize..(to * rate) as usize).map(|b| env[b * STEMS + k]).max().unwrap();
+        let kick = NAMES.iter().position(|n| *n == "kick").unwrap();
+        for beat in 2..7 {
+            let t = beat as f64 * 0.5;
+            // Loud as it falls, gone well before the next one.
+            let (hit, gap) = (top(kick, t, t + 0.06), top(kick, t + 0.32, t + 0.45));
+            assert!(hit > 90 && gap < hit / 4, "kick at {t}: {hit}, then {gap}");
+            // Hats fall at 1/8 s and every quarter after it.
+            let (hit, gap) = (top(HIHAT, t + 0.125, t + 0.16), top(HIHAT, t + 0.26, t + 0.35));
+            assert!(hit > gap * 2, "hat at {t}: {hit}, then {gap}");
+        }
+        // The voice is held: there in every bin.
+        assert!((100..500).all(|b| env[b * STEMS] > 10));
+
+        // What the kept parts leave is the hi-hat, to a level of 255.
+        let hop = waveform::hop(SR);
+        let mono = |v: &[f32], i: usize| (v[i * 2] + v[i * 2 + 1]) * 0.5;
+        let all: Vec<Vec<f32>> = (0..STEMS).map(|k| stems.render(&track, k)).collect();
+        let peak = track.mono().iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        for b in [0, 77, 300, env.len() / STEMS - 1] {
+            for (k, part) in all.iter().enumerate() {
+                let want = (b * hop..((b + 1) * hop).min(track.frames())).map(|i| mono(part, i).abs()).fold(0.0, f32::max) / peak * 255.0;
+                assert!((env[b * STEMS + k] as f32 - want).abs() <= 1.0, "bin {b}, {}", NAMES[k]);
+            }
+        }
+
+        // Silence is silence; one frame past a bin is one more bin.
+        for frames in [hop * 40, hop * 40 + 1] {
+            let quiet = Track::new(SR, vec![0.0; frames * 2]);
+            let env = separate(&quiet, 2, &Job::default()).unwrap().envelopes(&quiet);
+            assert_eq!(env.len(), STEMS * bins_of(&quiet));
+            assert_eq!(env.len() / STEMS, frames.div_ceil(hop));
+            assert!(env.iter().all(|b| *b == 0));
         }
     }
 

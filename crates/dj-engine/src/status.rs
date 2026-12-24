@@ -1,10 +1,11 @@
 //! State the audio thread publishes for the UI, through atomics only.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
 
 use serde::Serialize;
 
+use crate::timecode::TimecodeMode;
 use crate::{FX_SLOTS, HOT_CUES, MAX_DECKS, SAMPLER_PADS, SAVED_LOOPS};
 
 /// `f64` in an `AtomicU64`.
@@ -82,6 +83,15 @@ pub(crate) struct DeckStatus {
     /// in use) and the tone's level (f32 bits).
     pub timecode: AtomicF64,
     pub timecode_level: AtomicU32,
+    /// Where the needle is, in seconds of the record (NaN: never read), how
+    /// often it was put somewhere else, and whether the place is being read
+    /// now. The place is stored before the count: whoever sees a new drop
+    /// sees where to.
+    pub timecode_pos: AtomicF64,
+    pub timecode_drops: AtomicU32,
+    pub timecode_locked: AtomicBool,
+    /// What the place does to the deck (a [`TimecodeMode`]).
+    pub timecode_mode: AtomicU8,
     /// The track's parts are there.
     pub stems: AtomicBool,
     /// Each part's level, f32 bits.
@@ -131,6 +141,10 @@ impl Default for DeckStatus {
             peak: Default::default(),
             timecode: AtomicF64::new(f64::NAN),
             timecode_level: AtomicU32::new(0),
+            timecode_pos: AtomicF64::new(f64::NAN),
+            timecode_drops: AtomicU32::new(0),
+            timecode_locked: AtomicBool::new(false),
+            timecode_mode: AtomicU8::new(0),
             stems: AtomicBool::new(false),
             stem_gains: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
             no_reverse: AtomicBool::new(false),
@@ -294,6 +308,12 @@ pub struct DeckSnapshot {
     pub timecode: Option<f64>,
     /// The timecode tone's level, 0 … 1.
     pub timecode_level: f32,
+    /// Where the needle is, in seconds of the record: 0 is the track's start,
+    /// less is the run-in. None: the record has no code, or none was read yet.
+    pub timecode_pos: Option<f64>,
+    /// The place is being read now (not: counted on, or out of date).
+    pub timecode_locked: bool,
+    pub timecode_mode: TimecodeMode,
     /// The track's parts are ready to play with.
     pub stems: bool,
     /// Each part's level (vocal, melody, bass, kick, hi-hat).
@@ -335,6 +355,14 @@ pub struct SandboxSnapshot {
     pub tempo: f64,
     /// Its fader and crossfader gain.
     pub gain: f32,
+}
+
+impl DeckSnapshot {
+    /// The needle holds the deck in its place: jumps, seeking and loops do
+    /// nothing there.
+    pub fn held_by_needle(&self) -> bool {
+        self.timecode.is_some() && self.timecode_mode == TimecodeMode::Absolute && self.timecode_pos.is_some()
+    }
 }
 
 impl EngineSnapshot {
@@ -421,6 +449,9 @@ impl Shared {
                     peak: [d.peak[0].take(), d.peak[1].take()],
                     timecode: opt(d.timecode.get()),
                     timecode_level: f32::from_bits(d.timecode_level.load(Relaxed)),
+                    timecode_pos: opt(d.timecode_pos.get()),
+                    timecode_locked: d.timecode_locked.load(Relaxed),
+                    timecode_mode: TimecodeMode::from_u8(d.timecode_mode.load(Relaxed)),
                     stems: d.stems.load(Relaxed),
                     stem_gains: std::array::from_fn(|k| f32::from_bits(d.stem_gains[k].load(Relaxed))),
                     no_reverse: d.no_reverse.load(Relaxed),

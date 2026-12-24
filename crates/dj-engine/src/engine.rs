@@ -265,6 +265,14 @@ impl Engine {
         crate::timecode::TimecodeInput::open(cfg, self.shared.clone())
     }
 
+    /// What the needle's place does to `deck`; the input stays open. (Only a
+    /// record with a code has a place: the others play as relative.)
+    pub fn timecode_mode(&self, deck: usize, mode: crate::timecode::TimecodeMode) {
+        if let Some(d) = self.shared.decks.get(deck) {
+            d.timecode_mode.store(mode as u8, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Output devices on the default host.
     pub fn devices() -> Vec<DeviceInfo> {
         let host = cpal::default_host();

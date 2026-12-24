@@ -13,6 +13,7 @@ use crate::metronome::Metronome;
 use crate::scratch::{Clocks, Place, Scene, ScratchRun, Voice};
 use crate::status::DeckStatus;
 use crate::stems::{self, Gains, Source, Stems};
+use crate::timecode::TimecodeMode;
 use crate::track::{Beatgrid, Track};
 use crate::command::CuePoint;
 use crate::{HOT_CUES, SAVED_LOOPS, SLICES};
@@ -30,6 +31,16 @@ const SOURCE_XFADE_SECS: f64 = 0.012;
 /// How quickly the sound goes as the record turns backwards, with
 /// "no reverse" on.
 const REVERSE_FADE_SECS: f64 = 0.002;
+/// The deck under an absolute needle: further off than this it jumps there;
+/// a smaller difference, averaged over `NEEDLE_SMOOTH_SECS` (the place comes
+/// in steps of an input block), is made up for by turning a little faster
+/// or slower, unless it is within `NEEDLE_SLACK_SECS`.
+const NEEDLE_JUMP_SECS: f64 = 0.3;
+const NEEDLE_SMOOTH_SECS: f64 = 0.3;
+const NEEDLE_SLACK_SECS: f64 = 0.01;
+/// The time that takes, about, and the most the speed changes for it.
+const NEEDLE_PULL_SECS: f64 = 0.5;
+const NEEDLE_PULL: f64 = 0.03;
 
 fn tail_buffer(sr: f64) -> Vec<f32> {
     vec![0.0; ((SOURCE_XFADE_SECS * sr) as usize).max(1) * 2]
@@ -72,6 +83,18 @@ fn go_round(from: f64, d: f64, lp: Option<(f64, f64)>) -> (f64, f64) {
         }
         _ => (to, 0.0),
     }
+}
+
+/// What a timecode record says, block by block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimecodeFeed {
+    /// The record's speed: 1 = normal, negative = backwards.
+    pub speed: f64,
+    /// Where the needle is, in seconds of the track; None: not known.
+    pub pos: Option<f64>,
+    /// Counts the times the needle was put down elsewhere.
+    pub drops: u32,
+    pub mode: TimecodeMode,
 }
 
 /// Loop in/out points and whether the loop is on.
@@ -216,6 +239,14 @@ pub(crate) struct Deck {
     /// Timecode vinyl: the record's speed (1 = normal, negative =
     /// backwards) drives the deck instead of play and the tempo fader.
     timecode: Option<f64>,
+    /// The needle's drops counted so far (None: off till now).
+    needle_drops: Option<u32>,
+    /// The needle holds the deck in its place (absolute mode): nothing else
+    /// moves it, but for the move the needle itself makes.
+    needle_holds: bool,
+    needle_moves: bool,
+    /// How far off the needle the deck is, averaged (seconds).
+    needle_off: f64,
     met: Metronome,
 
     out_sr: f64,
@@ -291,6 +322,10 @@ impl Deck {
             fx: FxRack::new(sr),
             spin: None,
             timecode: None,
+            needle_drops: None,
+            needle_holds: false,
+            needle_moves: false,
+            needle_off: 0.0,
             met: Metronome::new(sr),
             out_sr: sr,
         };
@@ -411,6 +446,9 @@ impl Deck {
 
     /// `jump`, to where `laps` beats have gone by in the loop there.
     fn go(&mut self, frames: f64, laps: f64) {
+        if self.needle_holds && !self.needle_moves {
+            return;
+        }
         self.laps = laps;
         let frames = frames.clamp(0.0, self.frames_len());
         if self.kl.active {
@@ -907,6 +945,7 @@ impl Deck {
                 self.scratching = false;
                 self.scratch_vel = 0.0;
                 self.prev_v = 0.0;
+                self.needle_off = 0.0;
                 self.stop_stretch();
                 return old;
             }
@@ -1144,7 +1183,7 @@ impl Deck {
                 }
             }
             DeckCmd::ScratchTouch(on) => {
-                if on && self.track.is_some() {
+                if on && self.track.is_some() && !self.needle_holds {
                     if self.slip && self.playing && !self.slip_scratch {
                         self.slip_scratch = true;
                         self.divert(self.pos, self.active_loop());
@@ -1306,10 +1345,12 @@ impl Deck {
         self.voice.render(out, &scene);
     }
 
-    /// Timecode vinyl on (`Some(speed)`) or off, once per block. The record
-    /// plays the deck; its steady speed becomes the tempo (for the BPM,
-    /// sync and the clock). Switched off, the deck carries on as it was.
-    pub fn set_timecode(&mut self, speed: Option<f64>) {
+    /// Timecode vinyl on or off, once per block of `secs`. The record plays
+    /// the deck; its steady speed becomes the tempo (for the BPM, sync and
+    /// the clock). Where the needle is counts as the mode says. Switched
+    /// off, the deck carries on as it was.
+    pub fn set_timecode(&mut self, feed: Option<TimecodeFeed>, secs: f64) {
+        let speed = feed.map(|f| f.speed);
         match (speed, self.timecode) {
             (Some(v), _) => {
                 self.playing = self.track.is_some() && v.abs() > 0.02;
@@ -1324,6 +1365,76 @@ impl Deck {
             (None, None) => {}
         }
         self.timecode = speed;
+
+        // (A first drop is none: the deck was not listening before.)
+        let drops = std::mem::replace(&mut self.needle_drops, feed.map(|f| f.drops));
+        let dropped = drops.is_some() && drops != self.needle_drops;
+        let place = feed.filter(|_| self.track.is_some()).and_then(|f| f.pos.map(|p| (f.mode, p)));
+        self.hold_by_needle(matches!(place, Some((TimecodeMode::Absolute, _))));
+        match place {
+            Some((TimecodeMode::Smart, p)) if dropped => self.put_needle(p),
+            Some((TimecodeMode::Absolute, p)) => self.follow_needle(p, secs),
+            _ => {}
+        }
+    }
+
+    /// Absolute mode takes hold of the deck, or lets go. Meanwhile no loop
+    /// runs, and what was under way is over. A loop switched on meanwhile was
+    /// never heard: it does not come alive afterwards (its points stay).
+    fn hold_by_needle(&mut self, on: bool) {
+        if on == self.needle_holds {
+            return;
+        }
+        self.drop_temporary();
+        self.scratching = false;
+        let before = self.active_loop();
+        self.loop_active = false;
+        self.needle_holds = on;
+        self.needle_off = 0.0;
+        self.loop_changed(before);
+    }
+
+    /// Smart mode, the needle put down at `at` seconds: the track goes there,
+    /// out of a loop that is elsewhere.
+    fn put_needle(&mut self, at: f64) {
+        let at = at.max(0.0);
+        self.drop_temporary();
+        let before = self.active_loop();
+        if before.is_some_and(|(a, b)| !(a..b).contains(&self.to_frames(at))) {
+            self.loop_active = false;
+            self.loop_changed(before);
+        }
+        self.handle(DeckCmd::Seek(at));
+    }
+
+    /// Absolute mode, the needle at `at` seconds: stay with it.
+    fn follow_needle(&mut self, at: f64, secs: f64) {
+        // A brake or backspin runs its course first.
+        if self.spin.is_some() {
+            self.needle_off = 0.0;
+            return;
+        }
+        let to = at.clamp(0.0, self.frames_len() / self.track_sr());
+        let outside = to != at;
+        let mut off = to - self.pos_secs();
+        if off.abs() > if outside { 1e-6 } else { NEEDLE_JUMP_SECS } {
+            self.needle_moves = true;
+            self.jump_secs(to);
+            self.needle_moves = false;
+            (self.needle_off, off) = (0.0, 0.0);
+        }
+        if outside {
+            // On the run-in or past the track's end: it waits there.
+            self.timecode = Some(0.0);
+            self.playing = false;
+            return;
+        }
+        self.needle_off += (off - self.needle_off) * (1.0 - (-secs / NEEDLE_SMOOTH_SECS).exp());
+        if let Some(v) = self.timecode.filter(|v| v.abs() > 0.05) {
+            // (From the edge of the slack on: the pitch must not jump there.)
+            let over = (self.needle_off.abs() - NEEDLE_SLACK_SECS).max(0.0);
+            self.timecode = Some(v + (over / NEEDLE_PULL_SECS).min(NEEDLE_PULL).copysign(self.needle_off));
+        }
     }
 
     /// The sandbox can copy the deck: it just plays, with nothing a fresh
@@ -1370,6 +1481,8 @@ impl Deck {
         (self.mix_roll, self.fx_roll, self.mix_pitch) = (None, None, 0.0);
         std::mem::swap(&mut self.fx, &mut o.fx);
         self.timecode = None;
+        self.needle_drops = None;
+        self.needle_holds = false;
         self.met.on = o.met.on;
         old
     }
@@ -1386,7 +1499,7 @@ impl Deck {
         // loop it is in there.
         (self.loop_in, self.loop_out, self.loop_active) = match o.momentary {
             Some(_) => o.roll_saved,
-            None => (o.loop_in, o.loop_out, o.loop_active),
+            None => (o.loop_in, o.loop_out, o.active_loop().is_some()),
         };
         if let Some(g) = o.slip_ghost.or(o.roll_ghost) {
             (self.pos, self.laps) = (g.pos, g.laps);
@@ -1795,7 +1908,7 @@ impl Deck {
     }
 
     pub(crate) fn active_loop(&self) -> Option<(f64, f64)> {
-        match (self.loop_active, self.loop_in, self.loop_out) {
+        match (self.loop_active && !self.needle_holds, self.loop_in, self.loop_out) {
             (true, Some(a), Some(b)) if b > a => Some((a, b)),
             _ => None,
         }
@@ -1956,7 +2069,7 @@ impl Deck {
         }
         s.loop_in.set(self.loop_in.map(|f| f / tsr).unwrap_or(f64::NAN));
         s.loop_out.set(self.loop_out.map(|f| f / tsr).unwrap_or(f64::NAN));
-        s.loop_active.store(self.loop_active, Relaxed);
+        s.loop_active.store(self.loop_active && !self.needle_holds, Relaxed);
         // On a floating grid: the constant grid that matches at the playhead,
         // so what reads tempo and phase from here (the BPM shown, beat
         // counters, the MIDI clock) sees the tempo of the moment.
@@ -1996,6 +2109,13 @@ mod tests {
     use crate::scratch::{built_in, Curve, Pattern, Stroke};
 
     const SR: f64 = 48000.0;
+    /// A block of [`run`] and [`capture`], seconds.
+    const BLOCK: f64 = 256.0 / SR;
+
+    /// A timecode record that tells its speed only.
+    fn turning(speed: f64) -> Option<TimecodeFeed> {
+        Some(TimecodeFeed { speed, pos: None, drops: 0, mode: TimecodeMode::Relative })
+    }
 
     fn deck_with_track(secs: f64) -> Deck {
         let frames = (secs * SR) as usize;
@@ -2714,6 +2834,218 @@ mod tests {
         }
     }
 
+    // --------------------------------------------- the needle's position --
+
+    /// A record with a needle on it: feeds the deck block by block.
+    struct Needle {
+        mode: TimecodeMode,
+        pos: f64,
+        drops: u32,
+    }
+
+    impl Needle {
+        fn at(mode: TimecodeMode, pos: f64) -> Needle {
+            Needle { mode, pos, drops: 1 }
+        }
+
+        fn drop_at(&mut self, pos: f64) {
+            self.pos = pos;
+            self.drops += 1;
+        }
+
+        fn feed(&self, speed: f64) -> Option<TimecodeFeed> {
+            Some(TimecodeFeed { speed, pos: Some(self.pos), drops: self.drops, mode: self.mode })
+        }
+
+        /// Plays `secs` at the speed the decoder tells; the place goes on
+        /// `drift` times as fast.
+        fn play(&mut self, d: &mut Deck, secs: f64, speed: f64, drift: f64) -> Vec<f32> {
+            (0..(secs / BLOCK).round() as usize)
+                .flat_map(|_| {
+                    d.set_timecode(self.feed(speed), BLOCK);
+                    self.pos += speed * drift * BLOCK;
+                    capture(d, BLOCK)
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_relative_needle_has_no_place() {
+        let mut d = deck_with_track(60.0);
+        let mut n = Needle::at(TimecodeMode::Relative, 30.0);
+        n.play(&mut d, 1.0, 1.0, 1.0);
+        n.drop_at(50.0);
+        n.play(&mut d, 1.0, 1.0, 1.0);
+        assert!((d.pos_secs() - 2.0).abs() < 0.01, "{}", d.pos_secs());
+        assert!(!d.needle_holds);
+        // Going over to smart is no drop, nor is coming back from off.
+        n.mode = TimecodeMode::Smart;
+        n.play(&mut d, 1.0, 1.0, 1.0);
+        assert!((d.pos_secs() - 3.0).abs() < 0.01, "{}", d.pos_secs());
+        d.set_timecode(None, BLOCK);
+        n.drop_at(10.0);
+        n.play(&mut d, 0.5, 1.0, 1.0);
+        assert!((d.pos_secs() - 3.5).abs() < 0.02, "{}", d.pos_secs());
+    }
+
+    #[test]
+    fn a_smart_needle_takes_the_track_along_once() {
+        for key_lock in [false, true] {
+            let mut d = deck_with(60.0, sine(100.0));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            d.handle(DeckCmd::SetQuantize(false));
+            let mut n = Needle::at(TimecodeMode::Smart, 1.0);
+            let mut out = n.play(&mut d, 0.5, 1.0, 1.0);
+            // A loop runs, and the needle inside it keeps it.
+            d.handle(DeckCmd::Seek(20.0));
+            d.handle(DeckCmd::HotCue(0));
+            d.handle(DeckCmd::AutoLoop(4.0));
+            out.extend(n.play(&mut d, 3.0, 1.0, 1.0));
+            assert!((20.0..22.0).contains(&d.pos_secs()), "loops: {}", d.pos_secs());
+            n.drop_at(21.0);
+            out.extend(n.play(&mut d, 0.5, 1.0, 1.0));
+            assert!((d.pos_secs() - 21.5).abs() < 0.02 && d.active_loop().is_some(), "{}", d.pos_secs());
+            // Elsewhere: the track goes there, and out of the loop.
+            n.drop_at(40.0);
+            out.extend(n.play(&mut d, 1.0, 1.0, 1.0));
+            assert!((d.pos_secs() - 41.0).abs() < 0.02 && d.active_loop().is_none(), "{}", d.pos_secs());
+            // Once: a hot cue stays where it is.
+            d.handle(DeckCmd::HotCue(0));
+            out.extend(n.play(&mut d, 1.0, 1.0, 1.0));
+            assert!((d.pos_secs() - 21.0).abs() < 0.02, "{}", d.pos_secs());
+            // On the run-in: from the start.
+            n.drop_at(-1.5);
+            out.extend(n.play(&mut d, 0.5, 1.0, 1.0));
+            assert!((d.pos_secs() - 0.5).abs() < 0.02, "{}", d.pos_secs());
+            assert!(largest_step(&out) < 0.03, "key lock {key_lock}: a click of {}", largest_step(&out));
+            // A new track plays on from its start.
+            d.handle(DeckCmd::Load(Arc::new(Track::new(SR as u32, vec![0.1; 20 * SR as usize * 2]))));
+            n.play(&mut d, 0.5, 1.0, 1.0);
+            assert!((d.pos_secs() - 0.5).abs() < 0.02, "{}", d.pos_secs());
+        }
+    }
+
+    #[test]
+    fn an_absolute_needle_holds_the_track() {
+        for key_lock in [false, true] {
+            let mut d = deck_with(60.0, sine(100.0));
+            d.handle(DeckCmd::SetKeyLock(key_lock));
+            let mut n = Needle::at(TimecodeMode::Absolute, 10.0);
+            let mut out = n.play(&mut d, 1.0, 1.0, 1.0);
+            assert!((d.pos_secs() - n.pos).abs() < 0.02 && d.needle_holds, "{}", d.pos_secs());
+            n.drop_at(30.0);
+            out.extend(n.play(&mut d, 1.0, 1.0, 1.0));
+            assert!((d.pos_secs() - n.pos).abs() < 0.02, "{}", d.pos_secs());
+            // Nothing else moves it.
+            d.handle(DeckCmd::HotCue(0));
+            let cmds = [
+                DeckCmd::Seek(5.0),
+                DeckCmd::AutoLoop(1.0),
+                DeckCmd::BeatJump(16.0),
+                DeckCmd::HotCue(0),
+                DeckCmd::LoopRoll(0.25),
+                DeckCmd::LoopRollEnd,
+                DeckCmd::Slice(3, 0.5),
+                DeckCmd::LoopRollEnd,
+                DeckCmd::ScratchTouch(true),
+                DeckCmd::ScratchMove(0.2),
+                DeckCmd::ScratchTouch(false),
+                DeckCmd::Stop,
+            ];
+            for (i, c) in cmds.into_iter().enumerate() {
+                out.extend(n.play(&mut d, 0.6, 1.0, 1.0));
+                d.handle(c);
+                out.extend(n.play(&mut d, 0.6, 1.0, 1.0));
+                assert!((d.pos_secs() - n.pos).abs() < 0.02, "command {i}: {} for {}", d.pos_secs(), n.pos);
+            }
+            d.shift_secs(0.2);
+            out.extend(n.play(&mut d, BLOCK, 1.0, 1.0));
+            assert!((d.pos_secs() - n.pos).abs() < 0.02, "sync: {}", d.pos_secs());
+            // The place runs a little faster than the speed tells (two sound
+            // cards never agree): the deck keeps up, smoothly.
+            out.extend(n.play(&mut d, 8.0, 1.0, 1.01));
+            assert!((d.pos_secs() - n.pos).abs() < 0.03, "drifting: {} for {}", d.pos_secs(), n.pos);
+            assert!(largest_step(&out) < 0.03, "key lock {key_lock}: a click of {}", largest_step(&out));
+            let v = d.timecode.unwrap();
+            assert!((v - 1.01).abs() < 0.002, "at an even speed: {v}");
+            // Back and forth by hand.
+            for v in [-2.0, 2.5, -1.0, 1.0] {
+                n.play(&mut d, 0.4, v, 1.0);
+                assert!((d.pos_secs() - n.pos).abs() < 0.03, "{v}: {} for {}", d.pos_secs(), n.pos);
+            }
+            // The mode let go: cues work again, from there on.
+            n.mode = TimecodeMode::Relative;
+            n.play(&mut d, BLOCK, 1.0, 1.0);
+            assert!(!d.needle_holds);
+            d.handle(DeckCmd::Seek(5.0));
+            n.play(&mut d, 0.5, 1.0, 1.0);
+            assert!((d.pos_secs() - 5.5).abs() < 0.02, "{}", d.pos_secs());
+        }
+    }
+
+    #[test]
+    fn a_loop_under_the_needle_does_not_come_alive_later() {
+        for mode in [TimecodeMode::Relative, TimecodeMode::Smart] {
+            for (name, before, meanwhile) in [
+                ("pressed while it holds the track", vec![], vec![DeckCmd::AutoLoop(4.0)]),
+                ("with a roll on top, still held", vec![], vec![DeckCmd::AutoLoop(4.0), DeckCmd::LoopRoll(0.5)]),
+                ("one that ran before", vec![DeckCmd::Seek(23.0), DeckCmd::AutoLoop(4.0)], vec![]),
+            ] {
+                let what = format!("{mode:?}, {name}");
+                let mut d = deck_with_track(60.0);
+                let mut n = Needle::at(TimecodeMode::Relative, 20.0);
+                n.play(&mut d, 0.1, 1.0, 1.0);
+                before.into_iter().for_each(|c| {
+                    d.handle(c);
+                });
+                n.mode = TimecodeMode::Absolute;
+                n.play(&mut d, 0.5, 1.0, 1.0);
+                meanwhile.into_iter().for_each(|c| {
+                    d.handle(c);
+                });
+                n.play(&mut d, 0.5, 1.0, 1.0);
+                assert!((d.pos_secs() - n.pos).abs() < 0.02 && d.active_loop().is_none(), "{what}");
+                n.mode = mode;
+                n.play(&mut d, 6.0, 1.0, 1.0);
+                assert!((d.pos_secs() - n.pos).abs() < 0.05 && d.active_loop().is_none(), "{what}: {} for {}", d.pos_secs(), n.pos);
+                d.handle(DeckCmd::LoopRollEnd);
+                assert!((d.pos_secs() - n.pos).abs() < 0.05 && d.active_loop().is_none(), "{what}: the pad let go");
+                // It is there to be switched on.
+                d.handle(DeckCmd::Reloop);
+                assert!(d.active_loop().is_some() && (20.0..=23.0).contains(&d.pos_secs()), "{what}: {}", d.pos_secs());
+            }
+        }
+    }
+
+    #[test]
+    fn an_absolute_needle_off_the_track_waits() {
+        let mut d = deck_with(20.0, sine(100.0));
+        let mut n = Needle::at(TimecodeMode::Absolute, 5.0);
+        n.play(&mut d, 0.2, 1.0, 1.0);
+        n.drop_at(-1.0);
+        n.play(&mut d, 0.1, 1.0, 1.0);
+        let quiet = n.play(&mut d, 0.8, 1.0, 1.0);
+        assert!(d.pos == 0.0 && !d.playing && quiet.iter().all(|x| x.abs() < 1e-3), "the run-in: {}", d.pos_secs());
+        n.play(&mut d, 0.5, 1.0, 1.0);
+        assert!((d.pos_secs() - n.pos).abs() < 0.02 && d.playing, "{} for {}", d.pos_secs(), n.pos);
+        // Past the end, and back from there by hand.
+        n.drop_at(25.0);
+        n.play(&mut d, 0.1, 1.0, 1.0);
+        let quiet = n.play(&mut d, 0.5, -2.0, 1.0);
+        assert!((d.pos_secs() - 20.0).abs() < 1e-9 && !d.playing && quiet.iter().all(|x| x.abs() < 1e-3), "{}", d.pos_secs());
+        n.play(&mut d, 2.5, -2.0, 1.0);
+        assert!((d.pos_secs() - n.pos).abs() < 0.03 && d.playing, "{} for {}", d.pos_secs(), n.pos);
+        // A track loaded under the needle starts there.
+        d.handle(DeckCmd::Load(Arc::new(Track::new(SR as u32, vec![0.1; 40 * SR as usize * 2]))));
+        n.play(&mut d, 0.1, 1.0, 1.0);
+        assert!((d.pos_secs() - n.pos).abs() < 0.02, "{}", d.pos_secs());
+        // No track: nothing to hold.
+        d.handle(DeckCmd::Unload);
+        n.play(&mut d, 0.1, 1.0, 1.0);
+        assert!(!d.needle_holds && !d.playing);
+    }
+
     // ------------------------------------------- saved loops and slicer --
 
     #[test]
@@ -3096,7 +3428,7 @@ mod tests {
         let start = |quantize: bool| {
             let mut d = deck_with(20.0, sine(220.0));
             d.handle(DeckCmd::Seek(4.0));
-            d.set_timecode(Some(1.05));
+            d.set_timecode(turning(1.05), BLOCK);
             raw(&mut d, 0.1);
             press(&mut d, 1, pattern(&[(4.0, 0.0, Curve::Even)], &[]), false, quantize);
             raw(&mut d, 0.01);
@@ -3114,7 +3446,7 @@ mod tests {
                 let mut d = start(quantize);
                 assert_eq!(scratch_beat(&d).is_some(), !quantize);
                 for k in 0..30 {
-                    d.set_timecode(Some(1.05 + (to - 1.05) * (k + 1) as f64 / 30.0));
+                    d.set_timecode(turning(1.05 + (to - 1.05) * (k + 1) as f64 / 30.0), BLOCK);
                     raw(&mut d, 256.0 / SR);
                 }
                 raw(&mut d, 0.02);
@@ -3125,7 +3457,7 @@ mod tests {
         // On a record that stands a pad scratches in time with the others.
         let mut d = deck_with(20.0, sine(220.0));
         d.handle(DeckCmd::Seek(4.0));
-        d.set_timecode(Some(0.0));
+        d.set_timecode(turning(0.0), BLOCK);
         press(&mut d, 1, built("baby"), false, false);
         raw(&mut d, 0.1);
         assert!(scratch_beat(&d).is_some());
@@ -3403,10 +3735,10 @@ mod tests {
         d.handle(DeckCmd::SetNoReverse(true));
         d.handle(DeckCmd::SetKeyLock(true));
         d.handle(DeckCmd::Seek(5.0));
-        d.set_timecode(Some(-1.0));
+        d.set_timecode(turning(-1.0), BLOCK);
         raw(&mut d, 0.1);
         assert_eq!(peak(&raw(&mut d, 0.1)), 0.0);
-        d.set_timecode(Some(1.0));
+        d.set_timecode(turning(1.0), BLOCK);
         let out = raw(&mut d, 0.1);
         assert!(peak(&out[..48]) < 0.1, "from silence: {}", peak(&out[..48]));
         assert!(largest_step(&out) < 0.05 && peak(&out[1000..]) > 0.4);

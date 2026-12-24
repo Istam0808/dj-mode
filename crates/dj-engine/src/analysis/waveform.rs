@@ -45,6 +45,11 @@ pub fn compute(mono: &[f32], sr: u32) -> Waveform {
     b.finish()
 }
 
+/// Frames in a bin.
+pub(crate) fn hop(sr: u32) -> usize {
+    ((sr as f64 / BINS_PER_SECOND).round() as usize).max(1)
+}
+
 /// A waveform from audio given in pieces.
 pub struct Builder {
     hop: usize,
@@ -61,7 +66,7 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(sr: u32) -> Builder {
-        let hop = ((sr as f64 / BINS_PER_SECOND).round() as usize).max(1);
+        let hop = hop(sr);
         let rate = sr as f64 / hop as f64;
         let sr = sr as f64;
         let q = std::f64::consts::FRAC_1_SQRT_2;
@@ -113,6 +118,18 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bin_is_a_hop_long() {
+        for sr in [44_100, 48_000, 96_000] {
+            let b = Builder::new(sr);
+            assert_eq!((b.hop, b.rate), (hop(sr), sr as f64 / hop(sr) as f64));
+            assert!((b.rate - BINS_PER_SECOND).abs() < 0.1, "{sr}: {}", b.rate);
+            // The last, shorter bin counts too.
+            assert_eq!([0, 1].map(|n| compute(&vec![0.1; hop(sr) * 9 + n], sr).bins()), [9, 10]);
+        }
+        assert_eq!(hop(1), 1);
+    }
 
     #[test]
     fn the_sound_ends_after_the_last_loud_bin() {

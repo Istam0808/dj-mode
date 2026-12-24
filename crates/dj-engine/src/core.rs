@@ -1,16 +1,18 @@
 //! The mixer that runs inside the audio callback: decks → channel faders →
 //! crossfader → master (limiter) and the headphone cue bus.
 
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::Arc;
 
 use crate::color::{roll_size, Color, ColorFx};
 use crate::command::{Command, CrossfaderCurve, DeckCmd, MixerCmd, Routing, XfAssign};
-use crate::deck::Deck;
+use crate::deck::{Deck, TimecodeFeed};
 use crate::dsp::Limiter;
 use crate::fx::{Beat, FxKind, FxRack};
 use crate::sampler::{Sampler, Tempo};
 use crate::status::Shared;
 use crate::stems::Stems;
+use crate::timecode::TimecodeMode;
 use crate::track::Track;
 use crate::MAX_DECKS;
 
@@ -458,8 +460,15 @@ impl Core {
 
     fn render_block(&mut self, n: usize) {
         for (deck, s) in self.decks.iter_mut().zip(&self.shared.decks) {
-            let v = s.timecode.get();
-            deck.set_timecode((!v.is_nan()).then_some(v));
+            let speed = s.timecode.get();
+            let feed = (!speed.is_nan()).then(|| {
+                // (The count first: a drop seen comes with its place.)
+                let drops = s.timecode_drops.load(Acquire);
+                let pos = s.timecode_pos.get();
+                let mode = TimecodeMode::from_u8(s.timecode_mode.load(Relaxed));
+                TimecodeFeed { speed, pos: (!pos.is_nan()).then_some(pos), drops, mode }
+            });
+            deck.set_timecode(feed, n as f64 / self.sr);
         }
         for i in 0..self.decks.len() {
             if self.decks[i].sync {
@@ -1352,6 +1361,60 @@ mod tests {
         let snap = c.shared.snapshot();
         assert_eq!(snap.decks[0].timecode, None);
         assert!((snap.decks[0].tempo - 0.06).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_needle_places_the_deck_as_its_mode_says() {
+        use crate::timecode::TimecodeMode::*;
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        load(&mut tx, 1, 120.0);
+        // What the input tells: the needle at `pos`, put down there or not.
+        let needle = |c: &Core, pos: f64, drop: bool| {
+            let s = &c.shared.decks[0];
+            s.timecode.set(1.0);
+            s.timecode_pos.set(pos);
+            s.timecode_locked.store(true, Relaxed);
+            s.timecode_drops.fetch_add(drop as u32, std::sync::atomic::Ordering::Release);
+        };
+        let mode = |c: &Core, m: crate::timecode::TimecodeMode| c.shared.decks[0].timecode_mode.store(m as u8, Relaxed);
+        let block = 512.0 / 48000.0;
+        // Relative: played from where it was.
+        needle(&c, 9.0, false);
+        run_blocks(&mut c, 1);
+        needle(&c, 9.0, true);
+        run_blocks(&mut c, 1);
+        assert!((c.decks[0].pos_secs() - 2.0 * block).abs() < 1e-6, "{}", c.decks[0].pos_secs());
+        let s = &c.shared.snapshot().decks[0];
+        assert_eq!((s.timecode_pos, s.timecode_locked, s.timecode_mode, s.held_by_needle()), (Some(9.0), true, Relative, false));
+        // Smart: with the next drop only.
+        mode(&c, Smart);
+        run_blocks(&mut c, 1);
+        assert!((c.decks[0].pos_secs() - 3.0 * block).abs() < 1e-6, "{}", c.decks[0].pos_secs());
+        needle(&c, 9.0, true);
+        run_blocks(&mut c, 1);
+        assert!((c.decks[0].pos_secs() - 9.0 - block).abs() < 1e-6, "{}", c.decks[0].pos_secs());
+        assert!(!c.shared.snapshot().decks[0].held_by_needle());
+        // Absolute: at once.
+        mode(&c, Absolute);
+        needle(&c, 14.0, false);
+        run_blocks(&mut c, 1);
+        assert!((c.decks[0].pos_secs() - 14.0).abs() < 0.02, "{}", c.decks[0].pos_secs());
+        send(&mut tx, 1, [DeckCmd::Seek(3.0), DeckCmd::Play]);
+        tx.push(Command::CloneDeck { from: 1, to: 0 }).ok();
+        run_blocks(&mut c, 1);
+        // (A copy of another deck: its track, but the needle's place.)
+        run_blocks(&mut c, 1);
+        let decks = c.shared.snapshot().decks;
+        assert!(decks[0].held_by_needle() && decks[0].track_id == decks[1].track_id);
+        assert!((c.decks[0].pos_secs() - 14.0).abs() < 0.05, "{}", c.decks[0].pos_secs());
+        // The other way it goes, and the copy is free.
+        tx.push(Command::CloneDeck { from: 0, to: 1 }).ok();
+        run_blocks(&mut c, 1);
+        assert!((c.decks[1].pos_secs() - c.decks[0].pos_secs()).abs() < 0.02);
+        send(&mut tx, 1, [DeckCmd::Seek(3.0)]);
+        run_blocks(&mut c, 1);
+        assert!((c.decks[1].pos_secs() - 3.0).abs() < 0.02);
     }
 
     fn beat_of(c: &Core, i: usize) -> f64 {
