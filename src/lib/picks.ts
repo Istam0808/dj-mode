@@ -9,6 +9,7 @@ import { formatTime, pitchSemitones, shiftedKey } from "./format";
 import { adviceLine, barsLabel, LATE_SECS, nextStart, whyText } from "./mixTiming";
 import { DECK_NAMES, shownDecks, useStore } from "./store";
 import { heardBpm, leadDeck, shouldAsk } from "./suggest";
+import { useTrackLinks, watchTrackLinks } from "./trackLinks";
 import type { MixAdvice, Mood, OnlineTracks, Pick } from "./types";
 
 export const WEB_KEY = "djmode.suggest.web";
@@ -339,8 +340,8 @@ function tick() {
   if (lead != null && decks[lead].playing && now - leadSince.at >= 1500) ask(lead);
   for (const d of wanted) ask(d);
 
-  // The library's picks for the lead: when its track or how it is heard
-  // changes (a moment later), and now and then when the library changes.
+  // The library's picks for the lead: when its track, how it is heard or
+  // the links change (a moment later), and now and then when the library does.
   if (lead == null || !path) return;
   const h = heardOn(lead);
   const exclude = st.decks.map((d) => d.meta?.path).filter((x): x is string => !!x);
@@ -349,7 +350,7 @@ function tick() {
     libraryRef = st.library;
     libraryAt = now;
   }
-  const sig = `${path}|${h.bpm}|${h.camelot}|${mood}|${exclude.join("\n")}|${libraryAt}`;
+  const sig = `${path}|${h.bpm}|${h.camelot}|${mood}|${exclude.join("\n")}|${libraryAt}|${useTrackLinks.getState().epoch}`;
   if (sig === localAsked.sig || now - leadSince.at < 1500) return;
   localAsked = { sig, at: now };
   const my = ++localSeq;
@@ -377,6 +378,7 @@ export function startPicks(): () => void {
     prevPaths = paths;
   });
   const timer = window.setInterval(tick, 1000);
+  const offLinks = watchTrackLinks();
   const off = listen<{ key: string; done: number; total: number }>("online-progress", (e) => {
     const { key, done, total } = e.payload;
     const online = usePicks.getState().online;
@@ -387,6 +389,7 @@ export function startPicks(): () => void {
   return () => {
     offStore();
     window.clearInterval(timer);
+    offLinks();
     off.then((f) => f());
   };
 }

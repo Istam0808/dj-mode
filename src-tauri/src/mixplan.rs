@@ -145,7 +145,7 @@ pub fn plan_mix(s: &Settings, a: &DeckView, b: &DeckView, from: Option<f64>) -> 
 
 /// B beats per A beat once B follows A's tempo: 1, 2 or ½, whichever
 /// needs the smallest change (as the engine's sync picks it).
-fn ratio(a_bpm: f64, b_bpm: f64) -> f64 {
+pub(crate) fn ratio(a_bpm: f64, b_bpm: f64) -> f64 {
     let off = |m: f64| (a_bpm * m / b_bpm).ln().abs();
     [1.0, 2.0, 0.5].into_iter().min_by(|x, y| off(*x).total_cmp(&off(*y))).unwrap_or(1.0)
 }

@@ -14,6 +14,8 @@ import type {
   Controls,
   DeckAction,
   DeviceInfo,
+  HidSettings,
+  HidView,
   HistoryDay,
   Heard,
   ImportFound,
@@ -50,6 +52,7 @@ import type {
   Play,
   Poi,
   PoiInfo,
+  ReadyMapping,
   RecordFormat,
   RecordSettings,
   RemoteView,
@@ -71,7 +74,9 @@ import type {
   TimecodeConfig,
   TimecodeDeck,
   TimecodeInfo,
+  TimecodeMode,
   TimecodeStatus,
+  TrackLinks,
   TransitionInfo,
   UserPad,
   VideoSettings,
@@ -105,6 +110,17 @@ export const api = {
   async waveform(deck: number, trackId: number): Promise<Uint8Array> {
     const buf = await invoke<ArrayBuffer>("deck_waveform", { deck, trackId });
     return new Uint8Array(buf);
+  },
+  /** Envelopes of a deck's stems: vocal, melody, bass, kick, hihat, a byte
+   * each, per waveform bin. Fails until the parts are ready. */
+  async stemWave(deck: number, trackId: number): Promise<Uint8Array> {
+    return new Uint8Array(await invoke<ArrayBuffer>("deck_stem_wave", { deck, trackId }));
+  },
+  /** Jump `deck` into the same 8-bar phrase as the loudest other playing
+   * deck. Beats moved (0: together already) and that deck; a refusal fails
+   * with its text. */
+  phraseAlign(deck: number) {
+    return invoke<{ beats: number; to: number }>("phrase_align", { deck });
   },
   audioDevices() {
     return invoke<DeviceInfo[]>("audio_devices");
@@ -207,6 +223,45 @@ export const api = {
   midiWatch(on: boolean) {
     return invoke<void>("midi_watch", { on });
   },
+  /** Mappings that come with the app and imported ones. */
+  controllersReady() {
+    return invoke<ReadyMapping[]>("controllers_ready");
+  },
+  controllerReadySet(id: string, on: boolean) {
+    return invoke<void>("controller_ready_set", { id, on });
+  },
+  /** Steps of its jog per turn as measured; 0 forgets them. */
+  controllerTurn(id: string, steps: number) {
+    return invoke<void>("controller_turn", { id, steps });
+  },
+  /** Copy its rows to the user's own and switch it off. Gives all own rows. */
+  controllerAdopt(id: string) {
+    return invoke<MidiMap[]>("controller_adopt", { id });
+  },
+  controllerImport(path: string) {
+    return invoke<ReadyMapping>("controller_import", { path });
+  },
+  controllerRemove(id: string) {
+    return invoke<void>("controller_remove", { id });
+  },
+  /** `device`: a MIDI port's name or a HID id. */
+  controllerExport(path: string, device: string, name: string) {
+    return invoke<void>("controller_export", { path, device, name });
+  },
+  hidGet() {
+    return invoke<HidView>("hid_get");
+  },
+  hidSet(settings: HidSettings) {
+    return invoke<void>("hid_set", { settings });
+  },
+  /** Find a control by moving it (`hid-learn` tells how it goes); null stops. */
+  hidLearn(device: string | null) {
+    return invoke<void>("hid_learn", { device });
+  },
+  /** Reports of the open devices as `hid-in`. */
+  hidWatch(on: boolean) {
+    return invoke<void>("hid_watch", { on });
+  },
   timecodeDevices() {
     return invoke<DeviceInfo[]>("timecode_devices");
   },
@@ -219,11 +274,25 @@ export const api = {
   timecodeCalibrate(deck: number) {
     return invoke<TimecodeDeck>("timecode_calibrate", { deck });
   },
+  /** Without reopening the input. */
+  timecodeMode(deck: number, mode: TimecodeMode) {
+    return invoke<void>("timecode_mode", { deck, mode });
+  },
+  /** Work out the code of the record on `deck`; `timecode-learn` tells how it goes. */
+  timecodeLearn(deck: number) {
+    return invoke<TimecodeDeck>("timecode_learn", { deck });
+  },
+  timecodeSignalSave(path: string) {
+    return invoke<void>("timecode_signal_save", { path });
+  },
   syncGet() {
     return invoke<SyncView>("sync_get");
   },
   syncSet(settings: SyncSettings) {
     return invoke<void>("sync_set", { settings });
+  },
+  oscLayoutSave(kind: "phone" | "tablet", path: string) {
+    return invoke<void>("osc_layout_save", { kind, path });
   },
   clockStart(start: boolean) {
     return invoke<void>("clock_start", { start });
@@ -504,6 +573,18 @@ export const api = {
   /** Library tracks that go well after `reference` (the deck as heard). */
   suggestTracks(reference: { path: string; bpm: number | null; camelot: string | null }, exclude: string[], mood: Mood) {
     return invoke<Picks>("suggest_tracks", { reference, exclude, mood });
+  },
+  /** What is linked to a track, and what played near it before. */
+  trackLinks(path: string) {
+    return invoke<TrackLinks>("track_links", { path });
+  },
+  /** Every one of `to` goes well after `from`. Gives how many links are new. */
+  trackLink(from: string, to: string[]) {
+    return invoke<number>("track_link", { from, to });
+  },
+  /** Forget the link, whichever way it points. True if there was one. */
+  trackUnlink(a: string, b: string) {
+    return invoke<boolean>("track_unlink", { a, b });
   },
   /** When and how to mix from deck `from` into deck `to` (no deck: into a
    * track like A), with `heard` what A sounds like now; null until A is analysed. */

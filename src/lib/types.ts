@@ -46,6 +46,11 @@ export interface DeckSnapshot {
   /** Timecode vinyl in use: the record's speed (1 = normal). */
   timecode: number | null;
   timecodeLevel: number;
+  /** Where on the record the needle is, seconds from its beginning; null
+   * until the place has been read. `timecodeLocked`: it is being read now. */
+  timecodePos: number | null;
+  timecodeLocked: boolean;
+  timecodeMode: TimecodeMode;
   /** The track's stems are ready. */
   stems: boolean;
   /** Stem levels 0 … 1: vocal, melody, bass, kick, hi-hat. */
@@ -877,8 +882,19 @@ export interface RemoteView {
   phones: RemotePhone[];
 }
 
-export type MidiKind = "note" | "cc" | "pitch";
+/** `cc14`: a fader sent as two controllers, `number` and `number` + 32. */
+export type MidiKind = "note" | "cc" | "pitch" | "cc14";
 export type MidiMode = "button" | "fader" | "twos" | "offset" | "sign";
+
+/** How a control is lit, where 127 and 0 back to it are not enough. */
+export interface MidiLight {
+  channel: number | null;
+  on: number;
+  off: number;
+  /** "#rrggbb" of the lit and the unlit pad, on a device that has colours. */
+  color: string | null;
+  idle: string | null;
+}
 
 /** A control of a MIDI device and the script it runs. */
 export interface MidiMap {
@@ -896,6 +912,94 @@ export interface MidiMap {
   takeover: boolean;
   /** Light the control by the script's state. */
   led: boolean;
+  /** Counts only with `led`. */
+  light?: MidiLight;
+}
+
+/** A mapping that comes with the app, or was imported from a file. */
+export interface ReadyMapping {
+  id: string;
+  name: string;
+  maker: string;
+  /** The maker's document it was written from. */
+  source: { title: string; url: string } | null;
+  /** Somebody tried it on the device itself. */
+  tested: boolean;
+  note: string;
+  imported: boolean;
+  kind: "midi" | "hid";
+  /** The connected device it fits: a port name or a HID id. */
+  device: string | null;
+  on: boolean;
+  /** Steps of the jog per turn, for a controller that has one. */
+  turn: number | null;
+  measured: boolean;
+  rows: MidiMap[];
+  hidRows: HidMap[];
+}
+
+/** `counter`: counts on and wraps; `delta`: signed steps in each report. */
+export type HidMode = "button" | "fader" | "counter" | "delta";
+
+/** Where in a device's reports a control is. */
+export interface HidFound {
+  report: number;
+  /** First bit, from the first data byte. */
+  at: number;
+  /** Bits, 1…16. */
+  len: number;
+  mode: HidMode;
+  min: number;
+  max: number;
+}
+
+/** A control of a HID device and the script it runs. */
+export interface HidMap extends HidFound {
+  device: string;
+  invert: boolean;
+  deck: number | null;
+  script: string;
+  label: string;
+  takeover: boolean;
+}
+
+export interface HidSettings {
+  enabled: boolean;
+  /** Ids of the devices to open. */
+  picked: string[];
+  maps: HidMap[];
+}
+
+export interface HidDevice {
+  id: string;
+  name: string;
+  maker: string;
+  connected: boolean;
+  picked: boolean;
+  /** Why it did not open. */
+  error: string | null;
+}
+
+export interface HidView {
+  settings: HidSettings;
+  /** HID works on this system. */
+  supported: boolean;
+  devices: HidDevice[];
+  /** How many are not listed: keyboards, mice, security keys. */
+  hidden: number;
+}
+
+export interface HidLearn {
+  device: string;
+  phase: "quiet" | "move" | "done" | "failed";
+  found?: HidFound | null;
+  error?: string | null;
+}
+
+export interface HidIncoming {
+  device: string;
+  report: number;
+  hex: string;
 }
 
 export interface MidiDevice {
@@ -951,6 +1055,22 @@ export interface SyncView {
   virtualPort: boolean;
 }
 
+/** `relative`: the needle's place means nothing; `smart`: a needle put
+ * elsewhere takes the track there; `absolute`: the track is under the needle. */
+export type TimecodeMode = "relative" | "smart" | "absolute";
+
+/** A plain tone, the app's own signal, or a record whose code was learned. */
+export type TimecodeRecord = "tone" | "own" | "learned";
+
+/** The law the places of a learned record are written by. */
+export interface RecordCode {
+  bits: number;
+  taps: number;
+  origin: number;
+  feature: number;
+  invert: boolean;
+}
+
 export interface TimecodeDeck {
   /** First input channel of the deck's pair (0: inputs 1–2), or off. */
   input: number | null;
@@ -958,6 +1078,10 @@ export interface TimecodeDeck {
   tone: number;
   rpm45: boolean;
   reverse: boolean;
+  mode: TimecodeMode;
+  record: TimecodeRecord;
+  /** Kept while another record is on. */
+  learned: RecordCode | null;
 }
 
 export interface TimecodeConfig {
@@ -995,6 +1119,19 @@ export interface Pick {
   energy: number | null;
   why: string[];
   warn: string[];
+  /** Linked by the DJ to the track it is picked for. */
+  link: LinkKind | null;
+}
+
+/** `direct`: goes well after the track asked about; `backward`: before it. */
+export type LinkKind = "direct" | "backward";
+
+/** What the DJ linked to a track, and what played near it in past sets
+ * (nothing linked already). Library tracks only. */
+export interface TrackLinks {
+  direct: LibraryTrack[];
+  backward: LibraryTrack[];
+  near: { track: LibraryTrack; times: number }[];
 }
 
 export interface Picks {

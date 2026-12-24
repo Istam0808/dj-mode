@@ -38,6 +38,7 @@ mod suggest;
 mod tags;
 mod update;
 mod timecode;
+mod tracklinks;
 mod video;
 
 use std::path::PathBuf;
@@ -81,8 +82,19 @@ pub struct DeckSlot {
     /// Splitting the track into stems, and the stems once the engine has them.
     pub stems_job: Option<Arc<dj_engine::stems::Job>>,
     pub stems: Option<Arc<dj_engine::stems::Stems>>,
+    /// Envelopes of the stems for drawing: vocal, melody, bass, kick and
+    /// hi-hat, a byte each, per waveform bin.
+    pub stem_wave: Option<Arc<Vec<u8>>>,
     /// The track is a file of a scratch bank: (bank, pad).
     pub sample: Option<(usize, usize)>,
+}
+
+impl DeckSlot {
+    /// The stems' envelopes, if they are there and the deck still holds
+    /// `track_id`.
+    pub fn stem_bytes(&self, track_id: u64) -> Option<Arc<Vec<u8>>> {
+        self.stem_wave.clone().filter(|_| self.track_id == track_id)
+    }
 }
 
 pub struct Paths {
@@ -106,6 +118,8 @@ pub struct AppState {
     pub control: Mutex<control::Runtime>,
     /// MIDI devices (their ports; the mapping is in `control`).
     pub midi: control::midi::Midi,
+    /// HID controllers (their mapping is in `control`).
+    pub hid: control::hid::Hid,
     pub clock: control::clock::Clock,
     pub osc: control::osc::Osc,
     /// Timecode vinyl input, while some deck follows a record.
@@ -206,6 +220,7 @@ pub fn run() {
                 karaoke: Mutex::new(karaoke),
                 control: Mutex::new(control::Runtime::load(&data)),
                 midi: control::midi::Midi::default(),
+                hid: control::hid::Hid::default(),
                 clock: control::clock::Clock::new(sync.clock),
                 osc: control::osc::Osc::new(sync.osc),
                 timecode: Mutex::new(None),
@@ -225,6 +240,7 @@ pub fn run() {
             scratch::tell(app.handle());
             scratch_bank::tell(app.handle());
             control::midi::start(app.handle().clone());
+            control::hid::start(app.handle().clone());
             control::clock::start(app.handle().clone());
             timecode::start(&app.state::<AppState>());
             control::osc::start(app.handle().clone());
@@ -270,6 +286,8 @@ pub fn run() {
             commands::set_grid,
             commands::reset_grid,
             commands::deck_waveform,
+            commands::deck_stem_wave,
+            phrases::phrase_align,
             commands::library_get,
             commands::library_add_folder,
             commands::library_remove_folder,
@@ -317,6 +335,18 @@ pub fn run() {
             control::midi_maps_set,
             control::midi_learn,
             control::midi_watch,
+            control::ready::controllers_ready,
+            control::ready::controller_ready_set,
+            control::ready::controller_turn,
+            control::ready::controller_adopt,
+            control::ready::controller_import,
+            control::ready::controller_remove,
+            control::ready::controller_export,
+            control::hid::hid_get,
+            control::hid::hid_set,
+            control::hid::hid_learn,
+            control::hid::hid_watch,
+            control::tosc::osc_layout_save,
             control::sync_get,
             control::sync_set,
             control::clock_start,
@@ -324,6 +354,9 @@ pub fn run() {
             timecode::timecode_status,
             timecode::timecode_apply,
             timecode::timecode_calibrate,
+            timecode::timecode_mode,
+            timecode::timecode_learn,
+            timecode::timecode_signal_save,
             sandbox::sandbox_set,
             scratch::scratch_get,
             scratch::scratch_set,
@@ -394,6 +427,9 @@ pub fn run() {
             lyrics::lyrics_get,
             lyrics::lyrics_save,
             suggest::suggest_tracks,
+            tracklinks::track_links,
+            tracklinks::track_link,
+            tracklinks::track_unlink,
             censor::censor_get,
             censor::censor_set,
             update::update_get,
@@ -450,6 +486,7 @@ pub fn run() {
                 recorder::shutdown(app);
                 broadcast::shutdown(app);
                 remote::shutdown(app);
+                control::shutdown(app);
             }
         });
 }

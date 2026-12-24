@@ -7,6 +7,7 @@ import { useCanvas, useEscape } from "../lib/hooks";
 import { pal } from "../lib/palette";
 import { showScratchView, useScratch } from "../lib/scratchStore";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, useStore } from "../lib/store";
+import { wheelZoom } from "../lib/waveView";
 import { Fader } from "./Fader";
 import { VuMeter } from "./VuMeter";
 import { drawBands, hotCueColor, ON_DATA } from "./waveDraw";
@@ -121,10 +122,7 @@ function UprightWave({ deck }: { deck: number }) {
       onPointerUp={release}
       onPointerCancel={release}
       onLostPointerCapture={release}
-      onWheel={(e) => {
-        const z = useStore.getState().waveZoom * (e.deltaY > 0 ? 1.12 : 1 / 1.12);
-        useStore.setState({ waveZoom: Math.max(2, Math.min(32, z)) });
-      }}
+      onWheel={(e) => wheelZoom(e.deltaY)}
     />
   );
 }

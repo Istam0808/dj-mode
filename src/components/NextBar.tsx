@@ -2,12 +2,14 @@
 // from, one line over the library: from the library (a click puts one on a
 // free deck) and, while it plays, from the open catalogue (a click
 // downloads it onto a free deck).
+import { useRef } from "react";
 import { download, useDownloads } from "../lib/downloads";
 import { formatBpm } from "../lib/format";
 import { mixLine, whyText } from "../lib/mixTiming";
 import { usePicks, usePlans } from "../lib/picks";
 import { DECK_NAMES, live, shownDecks, useStore } from "../lib/store";
 import { freeDeck, KEY_MATCH, scoreGrade, shiftLabel } from "../lib/suggest";
+import { LinkIcon, useDragOver } from "./DeckLinks";
 
 /** a0 b0 a1 b1 a2: the catalogue's picks are seen even when few fit. */
 function interleave<T>(a: T[], b: T[]): T[] {
@@ -32,6 +34,10 @@ export function NextBar() {
   const decks = useStore((s) => s.decks);
   const playing = useStore((s) => (lead != null ? !!s.status?.decks[lead]?.playing : false));
   const plans = usePlans(lead);
+  // Tracks dragged from the library: let go here, they are linked to the lead's.
+  const bar = useRef<HTMLDivElement>(null);
+  const dragging = useStore((s) => s.drag != null);
+  const over = useDragOver(bar);
   if (!show || lead == null || !leadPath || hiddenFor === leadPath || (!local.length && !web?.data)) return null;
 
   const notify = useStore.getState().notify;
@@ -60,6 +66,7 @@ export function NextBar() {
       }}
     >
       <span className={`next-score ${scoreGrade(p.score)}`}>{p.score}</span>
+      {p.link && <LinkIcon />}
       <span className="next-title">{p.track.title}</span>
       {p.track.camelot && <span className={`next-num ${p.key ? "match" : ""}`}>{p.track.camelot}</span>}
     </button>
@@ -88,8 +95,16 @@ export function NextBar() {
     );
   });
 
+  if (over) {
+    return (
+      <div ref={bar} className="next-bar tl-target over" data-link={lead}>
+        <LinkIcon />
+        <span className="next-label">Отпустите — связать с треком на деке {DECK_NAMES[lead]}</span>
+      </div>
+    );
+  }
   return (
-    <div className="next-bar">
+    <div ref={bar} className={`next-bar ${dragging ? "tl-target" : ""}`} data-link={dragging ? lead : undefined}>
       <span className="next-label">Дальше после {DECK_NAMES[lead]}:</span>
       <div className="next-chips">
       {interleave(libraryChips, webChips)}

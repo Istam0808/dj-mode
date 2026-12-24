@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
 import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store";
+import { codeText, hasCode, learningText, liveText, modeOf, NEEDS_CODE, TIMECODE_MODES } from "../lib/timecodeInfo";
+import { deckName, learnRecord, patchTimecode, switchRecord, useTimecode } from "../lib/timecodeLearn";
 import { LookSection } from "./LookSection";
 import { UpdateSection } from "./UpdateBanner";
 import type {
@@ -18,6 +20,7 @@ import type {
   StreamInfo,
   TimecodeConfig,
   TimecodeDeck,
+  TimecodeMode,
   TimecodeStatus,
 } from "../lib/types";
 
@@ -472,14 +475,6 @@ function RecordSection() {
   );
 }
 
-/** The record's speed as the deck shows its pitch. */
-function speedText(s: number) {
-  if (Math.abs(s) < 0.02) return "стоит";
-  if (s < 0) return `назад ${Math.abs(s).toFixed(2)}×`;
-  const p = (s - 1) * 100;
-  return `${p >= 0 ? "+" : "−"}${Math.abs(p).toFixed(1)}%`;
-}
-
 /** Tones of common control records at 33⅓ rpm. */
 const TONES: { hz: number; label: string }[] = [
   { hz: 1000, label: "1 кГц — Serato, Rekordbox" },
@@ -487,50 +482,81 @@ const TONES: { hz: number; label: string }[] = [
   { hz: 1300, label: "1,3 кГц — MixVibes" },
 ];
 
-/** Timecode vinyl: applied as soon as something changes. */
+/** Timecode vinyl: applied as soon as something changes. What is on the decks
+ * is kept in the store: it also changes while this window is closed. */
 function TimecodeSection() {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
-  const [view, setView] = useState<TimecodeStatus | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
-  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  const [view, setView] = useState<(Pick<TimecodeStatus, "info" | "error"> & { device: string | null }) | null>(null);
+  const decks = useStore((s) => s.timecodeDecks);
+  const [calibrating, setCalibrating] = useState<number | null>(null);
+  const { learning, note } = useTimecode();
+  const setNote = (note: { text: string; bad: boolean } | null) => useTimecode.setState({ note });
   useEffect(() => {
     api.timecodeDevices().then(setDevices, console.warn);
-    api.timecodeStatus().then(setView, console.warn);
+    const load = () => {
+      const during = useTimecode.getState().learning;
+      api.timecodeStatus().then((v) => {
+        if (!v) return;
+        // (Learned while the answer was on its way: it may be from before.)
+        if (during && !useTimecode.getState().learning) return load();
+        useStore.setState({ timecodeDecks: v.config.decks });
+        setView({ device: v.config.device, info: v.info, error: v.error });
+      }, console.warn);
+    };
+    load();
+    return () => setNote(null);
   }, []);
   if (!view) return null;
-  const config = view.config;
-  const device = devices.find((d) => d.name === config.device) ?? devices.find((d) => d.isDefault);
+  const device = devices.find((d) => d.name === view.device) ?? devices.find((d) => d.isDefault);
   const pairs = Math.floor((device?.maxChannels ?? 2) / 2);
   const apply = async (next: TimecodeConfig) => {
-    setView({ ...view, config: next, error: null });
+    useStore.setState({ timecodeDecks: next.decks });
+    setView({ ...view, device: next.device, error: null });
     setNote(null);
+    // (Only the input after that: a record may have been learned meanwhile.)
     try {
       const info = await api.timecodeApply(next);
-      setView({ config: next, info, error: null });
+      setView({ device: next.device, info, error: null });
     } catch (e) {
-      setView({ config: next, info: null, error: String(e) });
+      setView({ device: next.device, info: null, error: String(e) });
     }
   };
-  const setDeck = (i: number, patch: Partial<TimecodeDeck>) => apply({ ...config, decks: config.decks.map((d, j) => (j === i ? { ...d, ...patch } : d)) });
+  // (The modes as they are now: the badge or a controller may have changed them.)
+  const decksNow = () => useStore.getState().timecodeDecks.map((d, i) => ({ ...d, mode: liveMode(i) ?? d.mode }));
+  const setDeck = (i: number, next: (d: TimecodeDeck) => TimecodeDeck) => apply({ device: view.device, decks: decksNow().map((d, j) => (j === i ? next(d) : d)) });
+  const setMode = (i: number, mode: TimecodeMode) => {
+    setNote(null);
+    api.timecodeMode(i, mode).then(
+      () => patchTimecode(i, { mode }),
+      (e) => setNote({ text: String(e), bad: true }),
+    );
+  };
   const calibrate = async (i: number) => {
-    setBusy(i);
+    setCalibrating(i);
     setNote(null);
     try {
       const d = await api.timecodeCalibrate(i);
-      setView({ ...view, config: { ...config, decks: config.decks.map((x, j) => (j === i ? d : x)) } });
-      setNote({ text: `Дека ${i === 0 ? "A" : "B"}: тон ${d.tone.toFixed(1)} Гц при 33⅓${d.reverse ? ", каналы наоборот — учтено" : ""}`, bad: false });
+      patchTimecode(i, d);
+      setNote({ text: `${deckName(i)}: тон ${d.tone.toFixed(1)} Гц при 33⅓${d.reverse ? ", каналы наоборот — учтено" : ""}`, bad: false });
     } catch (e) {
       setNote({ text: String(e), bad: true });
     } finally {
-      setBusy(null);
+      setCalibrating(null);
     }
   };
+  /** The record's kind, or its tone. */
+  const setRecord = async (i: number, value: string) => {
+    const { next, known } = switchRecord(i, decksNow()[i], value);
+    await setDeck(i, () => next);
+    if (!known) setNote({ text: `${deckName(i)}: если скорость не та, запустите пластинку на 0 % и нажмите «Калибровать»`, bad: false });
+  };
+  const working = learning ? { deck: learning.deck, what: "learn" as const } : calibrating !== null ? { deck: calibrating, what: "calibrate" as const } : null;
   return (
     <section className="record-settings timecode-settings">
       <h3>Таймкод (DVS)</h3>
       <label>
         Вход
-        <select value={config.device ?? ""} onChange={(e) => apply({ ...config, device: e.target.value || null })}>
+        <select value={view.device ?? ""} onChange={(e) => apply({ decks: decksNow(), device: e.target.value || null })}>
           <option value="">Системный по умолчанию</option>
           {devices.map((d) => (
             <option key={d.name} value={d.name}>
@@ -539,8 +565,19 @@ function TimecodeSection() {
           ))}
         </select>
       </label>
-      {config.decks.map((d, i) => (
-        <TimecodeRow key={i} deck={i} d={d} pairs={pairs} busy={busy} onChange={(p) => setDeck(i, p)} onCalibrate={() => calibrate(i)} />
+      {decks.map((d, i) => (
+        <TimecodeRow
+          key={i}
+          deck={i}
+          d={d}
+          pairs={pairs}
+          busy={working && (working.deck === i ? working.what : "other")}
+          onChange={(p) => setDeck(i, (d) => ({ ...d, ...p }))}
+          onRecord={(v) => setRecord(i, v)}
+          onMode={(m) => setMode(i, m)}
+          onCalibrate={() => calibrate(i)}
+          onLearn={() => void learnRecord(i)}
+        />
       ))}
       {pairs === 0 && <p className="error">У этого входа один канал, а таймкоду нужна стерео-пара: выберите звуковую карту с входами для вертушек.</p>}
       {view.info && (
@@ -549,12 +586,63 @@ function TimecodeSection() {
         </p>
       )}
       {view.error && <p className="error">{view.error}</p>}
+      {learning && (
+        <p className="stream-info timecode-learning">
+          {deckName(learning.deck)}: {learningText(learning)}
+        </p>
+      )}
       {note && <p className={note.bad ? "error" : "stream-info"}>{note.text}</p>}
       <small className="hint">
-        Пластинка играет деку: скорость и направление берутся с неё, кнопки Play и темп не нужны. Игла в другом месте пластинки ничего не меняет
-        (относительный режим). Если скорость не та — запустите пластинку на 0 % и нажмите «Калибровать».
+        Пластинка играет деку: скорость и направление берутся с неё, кнопки Play и темп не нужны. Если скорость не та — запустите пластинку на 0 % и нажмите «Калибровать».
       </small>
+      <dl className="timecode-modes">
+        {TIMECODE_MODES.map((m) => (
+          <div key={m.id}>
+            <dt>{m.label}</dt>
+            <dd>{m.help}</dd>
+          </div>
+        ))}
+      </dl>
+      <SignalFile />
     </section>
+  );
+}
+
+/** The mode a deck is in, while a record plays it. */
+const liveMode = (deck: number): TimecodeMode | null => {
+  const d = useStore.getState().status?.decks[deck];
+  return d?.timecode != null ? (d.timecodeMode ?? null) : null;
+};
+
+/** The control signal for a CD or a record of one's own. */
+function SignalFile() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const store = async () => {
+    setError(null);
+    const path = await save({ defaultPath: "DJ Mode — сигнал таймкода.wav", title: "Сохранить сигнал таймкода", filters: [{ name: "WAV", extensions: ["wav"] }] });
+    if (!path) return;
+    setBusy(true);
+    try {
+      await api.timecodeSignalSave(path);
+      useStore.getState().notify("Сигнал таймкода сохранён");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="timecode-signal">
+      <button className="small" onClick={store} disabled={busy}>
+        {busy ? "Записываю…" : "Записать сигнал в файл…"}
+      </button>
+      <small className="hint">
+        WAV, 15 минут, 159 МБ. Запишите на CD, проигрывайте с плеера в вход звуковой карты или отдайте на изготовление пластинки. Не сжимайте в MP3 и не включайте эффекты: программа
+        читает по нему место.
+      </small>
+      {error && <p className="error">{error}</p>}
+    </div>
   );
 }
 
@@ -564,50 +652,86 @@ function TimecodeRow({
   pairs,
   busy,
   onChange,
+  onRecord,
+  onMode,
   onCalibrate,
+  onLearn,
 }: {
   deck: number;
   d: TimecodeDeck;
   pairs: number;
-  busy: number | null;
+  busy: "calibrate" | "learn" | "other" | null;
   onChange(p: Partial<TimecodeDeck>): void;
+  onRecord(value: string): void;
+  onMode(m: TimecodeMode): void;
   onCalibrate(): void;
+  onLearn(): void;
 }) {
   const speed = useStore((s) => s.status?.decks[deck]?.timecode ?? null);
+  const signal = useStore((s) => (s.status?.decks[deck]?.timecodeLevel ?? 0) > 0.01);
   const level = useStore((s) => s.status?.decks[deck]?.timecodeLevel ?? 0);
+  const locked = useStore((s) => s.status?.decks[deck]?.timecodeLocked ?? false);
+  const place = useStore((s) => s.status?.decks[deck]?.timecodePos ?? null);
+  const now = useStore((s) => (s.status?.decks[deck]?.timecode != null ? s.status.decks[deck].timecodeMode : null));
   const preset = TONES.find((t) => t.hz === d.tone);
+  const code = hasCode(d);
+  const mode = code ? (now ?? d.mode) : "relative";
   return (
-    <div className="timecode-row">
-      <b style={{ color: DECK_COLORS[deck] }}>{DECK_NAMES[deck]}</b>
-      <select value={d.input ?? ""} onChange={(e) => onChange({ input: e.target.value === "" ? null : Number(e.target.value) })} title="Входы, к которым подключена вертушка">
-        <option value="">Выкл</option>
-        {Array.from({ length: pairs }, (_, p) => (
-          <option key={p} value={p * 2}>
-            Входы {p * 2 + 1}–{p * 2 + 2}
-          </option>
-        ))}
-      </select>
-      <select value={preset ? d.tone : "own"} onChange={(e) => e.target.value !== "own" && onChange({ tone: Number(e.target.value), reverse: false })} title="Пластинка">
-        {TONES.map((t) => (
-          <option key={t.hz} value={t.hz}>
-            {t.label}
-          </option>
-        ))}
-        {!preset && <option value="own">Своя: {d.tone.toFixed(1)} Гц</option>}
-      </select>
-      <select value={d.rpm45 ? "45" : "33"} onChange={(e) => onChange({ rpm45: e.target.value === "45" })} title="Скорость вертушки">
-        <option value="33">33</option>
-        <option value="45">45</option>
-      </select>
-      <span className="timecode-live" title="Уровень сигнала с пластинки и её скорость">
-        <span className="timecode-level">
-          <span style={{ width: `${Math.min(100, Math.sqrt(level) * 100)}%` }} className={level > 0.01 ? "on" : ""} />
+    <div className="timecode-deck">
+      <div className="timecode-row">
+        <b style={{ color: DECK_COLORS[deck] }}>{DECK_NAMES[deck]}</b>
+        <select value={d.input ?? ""} onChange={(e) => onChange({ input: e.target.value === "" ? null : Number(e.target.value) })} title="Входы, к которым подключена вертушка">
+          <option value="">Выкл</option>
+          {Array.from({ length: pairs }, (_, p) => (
+            <option key={p} value={p * 2}>
+              Входы {p * 2 + 1}–{p * 2 + 2}
+            </option>
+          ))}
+        </select>
+        <select value={d.record !== "tone" ? d.record : preset ? d.tone : "other"} onChange={(e) => e.target.value !== "other" && onRecord(e.target.value)} title="Пластинка">
+          <option value="own">Пластинка DJ Mode</option>
+          {d.learned && <option value="learned">Выученная, {codeText(d.learned)}</option>}
+          {TONES.map((t) => (
+            <option key={t.hz} value={t.hz}>
+              {t.label}
+            </option>
+          ))}
+          {d.record === "tone" && !preset && <option value="other">Своя: {d.tone.toFixed(1)} Гц</option>}
+        </select>
+        <select value={d.rpm45 ? "45" : "33"} onChange={(e) => onChange({ rpm45: e.target.value === "45" })} title="Скорость вертушки">
+          <option value="33">33</option>
+          <option value="45">45</option>
+        </select>
+        <span className="timecode-live" title={code ? "Уровень сигнала с пластинки, её скорость и место иглы" : "Уровень сигнала с пластинки и её скорость"}>
+          <span className="timecode-level">
+            <span style={{ width: `${Math.min(100, Math.sqrt(level) * 100)}%` }} className={signal ? "on" : ""} />
+          </span>
+          <span className="timecode-place">{d.input !== null && speed !== null && liveText({ speed, signal, code, locked, pos: place })}</span>
         </span>
-        {d.input === null || speed === null ? "" : level > 0.01 ? speedText(speed) : "нет сигнала"}
-      </span>
-      <button className="small" disabled={d.input === null || busy !== null} onClick={onCalibrate} title="Пластинка должна играть вперёд на 0 %">
-        {busy === deck ? "Слушаю…" : "Калибровать"}
-      </button>
+      </div>
+      <div className="timecode-row2">
+        <label title={code ? modeOf(mode).help : NEEDS_CODE}>
+          Режим
+          <select value={mode} disabled={!code} onChange={(e) => onMode(e.target.value as TimecodeMode)}>
+            {TIMECODE_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className="small" disabled={d.input === null || busy !== null} onClick={onCalibrate} title="Пластинка должна играть вперёд на 0 %">
+          {busy === "calibrate" ? "Слушаю…" : "Калибровать"}
+        </button>
+        <button
+          className="small"
+          disabled={d.input === null || busy !== null}
+          onClick={onLearn}
+          title="Для чужих пластинок с таймкодом: программа найдёт, как на ней записано место. Поставьте иглу в самое начало и запустите вертушку на 0 %"
+        >
+          {busy === "learn" ? "Учу…" : "Выучить пластинку"}
+        </button>
+      </div>
     </div>
   );
 }

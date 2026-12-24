@@ -27,19 +27,23 @@ import {
 } from "../lib/pads";
 import { emptyPadHelp, REC_BEATS } from "../lib/sampler";
 import { DECK_COLORS, DECK_NAMES, live, trackPosition, useStore, type PadPage } from "../lib/store";
+import { LinkDrop, useDeckLinks } from "./DeckLinks";
 import { Fader } from "./Fader";
 import { FxRack } from "./FxRack";
 import { GridEditor } from "./GridEditor";
 import { JogWheel } from "./JogWheel";
 import { Overview } from "./Overview";
+import { PhraseText } from "./PhraseMeter";
 import { BankPads, BankParams, ScratchPads, ScratchParams } from "./ScratchPads";
 import { UserPadEditor } from "./UserPadEditor";
 import { hotCueColor, hotCueName } from "./waveDraw";
 import { MediaTags } from "../video/VideoPanel";
 import { useDownloads, type Download } from "../lib/downloads";
 import { beatAt } from "../lib/grid";
-import { adviceLine, barsLabel, countdown, phraseAt, whyText } from "../lib/mixTiming";
+import { adviceLine, barsLabel, countdown, whyText } from "../lib/mixTiming";
 import { useMix } from "../lib/mixwatch";
+import { hasCode, modeOf, NEEDS_CODE, nextMode } from "../lib/timecodeInfo";
+import { patchTimecode } from "../lib/timecodeLearn";
 import type { MixAdvice } from "../lib/types";
 
 const PITCH_RANGES = [0.08, 0.16, 0.5];
@@ -105,8 +109,9 @@ function DeckHeader({ deck }: { deck: number }) {
   const setDeckUi = useStore((s) => s.setDeckUi);
   const incoming = useDownloads((s) => Object.values(s.jobs).find((j) => j.state === "running" && j.deck === deck) ?? null);
   const title = info.meta?.title || (info.loading ? "Загрузка…" : "Перетащите трек или вставьте ссылку");
+  const links = useDeckLinks(deck);
   return (
-    <header className="deck-head">
+    <header className="deck-head" onContextMenu={(e) => !(e.target as Element).closest(".ctx-menu") && links.open(e.clientX, e.clientY)}>
       <div className="deck-badge">{DECK_NAMES[deck]}</div>
       <div className="deck-title">
         <div className={`title ${info.meta ? "" : "muted"}`} title={info.meta?.path}>
@@ -118,6 +123,7 @@ function DeckHeader({ deck }: { deck: number }) {
           <MediaTags deck={deck} trackId={info.meta ? info.trackId : null} />
         </div>
       </div>
+      {links.button}
       <div className="deck-key">
         <div className="key-row">
           {keySteps && (
@@ -166,6 +172,8 @@ function DeckHeader({ deck }: { deck: number }) {
         )}
         <span className="bpm-label">{info.gridEdited ? "BPM ✎" : "BPM"}</span>
       </button>
+      <LinkDrop deck={deck} />
+      {links.menu}
     </header>
   );
 }
@@ -179,22 +187,6 @@ function beatsBetween(deck: number, t0: number, t1: number): number | null {
   }
   const bpm = live.status?.decks[deck]?.bpm || info.bpm;
   return bpm ? ((t1 - t0) * bpm) / 60 : null;
-}
-
-/** «фраза 5/24» where the playhead is; the text is made again only when
- * the phrase changes. */
-function usePhraseText(deck: number) {
-  const memo = useRef({ n: 0, of: 0, text: "" });
-  return (now: number) => {
-    const info = useStore.getState().decks[deck];
-    const d = live.status?.decks[deck];
-    if (!info.structure || !d?.loaded || d.trackId !== info.trackId) return "";
-    const p = phraseAt(info.structure.phrases, trackPosition(deck, now));
-    if (!p) return "";
-    const m = memo.current;
-    if (p.n !== m.n || p.of !== m.of) memo.current = { n: p.n, of: p.of, text: `фраза ${p.n}/${p.of}` };
-    return memo.current.text;
-  };
 }
 
 /** Countdown to the mix out of this deck: time while it is far, bars once
@@ -267,7 +259,6 @@ function MixChip({ deck }: { deck: number }) {
 }
 
 function DeckTimes({ deck }: { deck: number }) {
-  const phrase = usePhraseText(deck);
   return (
     <div className="deck-times">
       <LiveText
@@ -292,7 +283,7 @@ function DeckTimes({ deck }: { deck: number }) {
           return `${bar}.${(((beat % 4) + 4) % 4) + 1}`;
         }}
       />
-      <LiveText className="mx-phrase" get={phrase} />
+      <PhraseText deck={deck} />
       <MixChip deck={deck} />
     </div>
   );
@@ -313,12 +304,7 @@ function PitchColumn({ deck }: { deck: number }) {
   return (
     <div className={`pitch ${dvs ? "dvs" : ""}`}>
       {dvs ? (
-        <div
-          className={`dvs-badge ${signal ? "on" : ""}`}
-          title={signal ? "Деку играет пластинка (таймкод): темп и направление — с неё" : "Таймкод включён, но сигнала нет: игла поднята или вертушка стоит"}
-        >
-          DVS
-        </div>
+        <DvsBadge deck={deck} signal={signal} />
       ) : (
         <button
           className="tiny"
@@ -352,6 +338,33 @@ function PitchColumn({ deck }: { deck: number }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** The deck is on timecode vinyl: how, and a click for the next mode. */
+function DvsBadge({ deck, signal }: { deck: number; signal: boolean }) {
+  const mode = useStore((s) => s.status?.decks[deck]?.timecodeMode ?? "relative");
+  const code = useStore((s) => !!s.timecodeDecks[deck] && hasCode(s.timecodeDecks[deck]));
+  const next = () => {
+    const { notify } = useStore.getState();
+    if (!code) return notify(NEEDS_CODE);
+    const to = nextMode(mode);
+    api.timecodeMode(deck, to).then(
+      () => patchTimecode(deck, { mode: to }),
+      (e) => notify(String(e)),
+    );
+  };
+  const { label, short, help } = modeOf(mode);
+  return (
+    <button
+      className={`dvs-badge ${signal ? "on" : ""}`}
+      onClick={next}
+      title={`${signal ? "Деку играет пластинка (таймкод): темп и направление — с неё" : "Таймкод включён, но сигнала нет: игла поднята или вертушка стоит"}.\nРежим «${label}»: ${help}.${
+        code ? `\nЩелчок — «${modeOf(nextMode(mode)).label}»` : ""
+      }`}
+    >
+      {short}
+    </button>
   );
 }
 

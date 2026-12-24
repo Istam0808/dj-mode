@@ -25,6 +25,9 @@ pub enum Kind {
     Note,
     Cc,
     Pitch,
+    /// A controller in 14 bits: `number` (0…31) has the high half, the
+    /// controller 32 above it the low one.
+    Cc14,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +35,7 @@ pub enum Kind {
 pub enum Mode {
     /// Down on note on (or a value above 0), up on note off (or 0).
     Button,
-    /// 0…127 (pitch bend 0…16383) as 0…1, with 64 (8192) right in the middle.
+    /// 0…127 (in 14 bits 0…16383) as 0…1, with 64 (8192) right in the middle.
     Fader,
     /// Encoder: 1…63 forward, 127…65 back (two's complement).
     Twos,
@@ -68,6 +71,60 @@ pub struct MidiMap {
     /// Send the script's light back to the same note or controller.
     #[serde(default)]
     pub led: bool,
+    /// How that light is sent, where 127 and 0 will not do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<Light>,
+}
+
+/// A control's light. The colours count on devices with a colour scheme; a
+/// hot cue shines in its own colour rather than `color`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Light {
+    /// 0…15; None: the control's own.
+    pub channel: Option<u8>,
+    pub on: u8,
+    pub off: u8,
+    /// "#rrggbb" of the lit pad.
+    pub color: Option<String>,
+    /// …and of the unlit one.
+    pub idle: Option<String>,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Light { channel: None, on: 127, off: 0, color: None, idle: None }
+    }
+}
+
+/// How a device takes the colour of a pad.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scheme {
+    /// The velocity picks a colour of this list.
+    Palette(Vec<[u8; 3]>),
+    /// A message of its own, each colour part 0…`max`.
+    Sysex { bytes: Vec<Slot>, max: u8 },
+}
+
+/// A byte of a colour message: as it is, or the pad's number and colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Byte(u8),
+    Number,
+    Color(usize),
+}
+
+/// The palette entry nearest to a colour; black is only for black, so a dim
+/// pad never goes out.
+pub fn nearest(palette: &[[u8; 3]], c: [u8; 3]) -> u8 {
+    if c == [0; 3] {
+        return 0;
+    }
+    let far = |p: &[u8; 3]| {
+        let d = |k: usize| (p[k] as i32 - c[k] as i32).pow(2);
+        2 * d(0) + 4 * d(1) + 3 * d(2)
+    };
+    (1..palette.len()).min_by_key(|i| far(&palette[*i])).unwrap_or(0) as u8
 }
 
 fn yes() -> bool {
@@ -82,14 +139,60 @@ impl MidiMap {
             && (self.kind == Kind::Pitch || self.number == m.number)
     }
 
-    /// Bytes that light the control (None: pitch bend has no light).
-    pub fn led_message(&self, on: bool) -> Option<[u8; 3]> {
+    /// The control is the same one, whether read in 7 or in 14 bits.
+    pub fn same_control(&self, o: &MidiMap) -> bool {
+        let of = |m: &MidiMap| (if m.kind == Kind::Cc14 { Kind::Cc } else { m.kind }, m.channel, if m.kind == Kind::Pitch { 0 } else { m.number });
+        of(self) == of(o)
+    }
+
+    /// Bytes that show the control lit or not. `on`: None when its script
+    /// has no light to show (a jump): only an unlit pad's colour is left.
+    /// `own`: a colour of the thing itself (a hot cue).
+    pub fn led_message(&self, on: Option<bool>, own: Option<[u8; 3]>, scheme: Option<&Scheme>) -> Option<Vec<u8>> {
         let status = match self.kind {
             Kind::Note => 0x90,
             Kind::Cc => 0xB0,
-            Kind::Pitch => return None,
+            // A fader and a pitch wheel have none.
+            Kind::Pitch | Kind::Cc14 => return None,
         };
-        Some([status | (self.channel & 0x0F), self.number & 0x7F, if on { 127 } else { 0 }])
+        let plain = Light::default();
+        let l = self.light.as_ref().unwrap_or(&plain);
+        let status = status | (l.channel.unwrap_or(self.channel) & 0x0F);
+        let color = |c: &Option<String>| c.as_deref().and_then(crate::cues::rgb);
+        if let Some(scheme) = scheme.filter(|_| l.color.is_some() || l.idle.is_some()) {
+            let c = match on {
+                Some(true) => own.or(color(&l.color)).or(color(&l.idle)),
+                Some(false) => color(&l.idle),
+                None => Some(color(&l.idle)?),
+            };
+            return Some(scheme.message(status, self.number, c.unwrap_or_default()));
+        }
+        Some(vec![status, self.number & 0x7F, if on? { l.on } else { l.off }])
+    }
+
+    /// Bytes that put the control's light out.
+    pub fn dark_message(&self, scheme: Option<&Scheme>) -> Option<Vec<u8>> {
+        let mut m = self.clone();
+        if let Some(l) = m.light.as_mut() {
+            l.idle = l.idle.as_ref().or(l.color.as_ref()).map(|_| "#000000".into());
+        }
+        m.led_message(Some(false), None, scheme)
+    }
+}
+
+impl Scheme {
+    fn message(&self, status: u8, number: u8, c: [u8; 3]) -> Vec<u8> {
+        match self {
+            Scheme::Palette(p) => vec![status, number & 0x7F, nearest(p, c)],
+            Scheme::Sysex { bytes, max } => bytes
+                .iter()
+                .map(|b| match *b {
+                    Slot::Byte(b) => b,
+                    Slot::Number => number & 0x7F,
+                    Slot::Color(k) => (c[k] as f64 / 255.0 * *max as f64).round() as u8,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -100,7 +203,7 @@ pub struct Msg {
     pub kind: Kind,
     pub channel: u8,
     pub number: u8,
-    /// 0…127, or 0…16383 for pitch bend.
+    /// 0…127, or 0…16383 for pitch bend and in 14 bits.
     pub value: u16,
     /// A note on with velocity, or a value above 0.
     pub down: bool,
@@ -120,11 +223,51 @@ pub fn decode(b: &[u8]) -> Option<Msg> {
     Some(Msg { kind, channel, number, value, down })
 }
 
+/// The high halves of 14-bit controllers, waiting for the low ones.
+pub type Halves = HashMap<(String, u8, u8), Half>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Half {
+    high: u8,
+    /// A low half came since: the device sends both.
+    low: bool,
+}
+
+/// Put the two halves of a 14-bit controller together. The high one comes
+/// first and waits for the low one; from a device that sends no low halves
+/// it counts by itself, from the second message on.
+pub fn join14(halves: &mut Halves, device: &str, m: &Msg) -> Option<Msg> {
+    if m.kind != Kind::Cc || m.number > 63 {
+        return None;
+    }
+    let high = m.number < 32;
+    let number = m.number % 32;
+    let key = (device.to_string(), m.channel, number);
+    let value = if high {
+        let v = m.value as u8;
+        let before = halves.insert(key, Half { high: v, low: false });
+        if before.is_none_or(|h| h.low) {
+            return None;
+        }
+        // 64 and 127 stay the middle and the top.
+        if v <= 64 {
+            (v as u16) << 7
+        } else {
+            8192 + ((v as u32 - 64) * 8191 / 63) as u16
+        }
+    } else {
+        let h = halves.get_mut(&key)?;
+        h.low = true;
+        (h.high as u16) << 7 | m.value
+    };
+    Some(Msg { kind: Kind::Cc14, channel: m.channel, number, value, down: value > 0 })
+}
+
 /// A fader's value as 0…1, the middle value exactly 0.5 (EQ and tempo
 /// centres sit at 64 on 7-bit controllers).
 pub fn normalize(m: &Msg) -> f64 {
     let (v, mid, top) = match m.kind {
-        Kind::Pitch => (m.value as f64, 8192.0, 16383.0),
+        Kind::Pitch | Kind::Cc14 => (m.value as f64, 8192.0, 16383.0),
         _ => (m.value as f64, 64.0, 127.0),
     };
     if v <= mid {
@@ -220,9 +363,18 @@ struct Incoming {
     msg: Msg,
 }
 
-/// Windows names the two ends of one device "MIDIIN2 (X)" and "MIDIOUT2 (X)".
-fn same_device(input: &str, output: &str) -> bool {
-    input == output || input.replace("MIDIIN", "MIDI") == output.replace("MIDIOUT", "MIDI")
+/// Windows names the two ends of one device "MIDIIN2 (X)" and "MIDIOUT2 (X)";
+/// some devices call theirs "X In" and "X Out", as seen from the device or
+/// from here: a Launchpad is heard on its "Out".
+pub(super) fn same_device(input: &str, output: &str) -> bool {
+    fn base(name: &str, win: &str) -> String {
+        let name = name.replace(win, "MIDI");
+        match name.rsplit_once(' ') {
+            Some((base, last)) if last.eq_ignore_ascii_case("In") || last.eq_ignore_ascii_case("Out") => base.trim_end().to_string(),
+            _ => name,
+        }
+    }
+    input == output || base(input, "MIDIIN") == base(output, "MIDIOUT")
 }
 
 impl Midi {
@@ -256,8 +408,8 @@ impl Midi {
         }
     }
 
-    /// Send lights: to the named device, or to every device for "".
-    pub fn send(&self, messages: &[(String, [u8; 3])]) {
+    /// Send lights and commands: to the named device, or to every device for "".
+    pub fn send(&self, messages: &[(String, Vec<u8>)]) {
         if messages.is_empty() {
             return;
         }
@@ -376,13 +528,7 @@ fn scan(app: &AppHandle, scanner: &Scanner) {
         }
     }
     if changed {
-        // Let go of what an unplugged device held; light everything again.
-        let effects = {
-            let mut rt = st.control.lock().unwrap();
-            rt.midi_leds_reset();
-            gone.iter().flat_map(|n| rt.release_all(&format!("midi:{n}:"))).collect::<Vec<_>>()
-        };
-        super::apply(app, effects);
+        super::devices_changed(app, &gone);
         let _ = app.emit("midi-devices", st.midi.devices());
     }
 }
@@ -471,16 +617,89 @@ mod tests {
             label: String::new(),
             takeover: true,
             led: true,
+            light: None,
         };
         let on = decode(&[0x92, 36, 127]).unwrap();
         assert!(m.matches("X", &on));
         assert!(!m.matches("Y", &on));
         assert!(MidiMap { device: String::new(), ..m.clone() }.matches("Y", &on), "any device");
         assert!(!m.matches("X", &decode(&[0x93, 36, 127]).unwrap()), "other channel");
-        assert_eq!(m.led_message(true), Some([0x92, 36, 127]));
-        assert_eq!(MidiMap { kind: Kind::Cc, ..m.clone() }.led_message(false), Some([0xB2, 36, 0]));
+        assert_eq!(m.led_message(Some(true), None, None), Some(vec![0x92, 36, 127]));
+        assert_eq!(m.led_message(None, None, None), None, "nothing to show");
+        assert_eq!(MidiMap { kind: Kind::Cc, ..m.clone() }.led_message(Some(false), None, None), Some(vec![0xB2, 36, 0]));
+        assert_eq!(MidiMap { kind: Kind::Cc14, ..m.clone() }.led_message(Some(true), None, None), None);
+        // Its own channel and values, colours without a scheme.
+        let own = MidiMap { light: Some(Light { channel: Some(6), on: 1, color: Some("#ff0000".into()), ..Light::default() }), ..m.clone() };
+        assert_eq!(own.led_message(Some(true), None, None), Some(vec![0x96, 36, 1]));
+        assert_eq!(own.led_message(Some(false), None, None), Some(vec![0x96, 36, 0]));
+    }
+
+    #[test]
+    fn two_ends_of_one_device() {
         assert!(same_device("MIDIIN2 (DDJ)", "MIDIOUT2 (DDJ)"));
+        assert!(same_device("Launchpad Mini MK3 LPMiniMK3 MIDI Out", "Launchpad Mini MK3 LPMiniMK3 MIDI In"), "named from the device's side");
+        assert!(same_device("Launchpad X LPX MIDI Out", "Launchpad X LPX MIDI In"));
+        assert!(same_device("Pult In", "Pult Out"), "and from this one");
+        assert!(same_device("MIDIIN2 (LPX MIDI)", "MIDIOUT2 (LPX MIDI)"));
+        assert!(!same_device("Launchpad X LPX DAW Out", "Launchpad X LPX MIDI In"));
+        assert!(!same_device("Launchpad X LPX MIDI Out", "Launchpad X LPX DAW In"));
+        assert!(!same_device("LPX MIDI", "MIDIOUT2 (LPX MIDI)"));
         assert!(!same_device("A", "B"));
+    }
+
+    #[test]
+    fn halves_of_a_fader() {
+        let mut h = Halves::new();
+        let mut join = |device: &str, number, value| join14(&mut h, device, &cc(number, value)).map(|m| (m.kind, m.number, m.value));
+        // High, then low: one value, when the low one is there.
+        assert_eq!(join("A", 7, 64), None);
+        assert_eq!(join("A", 39, 0), Some((Kind::Cc14, 7, 8192)));
+        assert_eq!(join("A", 7, 127), None);
+        assert_eq!(join("A", 39, 127), Some((Kind::Cc14, 7, 16383)));
+        // Only the low half moved.
+        assert_eq!(join("A", 39, 126), Some((Kind::Cc14, 7, 16382)));
+        // Another device, and a low half nobody waits for.
+        assert_eq!(join("B", 39, 1), None);
+        // A device without low halves: from its second message on.
+        assert_eq!(join("B", 7, 10), None);
+        assert_eq!(join("B", 7, 0), Some((Kind::Cc14, 7, 0)));
+        assert_eq!(join("B", 7, 64), Some((Kind::Cc14, 7, 8192)));
+        assert_eq!(join("B", 7, 127), Some((Kind::Cc14, 7, 16383)));
+        assert_eq!(join("A", 64, 5), None, "no pair above 63");
+        let m = |value| Msg { kind: Kind::Cc14, channel: 0, number: 0, value, down: true };
+        assert_eq!((normalize(&m(0)), normalize(&m(8192)), normalize(&m(16383))), (0.0, 0.5, 1.0));
+        assert_eq!(join14(&mut h, "A", &decode(&[0x90, 7, 1]).unwrap()), None, "a note");
+    }
+
+    #[test]
+    fn colours_of_pads() {
+        let pad = MidiMap {
+            device: String::new(),
+            kind: Kind::Note,
+            channel: 0,
+            number: 11,
+            mode: Mode::Button,
+            deck: None,
+            script: "hotcue 1".into(),
+            label: String::new(),
+            takeover: true,
+            led: true,
+            light: Some(Light { channel: Some(6), color: Some("#00ff00".into()), idle: Some("#101010".into()), ..Light::default() }),
+        };
+        let palette = Scheme::Palette(vec![[0, 0, 0], [16, 16, 16], [255, 0, 0], [0, 255, 0]]);
+        assert_eq!(pad.led_message(Some(true), None, Some(&palette)), Some(vec![0x96, 11, 3]));
+        assert_eq!(pad.led_message(Some(true), Some([250, 10, 10]), Some(&palette)), Some(vec![0x96, 11, 2]), "the cue's own colour wins");
+        assert_eq!(pad.led_message(Some(false), Some([250, 10, 10]), Some(&palette)), Some(vec![0x96, 11, 1]), "unlit");
+        assert_eq!(pad.led_message(None, None, Some(&palette)), Some(vec![0x96, 11, 1]), "no light of its own: still seen");
+        assert_eq!(pad.dark_message(Some(&palette)), Some(vec![0x96, 11, 0]));
+        assert_eq!(nearest(&[[0, 0, 0], [255, 255, 255]], [2, 2, 2]), 1, "dim is not black");
+        let sysex = Scheme::Sysex { bytes: vec![Slot::Byte(0xF0), Slot::Number, Slot::Color(0), Slot::Color(1), Slot::Color(2), Slot::Byte(0xF7)], max: 127 };
+        assert_eq!(pad.led_message(Some(true), Some([255, 128, 0]), Some(&sysex)), Some(vec![0xF0, 11, 127, 64, 0, 0xF7]));
+        assert_eq!(pad.dark_message(Some(&sysex)), Some(vec![0xF0, 11, 0, 0, 0, 0xF7]));
+        // No colours in the row: a plain light, scheme or not.
+        let plain = MidiMap { light: None, ..pad };
+        assert_eq!(plain.led_message(Some(true), Some([1, 2, 3]), Some(&sysex)), Some(vec![0x90, 11, 127]));
+        assert_eq!(plain.dark_message(Some(&sysex)), Some(vec![0x90, 11, 0]));
     }
 
     /// The whole way through CoreMIDI: a virtual device, our input, bytes.

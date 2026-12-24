@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { save as saveFile } from "@tauri-apps/plugin-dialog";
 import { api } from "../lib/api";
-import { DECK_NAMES, useStore } from "../lib/store";
+import { describeMessage, isJog, learnKind, PAIR_WAIT, TURN_MAX, TURN_MIN, turnSteps, withTurn } from "../lib/controllersInfo";
+import { DECK_NAMES, refreshReady, useStore } from "../lib/store";
 import { renderSVG } from "uqr";
-import type { MidiIncoming, MidiKind, MidiMap, MidiMode, RemoteView, SyncSettings, SyncView } from "../lib/types";
+import type { MidiIncoming, MidiKind, MidiMap, MidiMode, ReadyMapping, RemoteView, SyncSettings, SyncView } from "../lib/types";
+import { HidTab } from "./HidTab";
+import { MappingFiles, MIDI_MODES, ReadyLine, ReadySection, stepsText } from "./ReadyMappings";
 import { ScriptDocs, ScriptField } from "./ScriptField";
-
-const MODES: { id: MidiMode; label: string; help: string }[] = [
-  { id: "button", label: "Кнопка", help: "Нажата — нота или значение больше 0, отпущена — note off или 0" },
-  { id: "fader", label: "Фейдер / ручка", help: "Значение 0…127 (pitch bend — 0…16383) задаёт уровень; 64 — ровно середина" },
-  { id: "twos", label: "Энкодер 1 / 127", help: "Бесконечная ручка: 1, 2… — вперёд, 127, 126… — назад" },
-  { id: "offset", label: "Энкодер 65 / 63", help: "Бесконечная ручка: 65, 66… — вперёд, 63, 62… — назад" },
-  { id: "sign", label: "Энкодер 1 / 65", help: "Бесконечная ручка: 1, 2… — вперёд, 65, 66… — назад" },
-];
 
 const PLACEHOLDER: Record<MidiMode, string> = {
   button: "play",
@@ -31,14 +27,9 @@ interface Row {
 let nextId = 1;
 const row = (map: MidiMap): Row => ({ id: nextId++, map, valid: false });
 
-export function describeMessage(m: { kind: MidiKind; channel: number; number: number }) {
-  const what = m.kind === "note" ? `Нота ${m.number}` : m.kind === "cc" ? `CC ${m.number}` : "Pitch bend";
-  return `${what} · кан. ${m.channel + 1}`;
-}
-
 /** A learned message becomes a row (or rebinds one). */
 function fromMessage(msg: MidiIncoming, base?: MidiMap): MidiMap {
-  const mode: MidiMode = msg.kind === "note" ? "button" : base && base.mode !== "button" ? base.mode : "fader";
+  const mode: MidiMode = msg.kind === "note" ? "button" : msg.kind === "cc14" ? "fader" : base && base.mode !== "button" ? base.mode : "fader";
   return {
     device: msg.device,
     kind: msg.kind,
@@ -50,6 +41,7 @@ function fromMessage(msg: MidiIncoming, base?: MidiMap): MidiMap {
     label: base?.label ?? "",
     takeover: base?.takeover ?? true,
     led: base?.led ?? msg.kind === "note",
+    ...(base?.light && { light: base.light }),
   };
 }
 
@@ -60,18 +52,22 @@ export function Controllers() {
 }
 
 function ControllersModal() {
-  const [tab, setTab] = useState<"map" | "sync" | "remote">("map");
-  const [dirty, setDirty] = useState({ map: false, sync: false });
+  const [tab, setTab] = useState<"map" | "hid" | "sync" | "remote">("map");
+  const [dirty, setDirty] = useState({ map: false, hid: false, sync: false });
   const close = () => useStore.setState({ midiOpen: false });
   const markMap = useCallback((d: boolean) => setDirty((x) => (x.map === d ? x : { ...x, map: d })), []);
+  const markHid = useCallback((d: boolean) => setDirty((x) => (x.hid === d ? x : { ...x, hid: d })), []);
   const markSync = useCallback((d: boolean) => setDirty((x) => (x.sync === d ? x : { ...x, sync: d })), []);
   return (
-    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && !dirty.map && !dirty.sync && close()}>
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && !dirty.map && !dirty.hid && !dirty.sync && close()}>
       <div className="modal wide controllers">
         <header>
           <div className="modal-tabs" role="tablist">
             <button role="tab" aria-selected={tab === "map"} className={tab === "map" ? "on" : ""} onClick={() => setTab("map")}>
               Контроллеры MIDI{dirty.map ? " •" : ""}
+            </button>
+            <button role="tab" aria-selected={tab === "hid"} className={tab === "hid" ? "on" : ""} onClick={() => setTab("hid")}>
+              HID{dirty.hid ? " •" : ""}
             </button>
             <button role="tab" aria-selected={tab === "sync"} className={tab === "sync" ? "on" : ""} onClick={() => setTab("sync")}>
               MIDI Clock и OSC{dirty.sync ? " •" : ""}
@@ -84,9 +80,12 @@ function ControllersModal() {
             ×
           </button>
         </header>
-        {/* Both stay mounted, so switching keeps unsaved edits. */}
+        {/* All stay mounted, so switching keeps unsaved edits. */}
         <div className="modal-tab" hidden={tab !== "map"}>
           <MappingTab onClose={close} onDirty={markMap} />
+        </div>
+        <div className="modal-tab" hidden={tab !== "hid"}>
+          <HidTab onClose={close} onDirty={markHid} active={tab === "hid"} />
         </div>
         <div className="modal-tab" hidden={tab !== "sync"}>
           <SyncTab onClose={close} onDirty={markSync} active={tab === "sync"} />
@@ -103,12 +102,19 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
   const devices = useStore((s) => s.midiDevices);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [saved, setSaved] = useState<string>("");
+  const all = useStore((s) => s.readyMappings);
+  const ready = useMemo(() => all.filter((m) => m.kind === "midi"), [all]);
+  const [readyOpen, setReadyOpen] = useState(false);
   const [learning, setLearning] = useState<"new" | number | null>(null);
+  /** The jog being measured: of a ready mapping, or of an own row. */
+  const [turning, setTurning] = useState<Turning | null>(null);
   const [last, setLast] = useState<MidiIncoming | null>(null);
   const [docs, setDocs] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const learnRef = useRef(learning);
   learnRef.current = learning;
+  /** Messages since «Выучить» or «Замерить оборот» (null: neither). */
+  const seen = useRef<MidiIncoming[] | null>(null);
   const listEnd = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -119,14 +125,12 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
     api.midiWatch(true).catch(console.warn);
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    listen<MidiIncoming>("midi-in", (e) => {
-      const msg = e.payload;
-      setLast(msg);
+    let wait = 0;
+    const learned = (msg: MidiIncoming | null) => {
       const l = learnRef.current;
-      if (l === null) return;
-      // A note off or a fader back at 0 is not what was meant.
-      if (msg.kind === "note" && !msg.down) return;
+      if (l === null || !msg) return;
       learnRef.current = null;
+      seen.current = null;
       setLearning(null);
       api.midiLearn(false).catch(console.warn);
       setRows((rs) => {
@@ -135,21 +139,58 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
         return rs.map((r) => (r.id === l ? { ...r, map: fromMessage(msg, r.map) } : r));
       });
       if (l === "new") window.setTimeout(() => listEnd.current?.scrollIntoView({ block: "end" }), 50);
+    };
+    listen<MidiIncoming>("midi-in", (e) => {
+      setLast(e.payload);
+      if (!seen.current) return;
+      seen.current.push(e.payload);
+      if (learnRef.current === null) return;
+      learned(learnKind(seen.current, false));
+      if (learnRef.current === null || wait) return;
+      // The other half of a 14-bit fader comes at once or not at all.
+      wait = window.setTimeout(() => {
+        wait = 0;
+        learned(learnKind(seen.current ?? [], true));
+      }, PAIR_WAIT);
     }).then((u) => {
       if (cancelled) u();
       else unlisten = u;
     }, console.warn);
     return () => {
       cancelled = true;
+      window.clearTimeout(wait);
       unlisten?.();
       api.midiWatch(false).catch(console.warn);
       api.midiLearn(false).catch(console.warn);
     };
   }, []);
 
-  const learn = (what: "new" | number | null) => {
+  // One thing at a time; meanwhile messages come here instead of running scripts.
+  const learn = (what: "new" | number | null, turn: Turning | null = null) => {
+    seen.current = what !== null || turn ? [] : null;
+    learnRef.current = what;
     setLearning(what);
-    api.midiLearn(what !== null).catch(console.warn);
+    setTurning(turn);
+    api.midiLearn(what !== null || turn !== null).catch(console.warn);
+  };
+  const turned = async () => {
+    const steps = turnSteps(turning!.rows, seen.current ?? []);
+    if (steps < TURN_MIN || steps > TURN_MAX) {
+      seen.current = [];
+      return useStore.getState().notify("Джог не двигался — попробуйте ещё раз");
+    }
+    const { ready: id, row: own } = turning!;
+    learn(null);
+    setError(null);
+    try {
+      if (id !== undefined) {
+        await api.controllerTurn(id, steps);
+        await refreshReady();
+      } else setRows((rs) => rs && rs.map((r) => (r.id === own ? { ...r, map: { ...r.map, script: withTurn(r.map.script, steps) } } : r)));
+      useStore.getState().notify(`Оборот джога: ${stepsText(steps)}`);
+    } catch (e) {
+      setError(String(e));
+    }
   };
   const update = (id: number, patch: Partial<MidiMap>) => setRows((rs) => rs && rs.map((r) => (r.id === id ? { ...r, map: { ...r.map, ...patch } } : r)));
   const setValid = (id: number, valid: boolean) => setRows((rs) => rs && rs.map((r) => (r.id === id && r.valid !== valid ? { ...r, valid } : r)));
@@ -177,6 +218,7 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
   // Devices in the mapping that are not plugged in now.
   const known = new Set(devices.map((d) => d.name));
   const absent = [...new Set((rows ?? []).map((r) => r.map.device).filter((d) => d && !known.has(d)))];
+  const measureReady = (m: ReadyMapping) => learn(null, { ready: m.id, rows: m.rows.map((r) => ({ ...r, device: m.device ?? r.device })) });
 
   return (
     <>
@@ -187,6 +229,11 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
               <i className="dot on" />
               {d.name}
               {d.output && <small>свет</small>}
+              {ready
+                .filter((m) => m.device === d.name)
+                .map((m) => (
+                  <ReadyLine key={m.id} m={m} onMeasure={() => measureReady(m)} />
+                ))}
             </span>
           ))
         ) : (
@@ -209,11 +256,19 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
         <span className="midi-monitor" title="Последнее сообщение с контроллера">
           {last ? `${last.device}: ${describeMessage(last)} = ${last.value}${last.kind === "note" && !last.down ? " (отпущена)" : ""}` : "Сообщений пока нет"}
         </span>
+        <MappingFiles
+          kind="midi"
+          devices={devices.map((d) => ({ id: d.name, name: d.name }))}
+          unsaved={dirty}
+          onImported={() => setReadyOpen(true)}
+          onError={setError}
+        />
       </div>
+      {turning && <TurnMeter rows={turning.rows} seen={seen} onDone={turned} onCancel={() => learn(null)} />}
       <div className="midi-rows">
         {rows === null ? null : rows.length === 0 ? (
           <p className="hint">
-            Маппинга пока нет. Нажмите «Выучить» и троньте кнопку, фейдер или ручку на контроллере — появится строка, останется написать, что она делает
+            Своих строк пока нет. Нажмите «Выучить» и троньте кнопку, фейдер или ручку на контроллере — появится строка, останется написать, что она делает
             (например, <code>play</code> или <code>volume</code>).
           </p>
         ) : (
@@ -224,6 +279,7 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
               devices={[...devices.map((d) => d.name), ...absent]}
               learning={learning === r.id}
               onLearn={() => learn(learning === r.id ? null : r.id)}
+              onMeasure={() => learn(null, { row: r.id, rows: [r.map] })}
               onChange={(p) => update(r.id, p)}
               onValid={(v) => setValid(r.id, v)}
               onRemove={() => remove(r.id)}
@@ -232,6 +288,19 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
         )}
         <div ref={listEnd} />
       </div>
+      <ReadySection
+        list={ready}
+        about="Такой контроллер работает сразу, как его подключить. Маппинги составлены по документам производителей."
+        open={readyOpen}
+        onOpen={setReadyOpen}
+        onMeasure={measureReady}
+        onAdopted={(maps) => {
+          // The new ones are at the end: what was changed here and not saved stays.
+          const was = (JSON.parse(saved) as MidiMap[]).length;
+          setRows((rs) => [...(rs ?? []), ...maps.slice(was).map(row)]);
+          setSaved(JSON.stringify(maps));
+        }}
+      />
       <button className="link" onClick={() => setDocs(!docs)}>
         {docs ? "Скрыть справку" : "Справка: все действия и условия"}
       </button>
@@ -250,11 +319,40 @@ function MappingTab({ onClose: close, onDirty }: { onClose(): void; onDirty(d: b
   );
 }
 
+/** What is measured: the rows with the jog, and where the result goes. */
+interface Turning {
+  rows: MidiMap[];
+  ready?: string;
+  row?: number;
+}
+
+/** «Замерить оборот»: counts the jog's steps while it is turned once. */
+function TurnMeter({ rows, seen, onDone, onCancel }: { rows: MidiMap[]; seen: React.RefObject<MidiIncoming[] | null>; onDone(): void; onCancel(): void }) {
+  const [steps, setSteps] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setSteps(turnSteps(rows, seen.current ?? [])), 150);
+    return () => window.clearInterval(t);
+  }, [rows, seen]);
+  return (
+    <div className="turn-meter">
+      <span>Поверните джог ровно на один оборот и нажмите «Готово»</span>
+      <b>{stepsText(steps)}</b>
+      <button className="small primary" onClick={onDone}>
+        Готово
+      </button>
+      <button className="small" onClick={onCancel}>
+        Отмена
+      </button>
+    </div>
+  );
+}
+
 function MapRow({
   r,
   devices,
   learning,
   onLearn,
+  onMeasure,
   onChange,
   onValid,
   onRemove,
@@ -263,12 +361,14 @@ function MapRow({
   devices: string[];
   learning: boolean;
   onLearn(): void;
+  onMeasure(): void;
   onChange(p: Partial<MidiMap>): void;
   onValid(v: boolean): void;
   onRemove(): void;
 }) {
   const m = r.map;
   const names = m.device && !devices.includes(m.device) ? [...devices, m.device] : devices;
+  const top = m.kind === "cc14" ? 31 : 127;
   const num = (v: string, max: number) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
   return (
     <div className={`midi-row ${learning ? "learning" : ""}`}>
@@ -281,13 +381,21 @@ function MapRow({
             </option>
           ))}
         </select>
-        <select value={m.kind} onChange={(e) => onChange({ kind: e.target.value as MidiKind })} title="Тип сообщения">
+        <select
+          value={m.kind}
+          onChange={(e) => {
+            const kind = e.target.value as MidiKind;
+            onChange(kind === "cc14" ? { kind, number: m.number % 32 } : { kind });
+          }}
+          title={m.kind === "cc14" ? `Точный фейдер из двух контроллеров: CC ${m.number} и ${m.number + 32}` : "Тип сообщения"}
+        >
           <option value="note">Нота</option>
           <option value="cc">CC</option>
+          <option value="cc14">CC, 14 бит</option>
           <option value="pitch">Pitch bend</option>
         </select>
         {m.kind !== "pitch" && (
-          <input className="text-input num" type="number" min={0} max={127} value={m.number} onChange={(e) => onChange({ number: num(e.target.value, 127) })} title="Номер ноты или контроллера" />
+          <input className="text-input num" type="number" min={0} max={top} value={m.number} onChange={(e) => onChange({ number: num(e.target.value, top) })} title="Номер ноты или контроллера" />
         )}
         <label className="midi-ch" title="MIDI-канал">
           кан.
@@ -296,8 +404,8 @@ function MapRow({
         <button className={`small learn ${learning ? "on" : ""}`} onClick={onLearn} title="Выучить: нажать кнопку или двинуть ручку на контроллере">
           {learning ? "Жду…" : "Выучить"}
         </button>
-        <select value={m.mode} onChange={(e) => onChange({ mode: e.target.value as MidiMode })} title={MODES.find((x) => x.id === m.mode)?.help}>
-          {MODES.map((x) => (
+        <select value={m.mode} onChange={(e) => onChange({ mode: e.target.value as MidiMode })} title={MIDI_MODES.find((x) => x.id === m.mode)?.help}>
+          {MIDI_MODES.map((x) => (
             <option key={x.id} value={x.id} title={x.help}>
               {x.label}
             </option>
@@ -319,15 +427,23 @@ function MapRow({
           </label>
         ) : (
           <label className="check" title="Подсвечивать кнопку на контроллере по состоянию (play — горит, пока играет)">
-            <input type="checkbox" checked={m.led} disabled={m.kind === "pitch"} onChange={(e) => onChange({ led: e.target.checked })} />
+            <input type="checkbox" checked={m.led} disabled={m.kind === "pitch" || m.kind === "cc14"} onChange={(e) => onChange({ led: e.target.checked })} />
             свет
           </label>
+        )}
+        {m.led && m.light?.color && (
+          <input type="color" className="pad-light" value={m.light.color} onChange={(e) => onChange({ light: { ...m.light!, color: e.target.value } })} title="Цвет пэда, когда он горит. Хот-кью светит своим цветом" />
         )}
         <button className="icon-btn small-x" onClick={onRemove} title="Удалить строку">
           ×
         </button>
       </div>
       <ScriptField value={m.script} onChange={(script) => onChange({ script })} onValid={onValid} placeholder={PLACEHOLDER[m.mode]} />
+      {isJog(m) && (
+        <button className="link" onClick={onMeasure} title="Посчитать шаги за один оборот и записать их в скрипт">
+          Замерить оборот
+        </button>
+      )}
     </div>
   );
 }
@@ -487,6 +603,7 @@ function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty
             <input className="text-input num wide-num" type="number" min={1024} max={65535} value={osc.feedbackPort} onChange={(e) => setOsc({ feedbackPort: port(e.target.value) })} />
           </div>
         </div>
+        <TouchOscRow osc={osc} ip={view.ip} />
         {osc.enabled && !osc.localOnly && <p className="hint warn">Пока OSC включён, программой может управлять любое устройство в вашей сети.</p>}
         <table className="osc-examples">
           <tbody>
@@ -516,6 +633,35 @@ function SyncTab({ onClose: close, onDirty, active }: { onClose(): void; onDirty
         </button>
       </footer>
     </>
+  );
+}
+
+/** Ready screens for the TouchOSC app. */
+function TouchOscRow({ osc, ip }: { osc: SyncSettings["osc"]; ip: string | null }) {
+  const notify = useStore((s) => s.notify);
+  const store = async (kind: "phone" | "tablet") => {
+    const path = await saveFile({
+      defaultPath: `DJ Mode — ${kind === "phone" ? "телефон" : "планшет"}.tosc`,
+      title: "Сохранить раскладку для TouchOSC",
+      filters: [{ name: "TouchOSC", extensions: ["tosc"] }],
+    });
+    if (path) api.oscLayoutSave(kind, path).then(() => notify("Раскладка сохранена"), (e) => notify(String(e)));
+  };
+  return (
+    <div className="touch-osc">
+      <span>Раскладка для TouchOSC</span>
+      <button className="small" onClick={() => store("phone")}>
+        Для телефона…
+      </button>
+      <button className="small" onClick={() => store("tablet")}>
+        Для планшета…
+      </button>
+      <p className="hint">
+        Откройте файл в TouchOSC (не Mk1). В его настройках: Connections → OSC, UDP, Host — <code>{ip ?? "адрес этого компьютера"}</code>, Send Port — <code>{osc.port}</code>, Receive
+        Port — <code>{osc.feedbackPort}</code>. Приём OSC здесь должен быть включён{osc.localOnly && ", а «только с этого компьютера» — снято"}. Проверено по описанию формата, не в самом
+        приложении.
+      </p>
+    </div>
   );
 }
 

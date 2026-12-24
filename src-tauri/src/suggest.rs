@@ -257,6 +257,16 @@ pub struct Reference {
     pub camelot: Option<String>,
 }
 
+/// A link the DJ made between two tracks, seen from the one playing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkKind {
+    /// It goes well after the one playing.
+    Direct,
+    /// The one playing goes well after it.
+    Backward,
+}
+
 /// A track that would go well next, and why.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,6 +282,8 @@ pub struct Pick {
     pub why: Vec<String>,
     /// What speaks against it.
     pub warn: Vec<String>,
+    /// Linked by the DJ: it comes before the others, whatever its score.
+    pub link: Option<LinkKind>,
 }
 
 /// What the picks were made against.
@@ -335,6 +347,8 @@ pub struct Context<'a> {
     pub mood: Mood,
     /// Unix seconds now.
     pub now: u64,
+    /// What the DJ linked to the track playing, by path.
+    pub links: &'a HashMap<String, LinkKind>,
 }
 
 /// How well `t` follows the reference, with the reasons.
@@ -437,6 +451,14 @@ pub fn score(cx: &Context, t: &LibraryTrack, sound: Option<Sound>, mixed: u32) -
         let times = if mixed == 1 { "раз".to_string() } else { format!("{mixed} раза") };
         why.push((1.5, format!("уже сводили после этого трека ({times})")));
     }
+    // A link is a reason of its own, not a better match: the score says how
+    // the tracks go together as before.
+    let link = cx.links.get(&t.path).copied();
+    match link {
+        Some(LinkKind::Direct) => why.push((2.0, "связан с этим треком".into())),
+        Some(LinkKind::Backward) => why.push((1.8, "связан в обратную сторону".into())),
+        None => {}
+    }
     if t.last_played.is_some_and(|p| p + SESSION_SECS >= cx.now) {
         total *= 0.6;
         warn.push("уже звучал сегодня".into());
@@ -457,10 +479,12 @@ pub fn score(cx: &Context, t: &LibraryTrack, sound: Option<Sound>, mixed: u32) -
         energy: sound.map(|s| s.energy),
         why: why.into_iter().map(|(_, w)| w).collect(),
         warn,
+        link,
     }
 }
 
-/// The best tracks of `tracks` to follow the reference.
+/// The best tracks of `tracks` to follow the reference: the linked ones
+/// first.
 pub fn pick(
     cx: &Context,
     tracks: &[LibraryTrack],
@@ -472,10 +496,16 @@ pub fn pick(
     let mut out: Vec<Pick> = tracks
         .iter()
         .filter(|t| t.path != cx.reference.path && !exclude.contains(&t.path))
-        .filter(|t| cx.track.is_none_or(|r| !same_song(r, t)))
+        // (A remix the DJ linked is there on purpose.)
+        .filter(|t| cx.links.contains_key(&t.path) || cx.track.is_none_or(|r| !same_song(r, t)))
         .map(|t| score(cx, t, sounds.get(&t.path).copied(), mixed.get(&t.path).copied().unwrap_or(0)))
         .collect();
-    out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.track.title.cmp(&b.track.title)));
+    let rank = |p: &Pick| match p.link {
+        Some(LinkKind::Direct) => 0,
+        Some(LinkKind::Backward) => 1,
+        None => 2,
+    };
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| b.score.cmp(&a.score)).then_with(|| a.track.title.cmp(&b.track.title)));
     out.truncate(limit);
     out
 }
@@ -500,7 +530,9 @@ pub fn suggest_tracks(
     let track = tracks.iter().find(|t| t.path == reference.path);
     let sound = sounds.get(&reference.path).copied().or_else(|| sound_from_cache(st, &reference.path));
     let mixed = st.db.mixed_after(&reference.path);
-    let cx = Context { reference: &reference, track, sound, mood: mood.unwrap_or_default(), now: now() };
+    let (direct, backward) = st.db.links_of(&reference.path);
+    let links = backward.into_iter().map(|p| (p, LinkKind::Backward)).chain(direct.into_iter().map(|p| (p, LinkKind::Direct))).collect();
+    let cx = Context { reference: &reference, track, sound, mood: mood.unwrap_or_default(), now: now(), links: &links };
     let picks = pick(&cx, &tracks, &sounds, &mixed, &exclude, limit.unwrap_or(30).min(MAX_PICKS));
     Picks { energy: sound.map(|s| s.energy), picks }
 }
@@ -598,7 +630,7 @@ mod tests {
         let sounds: HashMap<String, Sound> = tracks.iter().map(|t| (t.path.clone(), sound)).collect();
         let mixed = HashMap::from([("/mixed".to_string(), 2)]);
         let reference = Reference { path: "/a".into(), bpm: Some(124.0), camelot: Some("8A".into()) };
-        let cx = Context { reference: &reference, track: Some(&playing), sound: Some(sound), mood: Mood::Keep, now: 1_000_100 };
+        let cx = Context { reference: &reference, track: Some(&playing), sound: Some(sound), mood: Mood::Keep, now: 1_000_100, links: &HashMap::new() };
         let picks = pick(&cx, &tracks, &sounds, &mixed, &["/deck".to_string()], 10);
         let order: Vec<&str> = picks.iter().map(|p| p.track.path.as_str()).collect();
         // Not itself, not the same song again, not what is on a deck.
@@ -623,6 +655,48 @@ mod tests {
         assert_eq!(pick(&up, &tracks, &sounds, &HashMap::new(), &[], 5)[0].track.path, "/lift");
         let keep = Context { mood: Mood::Keep, ..up };
         assert_eq!(pick(&keep, &tracks, &sounds, &HashMap::new(), &[], 5)[0].track.path, "/calm");
+    }
+
+    #[test]
+    fn linked_tracks_come_first_with_an_honest_score() {
+        let playing = track("/a", "Kora", "Night Drive", 124.0, "8A", "Deep House");
+        let tracks = vec![
+            playing.clone(),
+            track("/near", "Lumen", "Harbour", 125.0, "9A", "Deep House"),
+            track("/far", "Volt", "Rush", 140.0, "3B", "Techno"),
+            track("/back", "Sola", "Tides", 139.0, "3B", "Techno"),
+            track("/mixed", "Mira", "Glass", 123.0, "8A", "House"),
+            track("/remix", "KORA", "Night Drive (Remix)", 124.0, "8A", "Deep House"),
+            track("/dup", "KORA", "Night Drive (Radio Edit)", 124.0, "8A", "Deep House"),
+            track("/deck", "Ines", "Again", 124.0, "8A", "Deep House"),
+        ];
+        let reference = Reference { path: "/a".into(), bpm: Some(124.0), camelot: Some("8A".into()) };
+        let mixed = HashMap::from([("/mixed".to_string(), 3), ("/far".to_string(), 1)]);
+        let (none, sounds) = (HashMap::new(), HashMap::new());
+        let cx = Context { reference: &reference, track: Some(&playing), sound: None, mood: Mood::Keep, now: 0, links: &none };
+        let exclude = ["/deck".to_string()];
+        let of = |cx: &Context, limit| pick(cx, &tracks, &sounds, &mixed, &exclude, limit);
+        let plain = of(&cx, 10);
+        assert!(plain.iter().all(|p| p.link.is_none() && !["/remix", "/dup"].contains(&p.track.path.as_str())));
+
+        use LinkKind::{Backward, Direct};
+        let links = HashMap::from([("/far", Direct), ("/remix", Direct), ("/deck", Direct), ("/a", Direct), ("/back", Backward)].map(|(p, k)| (p.to_string(), k)));
+        let linked = Context { links: &links, ..cx };
+        let picks = of(&linked, 10);
+        let order: Vec<&str> = picks.iter().map(|p| p.track.path.as_str()).collect();
+        // A linked remix of the same song stays; what is on a deck does not.
+        assert_eq!(order, ["/remix", "/far", "/back", "/mixed", "/near"]);
+        assert_eq!(picks.iter().map(|p| p.link).collect::<Vec<_>>(), [Some(Direct), Some(Direct), Some(Backward), None, None]);
+        let score = |picks: &[Pick], path: &str| picks.iter().find(|p| p.track.path == path).unwrap().score;
+        for path in ["/far", "/back", "/mixed", "/near"] {
+            assert_eq!(score(&picks, path), score(&plain, path), "{path}");
+        }
+        assert!(score(&picks, "/far") < score(&picks, "/near"));
+        assert_eq!(picks[1].why[..2], ["связан с этим треком", "уже сводили после этого трека (раз)"], "the link is said first");
+        assert_eq!(picks[2].why[0], "связан в обратную сторону");
+        assert_eq!(of(&linked, 1)[0].track.path, "/remix", "first even when few are asked for");
+        let json = serde_json::to_value(&picks).unwrap();
+        assert_eq!((&json[0]["link"], &json[2]["link"], &json[4]["link"]), (&"direct".into(), &"backward".into(), &serde_json::Value::Null));
     }
 
     #[test]

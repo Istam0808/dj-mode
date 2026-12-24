@@ -9,7 +9,7 @@
 /* 410px holds a deck with its effects, stems and loop buttons all out: they
    come and go, and the rest of the window must not move with them. */
 .app[data-layout="simple"] {
-  grid-template-rows: 40px minmax(102px, 160px) 410px minmax(170px, 1fr);
+  grid-template-rows: 40px minmax(102px, calc(160px + var(--rhythm, 0px))) 410px minmax(170px, 1fr);
 }
 
 /* The browser has the whole width while the sampler is put away. */
@@ -22,7 +22,7 @@
 /* 425px is what a deck holds: with less, the effects cover the pitch and the
    jumps. The waves give way first. */
 .app[data-layout="live"] {
-  grid-template-rows: 36px minmax(102px, 196px) 425px minmax(140px, 1fr);
+  grid-template-rows: 36px minmax(102px, calc(196px + var(--rhythm, 0px))) 425px minmax(140px, 1fr);
   gap: 4px;
   padding: 0 4px 4px;
 }
@@ -30,7 +30,7 @@
 /* Four decks have no height to spare: the waves get what the thinner gaps
    and the top bar leave. */
 .app[data-layout="live"]:has(.decks.four) {
-  grid-template-rows: 36px clamp(108px, calc(100vh - 794px), 132px) minmax(584px, 1fr) minmax(130px, 19vh);
+  grid-template-rows: 36px clamp(108px, calc(100vh - 794px), calc(132px + var(--rhythm, 0px))) minmax(584px, 1fr) minmax(130px, 19vh);
 }
 
 .app[data-layout="live"] .decks,
@@ -120,15 +120,15 @@
    holds with its effects, stems, loops or the tempo editor out. */
 @media (max-height: 775px) {
   .app {
-    grid-template-rows: 40px minmax(102px, 148px) 414px minmax(128px, 1fr);
+    grid-template-rows: 40px minmax(102px, calc(148px + var(--rhythm, 0px))) 414px minmax(128px, 1fr);
   }
 
   .app[data-layout="simple"] {
-    grid-template-rows: 40px minmax(102px, 160px) 404px minmax(128px, 1fr);
+    grid-template-rows: 40px minmax(102px, calc(160px + var(--rhythm, 0px))) 404px minmax(128px, 1fr);
   }
 
   .app[data-layout="live"] {
-    grid-template-rows: 36px minmax(100px, 140px) 398px minmax(128px, 1fr);
+    grid-template-rows: 36px minmax(100px, calc(140px + var(--rhythm, 0px))) 398px minmax(128px, 1fr);
   }
 
   .decks:not(.four) .overview {
@@ -174,7 +174,7 @@
 
   .app,
   .app[data-layout="simple"] {
-    grid-template-rows: 36px minmax(100px, 140px) 398px minmax(128px, 1fr);
+    grid-template-rows: 36px minmax(100px, calc(140px + var(--rhythm, 0px))) 398px minmax(128px, 1fr);
   }
 
   .decks,

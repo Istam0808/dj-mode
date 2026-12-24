@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use dj_engine::{XfAssign, FX_SLOTS, HOT_CUES, SAVED_LOOPS};
+use dj_engine::{TimecodeMode, XfAssign, FX_SLOTS, HOT_CUES, SAMPLER_PADS, SAVED_LOOPS};
 use serde::Serialize;
 
 use super::script::{Arg, Call, Cond, DeckRef, Query, Stmt, Verb};
@@ -43,6 +43,9 @@ pub struct DeckView {
     pub scratch: Option<u32>,
     pub no_reverse: bool,
     pub beat_hold: bool,
+    /// The hot cues' colours, kept while some controller has coloured pads.
+    pub hot_colors: [[u8; 3]; HOT_CUES],
+    pub timecode_mode: TimecodeMode,
 }
 
 /// Stem levels, 0…1 (all on by default).
@@ -158,6 +161,8 @@ impl Mirror {
 pub struct World {
     pub decks: [DeckView; DECKS],
     pub master_fx_on: [bool; FX_SLOTS],
+    /// Sampler pads that play.
+    pub sampler: [bool; SAMPLER_PADS],
     /// The sandbox is on.
     pub sandbox: bool,
     /// A live stream is on.
@@ -309,6 +314,13 @@ pub enum Effect {
     Karaoke(KaraokeAction),
     /// The event schedule started or stopped.
     Schedule(bool),
+    /// What the needle's place on the record does to a deck.
+    TimecodeMode(usize, TimecodeMode),
+    /// This deck into the phrase of the other one that plays.
+    PhraseSync(usize),
+    /// The track of deck `to` goes well after that of `from`: link them,
+    /// forget it, or (None) the other way round.
+    LinkTracks { from: usize, to: usize, on: Option<bool> },
     Scratch(ScratchAction),
 }
 
@@ -409,6 +421,22 @@ fn switch(args: &[Arg], cur: bool) -> bool {
         Some("on") => true,
         Some("off") => false,
         _ => !cur,
+    }
+}
+
+/// The mode named, or the one after `cur` ("next").
+fn timecode_mode(args: &[Arg], cur: TimecodeMode) -> TimecodeMode {
+    use TimecodeMode::*;
+    match args.first().and_then(Arg::word) {
+        Some("relative") => Relative,
+        Some("smart") => Smart,
+        Some("absolute") => Absolute,
+        // In the order of the window.
+        _ => match cur {
+            Relative => Absolute,
+            Absolute => Smart,
+            Smart => Relative,
+        },
     }
 }
 
@@ -517,6 +545,12 @@ impl Run<'_> {
                 self.on_release(d, DeckAction::CueUp);
             }
             "sync" if press => self.deck(d, DeckAction::SetSync(switch(args, view.sync))),
+            "phrase_sync" if press => self.emit(Effect::PhraseSync(d)),
+            "link_tracks" if press => {
+                // Only the library knows whether they are linked.
+                let on = args.first().and_then(Arg::word).filter(|w| *w != "toggle").map(|w| w == "on");
+                self.emit(Effect::LinkTracks { from: d, to: d ^ 1, on });
+            }
             "quantize" if press => self.deck(d, DeckAction::SetQuantize(switch(args, view.quantize))),
             "keylock" if press => self.deck(d, DeckAction::SetKeyLock(switch(args, view.key_lock))),
             "slip" if press => self.deck(d, DeckAction::SetSlip(switch(args, view.slip))),
@@ -852,6 +886,11 @@ impl Run<'_> {
                 self.w.schedule = on;
                 self.emit(Effect::Schedule(on));
             }
+            "timecode_mode" if press => {
+                // (The deck's view follows the engine: a mode the record
+                // cannot do is refused.)
+                self.emit(Effect::TimecodeMode(d, timecode_mode(args, view.timecode_mode)));
+            }
             "video_crossfader" => {
                 if let Some(v) = self.level(c.verb, args, self.w.video.manual * 100.0) {
                     self.w.video.manual = v / 100.0;
@@ -1005,6 +1044,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "hotcue" | "hotcue_delete" => view.hot_cues.get(slot).copied().unwrap_or(false),
                 "loop" | "loop_exit" | "reloop" | "loop_halve" | "loop_double" | "loop_in" | "loop_out" => view.looping,
                 "roll" => view.roll.is_some(),
+                "sampler" => w.sampler.get(slot).copied().unwrap_or(false),
                 "saved_loop" | "saved_loop_jump" => view.saved_loops.get(slot).copied().unwrap_or(false),
                 "scratch" => view.scratch == Some(slot as u32),
                 "scratch_stop" => view.scratch.is_some(),
@@ -1031,12 +1071,34 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "censor" => w.karaoke.censor,
                 "schedule" => w.schedule,
                 "singer_screen" => w.video.singer,
+                "timecode_mode" => match word {
+                    "next" => view.timecode_mode != TimecodeMode::Relative,
+                    _ => view.timecode_mode == timecode_mode(&c.args, view.timecode_mode),
+                },
                 "shift" => var("shift"),
                 "hold" | "toggle" => var(word),
                 "set" => w.vars.get(word).copied().unwrap_or(0.0) == c.args.get(1).and_then(Arg::num).unwrap_or(f64::NAN),
                 _ => return None,
             })
         }
+    }
+}
+
+/// The colour of the thing a button running this script is for: a hot cue's
+/// own. (Found the way [`light`] finds the light.)
+pub fn light_color(w: &World, s: &Stmt, deck: usize) -> Option<[u8; 3]> {
+    match s {
+        // The first action that has a light has the say.
+        Stmt::Seq(list) => light_color(w, list.iter().find(|s| light(w, s, deck).is_some())?, deck),
+        Stmt::If { cond, then, other } => {
+            if eval(w, cond, deck, Input::Press, None) {
+                light_color(w, then, deck)
+            } else {
+                other.as_ref().and_then(|o| light_color(w, o, deck))
+            }
+        }
+        Stmt::Call(c) if matches!(c.verb.name, "hotcue" | "hotcue_delete") => w.decks[resolve(c.deck, deck)?].hot_colors.get(index(&c.args)).copied(),
+        Stmt::Call(_) => None,
     }
 }
 
@@ -1214,6 +1276,72 @@ mod tests {
         assert_eq!(run(&mut w, "scratch_view off", 0, Input::Press).0, view(Some(false)));
         assert_eq!(lit(&w, "scratch_view", 0), None);
         assert_eq!(serde_json::to_string(&Ui::ScratchView { on: None }).unwrap(), r#"{"kind":"scratchView","on":null}"#);
+    }
+
+    #[test]
+    fn phrases_and_links_are_for_the_deck_of_the_button() {
+        let mut w = world();
+        let one = |w: &mut World, src: &str, d| {
+            let (e, rel) = run(w, src, d, Input::Press);
+            assert!(release(w, rel, 0.3).is_empty(), "{src}: nothing when it is let go");
+            e
+        };
+        assert_eq!(one(&mut w, "phrase_sync", 0), [Effect::PhraseSync(0)]);
+        assert_eq!(one(&mut w, "other phrase_sync", 0), [Effect::PhraseSync(1)]);
+        assert_eq!(one(&mut w, "if playing then sync else D phrase_sync", 0), [Effect::PhraseSync(3)]);
+        let link = |from, to, on| [Effect::LinkTracks { from, to, on }];
+        assert_eq!(one(&mut w, "link_tracks", 0), link(0, 1, None));
+        assert_eq!(one(&mut w, "link_tracks", 1), link(1, 0, None));
+        assert_eq!(one(&mut w, "link_tracks on", 1), link(1, 0, Some(true)));
+        assert_eq!(one(&mut w, "C link_tracks off", 1), link(2, 3, Some(false)));
+        for src in ["phrase_sync", "link_tracks", "link_tracks on"] {
+            assert!(run(&mut w, src, 0, Input::Abs(1.0)).0.is_empty() && run(&mut w, src, 0, Input::Rel(1.0)).0.is_empty(), "{src} is not for a knob");
+            assert_eq!(light(&w, &parse(src).unwrap(), 0), None);
+        }
+        assert!(parse("phrase_sync on").is_err() && parse("link_tracks 2").is_err());
+    }
+
+    #[test]
+    fn the_mode_of_the_needle() {
+        use TimecodeMode::*;
+        let mut w = world();
+        let lit = |w: &World, src: &str| light(w, &parse(src).unwrap(), 1);
+        for (src, mode) in [("timecode_mode relative", Relative), ("timecode_mode smart", Smart), ("timecode_mode absolute", Absolute)] {
+            assert_eq!(run(&mut w, src, 1, Input::Press).0, [Effect::TimecodeMode(1, mode)]);
+            assert!(run(&mut w, src, 1, Input::Abs(1.0)).0.is_empty(), "not for a fader");
+            assert_eq!(lit(&w, src), Some(mode == Relative), "{src}");
+        }
+        // Round and round, as the window's button does.
+        for (cur, next) in [(Relative, Absolute), (Absolute, Smart), (Smart, Relative)] {
+            w.decks[1].timecode_mode = cur;
+            assert_eq!(run(&mut w, "timecode_mode next", 1, Input::Press).0, [Effect::TimecodeMode(1, next)]);
+            assert_eq!(lit(&w, "timecode_mode next"), Some(cur != Relative), "lit while the place counts");
+        }
+        assert_eq!((lit(&w, "timecode_mode smart"), lit(&w, "timecode_mode relative")), (Some(true), Some(false)));
+        assert!(parse("timecode_mode").is_err() && parse("timecode_mode vinyl").is_err());
+    }
+
+    #[test]
+    fn a_sampler_pad_is_lit_while_it_plays() {
+        let mut w = world();
+        w.sampler[2] = true;
+        assert_eq!((light(&w, &parse("sampler 3").unwrap(), 0), light(&w, &parse("sampler 4").unwrap(), 0)), (Some(true), Some(false)));
+    }
+
+    #[test]
+    fn colours_of_hot_cues() {
+        let mut w = world();
+        w.decks[1].hot_colors[2] = [1, 2, 3];
+        let color = |w: &World, src: &str, d| light_color(w, &parse(src).unwrap(), d);
+        assert_eq!(color(&w, "hotcue 3", 1), Some([1, 2, 3]));
+        assert_eq!(color(&w, "B hotcue_delete 3", 0), Some([1, 2, 3]));
+        assert_eq!((color(&w, "play", 1), color(&w, "jump 4", 1)), (None, None));
+        // Of the action whose light it is.
+        assert_eq!(color(&w, "jump 4; hotcue 3", 1), Some([1, 2, 3]));
+        assert_eq!(color(&w, "sync; hotcue 3", 1), None);
+        assert_eq!(color(&w, "if shift then play else hotcue 3", 1), Some([1, 2, 3]));
+        assert_eq!(color(&w, "if not shift then play else hotcue 3", 1), None);
+        assert_eq!(color(&w, "if shift then hotcue 3", 1), None);
     }
 
     #[test]

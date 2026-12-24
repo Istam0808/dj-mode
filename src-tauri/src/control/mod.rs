@@ -7,18 +7,25 @@
 //! out says why in a `control-note` (see [`note`]).
 
 pub mod clock;
+pub mod hid;
+pub mod hid_learn;
 pub mod midi;
 pub mod osc;
+pub mod ready;
 pub mod run;
 pub mod script;
+pub mod tosc;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use dj_engine::{DeckSnapshot, EngineSnapshot, FX_SLOTS, HOT_CUES, SAVED_LOOPS};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{AppState, UI_DECKS};
@@ -119,6 +126,8 @@ pub fn default_pads() -> Vec<UserPad> {
 const FILE: &str = "controls.json";
 const MIDI_FILE: &str = "midi.json";
 const SYNC_FILE: &str = "sync.json";
+/// OSC addresses kept for feedback.
+const OSC_SEEN: usize = 256;
 
 /// MIDI clock and OSC settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -135,10 +144,74 @@ impl SyncSettings {
 }
 
 #[derive(Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 struct MidiStored {
-    #[serde(default)]
     maps: Vec<MidiMap>,
+    /// Ready mappings on and off, steps per turn measured, those copied into
+    /// `maps`: see [`ready::Store`].
+    ready: BTreeMap<String, bool>,
+    turns: BTreeMap<String, u32>,
+    adopted: BTreeSet<String>,
+}
+
+/// Read one of the files the controllers' settings are in. What cannot be
+/// read (from a newer version, or damaged) costs itself: a row or an entry,
+/// not the others. Then the file is kept beside as it was: it is written
+/// anew as soon as a known controller is plugged in, without anybody asking.
+fn read_stored<T: DeserializeOwned + Default>(dir: &Path, file: &str) -> T {
+    let bad = dir.join(format!("{file}.bad"));
+    let bytes = match std::fs::read(dir.join(file)) {
+        Ok(b) => b,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("{file} unreadable: {e}");
+                // It cannot be copied, only moved.
+                let _ = std::fs::rename(dir.join(file), &bad);
+            }
+            return T::default();
+        }
+    };
+    let alone = |name: &str, v: Value| serde_json::from_value::<T>(json!({ name: v })).inspect_err(|e| log::warn!("{file}: something in «{name}» left out: {e}")).is_ok();
+    let mut whole = true;
+    let read = match serde_json::from_slice::<Map<String, Value>>(&bytes) {
+        Ok(mut parts) => {
+            parts.retain(|name, part| {
+                if alone(name, part.clone()) {
+                    return true;
+                }
+                whole = false;
+                match part {
+                    Value::Array(rows) => rows.retain(|r| alone(name, json!([r]))),
+                    Value::Object(entries) => entries.retain(|k, v| alone(name, json!({ k: v }))),
+                    _ => return false,
+                }
+                alone(name, part.clone())
+            });
+            serde_json::from_value(parts.into()).unwrap_or_default()
+        }
+        Err(e) => {
+            log::warn!("{file} is damaged: {e}");
+            whole = bytes.trim_ascii().is_empty();
+            T::default()
+        }
+    };
+    if !whole {
+        match std::fs::write(&bad, &bytes) {
+            Ok(()) => log::warn!("{file} as it was is kept as {}", bad.display()),
+            Err(e) => log::warn!("could not keep a copy of {file}: {e}"),
+        }
+    }
+    read
+}
+
+/// Write a file whole or not at all.
+fn replace(path: &Path, bytes: &[u8]) -> CmdResult<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Не удалось сохранить: {e}")
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,10 +233,23 @@ pub struct Runtime {
     /// The "own" pads' lights as the window last got them.
     lights: Vec<Vec<Option<bool>>>,
     midi_maps: Vec<MidiMap>,
+    /// Ready mappings, and which of them are on.
+    ready: ready::Store,
+    /// What the connected MIDI devices run: the DJ's own rows, then ready
+    /// ones for the controls that are left.
+    active: Vec<ready::Row>,
+    /// Devices a mapping file has put into its mode: the file, and what
+    /// takes them out of it.
+    driving: HashMap<String, (String, Vec<Vec<u8>>)>,
+    /// 14-bit faders between the two halves of a value.
+    halves: midi::Halves,
+    hid: hid::HidRun,
     /// Soft takeover: where each mapped fader was last.
     faders: HashMap<String, midi::Fader>,
     /// Lights as the devices last got them.
-    leds: HashMap<String, bool>,
+    leds: HashMap<String, Vec<u8>>,
+    /// The app is closing: the lights are out and stay so.
+    closing: bool,
     /// OSC addresses that get state back, and what they got last.
     osc_seen: Vec<osc::Command>,
     osc_sent: osc::Sent,
@@ -174,8 +260,10 @@ impl Runtime {
     pub fn load(dir: &Path) -> Runtime {
         let stored: Option<Stored> = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let (keys, pads) = stored.map_or_else(|| (default_keymap(), default_pads()), |s| (s.keys, s.pads));
-        let midi: MidiStored = std::fs::read(dir.join(MIDI_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Runtime { midi_maps: midi.maps, ..Runtime::new(keys, pads) }
+        let midi: MidiStored = read_stored(dir, MIDI_FILE);
+        let mut ready = ready::Store::load(dir);
+        (ready.on, ready.turns, ready.adopted) = (midi.ready, midi.turns, midi.adopted);
+        Runtime { midi_maps: midi.maps, ready, hid: hid::HidRun::load(dir), ..Runtime::new(keys, pads) }
     }
 
     fn new(keys: Vec<KeyBinding>, pads: Vec<UserPad>) -> Runtime {
@@ -187,8 +275,14 @@ impl Runtime {
             parsed: HashMap::new(),
             lights: Vec::new(),
             midi_maps: Vec::new(),
+            ready: ready::Store::default(),
+            active: Vec::new(),
+            driving: HashMap::new(),
+            halves: midi::Halves::new(),
+            hid: hid::HidRun::default(),
             faders: HashMap::new(),
             leds: HashMap::new(),
+            closing: false,
             osc_seen: Vec::new(),
             osc_sent: HashMap::new(),
             osc_to: None,
@@ -198,7 +292,7 @@ impl Runtime {
     /// A message from OSC.
     pub fn osc_in(&mut self, cmd: &osc::Command) -> Vec<Effect> {
         if cmd.feedback.is_some() && !self.osc_seen.iter().any(|c| c.id == cmd.id) {
-            if self.osc_seen.len() >= 256 {
+            if self.osc_seen.len() >= OSC_SEEN {
                 self.osc_seen.remove(0);
             }
             self.osc_seen.push(cmd.clone());
@@ -223,6 +317,13 @@ impl Runtime {
         if self.osc_to != Some(to) {
             self.osc_to = Some(to);
             self.osc_sent.clear();
+            // A layout of ours shows how things stand before anything on it
+            // was touched.
+            for c in tosc::addresses().iter().filter_map(|a| osc::command(a, &[])) {
+                if c.feedback.is_some() && self.osc_seen.len() < OSC_SEEN && !self.osc_seen.iter().any(|s| s.id == c.id) {
+                    self.osc_seen.push(c);
+                }
+            }
         }
         let mut all = osc::info_messages(info);
         for c in self.osc_seen.clone() {
@@ -248,53 +349,64 @@ impl Runtime {
     }
 
 
-
     /// A message from a device: run what is mapped to it.
     pub fn midi_in(&mut self, device: &str, m: &midi::Msg) -> Vec<Effect> {
-        let hits: Vec<(usize, MidiMap)> = self.midi_maps.iter().enumerate().filter(|(_, x)| x.matches(device, m)).map(|(i, x)| (i, x.clone())).collect();
+        let mut out = self.midi_msg(device, m);
+        if let Some(both) = midi::join14(&mut self.halves, device, m) {
+            out.extend(self.midi_msg(device, &both));
+        }
+        out
+    }
+
+    fn midi_msg(&mut self, device: &str, m: &midi::Msg) -> Vec<Effect> {
+        let rows = self.active.iter().filter(|r| r.device == device && r.map.matches(device, m));
+        let hits: Vec<_> =
+            rows.filter_map(|r| Some((r.id.clone(), r.stmt.clone(), r.map.deck.unwrap_or(0), r.map.takeover, midi::act(r.map.mode, m)?))).collect();
+        hits.into_iter().flat_map(|(id, stmt, deck, takeover, act)| self.run_act(&id, &stmt, deck, takeover, act)).collect()
+    }
+
+    /// A control of a device was moved: run its script.
+    fn run_act(&mut self, id: &str, stmt: &Stmt, deck: usize, takeover: bool, act: Act) -> Vec<Effect> {
+        let input = match act {
+            Act::Press => Input::Press,
+            Act::Release => return self.release(id),
+            Act::Input(i) => i,
+        };
+        if let (Input::Abs(x), true) = (input, takeover) {
+            let prev = self.faders.get(id).copied();
+            let now = self.world.now;
+            let took = run::position(&self.world, stmt, deck).is_none_or(|p| midi::takes_over(prev, p, x, now));
+            self.faders.insert(id.to_string(), midi::Fader { x, at: now, took });
+            if !took {
+                return Vec::new();
+            }
+        }
+        self.press_stmt(id, stmt, deck, input)
+    }
+
+    /// Lights that changed since the devices last got them.
+    pub fn midi_leds(&mut self) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
-        for (i, map) in hits {
-            let id = format!("midi:{device}:{i}");
-            let deck = map.deck.unwrap_or(0);
-            match midi::act(map.mode, m) {
-                Some(Act::Press) => out.extend(self.press(&id, &map.script, deck, Input::Press)),
-                Some(Act::Release) => out.extend(self.release(&id)),
-                Some(Act::Input(Input::Abs(x))) => {
-                    if map.takeover {
-                        let Some(stmt) = self.parsed(&map.script) else { continue };
-                        let prev = self.faders.get(&id).copied();
-                        let now = self.world.now;
-                        let took = run::position(&self.world, &stmt, deck).is_none_or(|p| midi::takes_over(prev, p, x, now));
-                        self.faders.insert(id.clone(), midi::Fader { x, at: now, took });
-                        if !took {
-                            continue;
-                        }
-                    }
-                    out.extend(self.press(&id, &map.script, deck, Input::Abs(x)));
-                }
-                Some(Act::Input(input)) => out.extend(self.press(&id, &map.script, deck, input)),
-                None => {}
+        if self.closing {
+            return out;
+        }
+        // (Of two rows for one control the first has its light.)
+        let mut seen = HashSet::new();
+        for r in self.active.iter().filter(|r| r.map.led && seen.insert(r.led.as_str())) {
+            let deck = r.map.deck.unwrap_or(0);
+            let own = run::light_color(&self.world, &r.stmt, deck);
+            let Some(bytes) = r.map.led_message(run::light(&self.world, &r.stmt, deck), own, r.scheme.as_deref()) else { continue };
+            if self.leds.get(&r.led) != Some(&bytes) {
+                self.leds.insert(r.led.clone(), bytes.clone());
+                out.push((r.device.clone(), bytes));
             }
         }
         out
     }
 
-    /// Lights that changed since the devices last got them.
-    pub fn midi_leds(&mut self) -> Vec<(String, [u8; 3])> {
-        let maps: Vec<MidiMap> = self.midi_maps.iter().filter(|m| m.led).cloned().collect();
-        let mut out = Vec::new();
-        for m in maps {
-            let Some(stmt) = self.parsed(&m.script) else { continue };
-            let Some(on) = run::light(&self.world, &stmt, m.deck.unwrap_or(0)) else { continue };
-            let key = format!("{}|{:?}|{}|{}", m.device, m.kind, m.channel, m.number);
-            if self.leds.get(&key) != Some(&on) {
-                self.leds.insert(key, on);
-                if let Some(bytes) = m.led_message(on) {
-                    out.push((m.device.clone(), bytes));
-                }
-            }
-        }
-        out
+    /// Some pad shines in the colour of its hot cue.
+    fn wants_colors(&self) -> bool {
+        self.active.iter().any(ready::Row::colored) || self.hid.colored()
     }
 
     /// Send every light again (a device came, the mapping changed).
@@ -329,6 +441,12 @@ impl Runtime {
         std::fs::write(dir.join(FILE), b).map_err(|e| format!("Не удалось сохранить: {e}"))
     }
 
+    fn save_midi(&self, dir: &Path) -> CmdResult<()> {
+        let r = &self.ready;
+        let stored = MidiStored { maps: self.midi_maps.clone(), ready: r.on.clone(), turns: r.turns.clone(), adopted: r.adopted.clone() };
+        replace(&dir.join(MIDI_FILE), &serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?)
+    }
+
     fn parsed(&mut self, src: &str) -> Option<Stmt> {
         if self.parsed.len() > 512 {
             self.parsed.clear();
@@ -338,10 +456,16 @@ impl Runtime {
 
     /// Run `src` for the control `id` (a key, a pad, a button).
     pub fn press(&mut self, id: &str, src: &str, deck: usize, input: Input) -> Vec<Effect> {
-        let Some(stmt) = self.parsed(src) else { return Vec::new() };
+        match self.parsed(src) {
+            Some(stmt) => self.press_stmt(id, &stmt, deck, input),
+            None => Vec::new(),
+        }
+    }
+
+    fn press_stmt(&mut self, id: &str, stmt: &Stmt, deck: usize, input: Input) -> Vec<Effect> {
         // Pressed again before it was let go: let go first.
         let mut out = if input == Input::Press { self.release(id) } else { Vec::new() };
-        let (now, release) = run::press(&mut self.world, &stmt, deck, input);
+        let (now, release) = run::press(&mut self.world, stmt, deck, input);
         out.extend(now);
         if input == Input::Press {
             self.held.insert(id.to_string(), (Instant::now(), release));
@@ -406,6 +530,21 @@ pub fn apply(app: &AppHandle, effects: Vec<Effect>) {
                 run::KaraokeAction::Censor(on) => crate::censor::set_on(app, on),
             },
             Effect::Schedule(on) => crate::schedule::set_running(app, on),
+            Effect::PhraseSync(d) => {
+                // (That it jumped can be seen.)
+                if let Err(e) = crate::phrases::align_deck(&st, d) {
+                    note(app, e);
+                }
+            }
+            Effect::LinkTracks { from, to, on } => {
+                let said = crate::tracklinks::link_decks(app, from, to, on);
+                note(app, said.unwrap_or_else(|e| e));
+            }
+            Effect::TimecodeMode(d, mode) => {
+                if let Err(e) = crate::timecode::set_mode(app, d, mode) {
+                    note(app, e);
+                }
+            }
             Effect::Scratch(a) => {
                 if let Err(e) = scratch(app, &st, a) {
                     note(app, e);
@@ -457,6 +596,7 @@ fn view(s: &DeckSnapshot) -> DeckView {
         scratch: s.scratch.map(|x| x.id),
         no_reverse: s.no_reverse,
         beat_hold: s.beat_hold,
+        timecode_mode: s.timecode_mode,
         ..DeckView::default()
     };
     for (i, h) in s.hot_cues.iter().take(HOT_CUES).enumerate() {
@@ -469,6 +609,60 @@ fn view(s: &DeckSnapshot) -> DeckView {
         v.fx_on[i] = *on;
     }
     v
+}
+
+/// Change what the controllers run, or follow devices coming and going: `f`
+/// does the change under the lock (with the connected MIDI devices) and says
+/// what to let go of and whether there is something to save. One at a time:
+/// the devices must get their commands in the order of the changes.
+fn rebuild(app: &AppHandle, f: impl FnOnce(&mut Runtime, &[midi::Device]) -> (Vec<Effect>, bool)) -> CmdResult<()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let st = app.state::<AppState>();
+    let devices = st.midi.devices();
+    let (effects, change, reports, saved) = {
+        let mut rt = st.control.lock().unwrap();
+        if rt.closing {
+            return Ok(());
+        }
+        let (effects, keep) = f(&mut rt, &devices);
+        let mut change = rt.rebuild(&devices);
+        let reports = rt.hid_rebuild(&mut change.news);
+        st.hid.follow(&rt);
+        let dir = &st.paths.data;
+        let saved = if keep || change.news { rt.save_midi(dir).and_then(|_| rt.hid.save(dir)) } else { Ok(()) };
+        (effects, change, reports, saved)
+    };
+    st.midi.send(&change.out);
+    st.hid.send(&reports);
+    // A device put into another mode has forgotten its lights.
+    st.control.lock().unwrap().midi_leds_reset();
+    apply(app, effects);
+    let _ = app.emit("controllers-changed", ());
+    saved
+}
+
+/// MIDI devices came or went (`gone`: their names).
+pub fn devices_changed(app: &AppHandle, gone: &[String]) {
+    let done = rebuild(app, |rt, _| (gone.iter().flat_map(|d| rt.release_all(&format!("midi:{d}:"))).collect(), false));
+    if let Err(e) = done {
+        log::warn!("MIDI: {e}");
+    }
+}
+
+/// The app is closing: lights out, and the controllers as they were.
+pub fn shutdown(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let (out, reports) = {
+        let Ok(mut rt) = st.control.lock() else { return };
+        rt.closing = true;
+        (rt.farewell(), rt.hid_farewell())
+    };
+    // (Lights that were on their way go first.)
+    std::thread::sleep(Duration::from_millis(20));
+    st.midi.send(&out);
+    st.hid.send(&reports);
+    hid::shutdown(app);
 }
 
 /// From the status thread: follow the engine, let go of idle jogs.
@@ -501,14 +695,22 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         }
         None => Vec::new(),
     };
-    let (effects, lights, leds, feedback) = {
+    let wants_colors = st.control.lock().unwrap().wants_colors();
+    let colors: Option<Vec<_>> = wants_colors.then(|| st.decks.lock().unwrap().iter().map(|s| crate::cues::colors(&s.hot_labels)).collect());
+    let (effects, lights, leds, reports, feedback) = {
         let mut rt = st.control.lock().unwrap();
         let w = &mut rt.world;
         for (v, s) in w.decks.iter_mut().zip(&snap.decks) {
             *v = view(s);
         }
+        for (v, c) in w.decks.iter_mut().zip(colors.into_iter().flatten()) {
+            v.hot_colors = c;
+        }
         for (i, on) in snap.master_fx_on.iter().take(FX_SLOTS).enumerate() {
             w.master_fx_on[i] = *on;
+        }
+        for (lit, on) in w.sampler.iter_mut().zip(&snap.sampler.playing) {
+            *lit = *on;
         }
         w.sandbox = snap.sandbox.is_some();
         w.broadcast = st.broadcast.lock().unwrap().is_some();
@@ -523,13 +725,15 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
             rt.lights = lights.clone();
         }
         let leds = rt.midi_leds();
+        let reports = rt.hid_lights();
         if n.is_multiple_of(300) {
             rt.osc_sent.clear();
         }
         let feedback = osc_to.map(|to| (to, rt.osc_feedback(to, &info)));
-        (effects, changed.then_some(lights), leds, feedback)
+        (effects, changed.then_some(lights), leds, reports, feedback)
     };
     st.midi.send(&leds);
+    st.hid.send(&reports);
     // The clock goes with what the audience hears (in the sandbox, not the
     // rehearsal): how loud each deck is, as the engine has it (fader,
     // crossfader side and curve).
@@ -725,36 +929,50 @@ pub fn midi_maps_get(state: State<AppState>) -> Vec<MidiMap> {
     state.control.lock().unwrap().midi_maps.clone()
 }
 
-fn check_midi(maps: &[MidiMap]) -> CmdResult<()> {
-    for (i, m) in maps.iter().enumerate() {
-        let name = if m.label.trim().is_empty() { format!("Строка {}", i + 1) } else { format!("«{}»", m.label.trim()) };
-        if m.channel > 15 || m.number > 127 {
-            return Err(format!("{name}: канал 1…16, номер 0…127"));
-        }
-        if m.deck.is_some_and(|d| d >= UI_DECKS) {
-            return Err(format!("{name}: нет такой деки"));
-        }
-        check_script(&name, &m.script)?;
+/// A row as messages about it call it.
+fn row_name(i: usize, label: &str) -> String {
+    if label.trim().is_empty() {
+        format!("Строка {}", i + 1)
+    } else {
+        format!("«{}»", label.trim())
     }
-    Ok(())
+}
+
+fn check_map(name: &str, m: &MidiMap) -> CmdResult<()> {
+    if m.channel > 15 || m.number > 127 {
+        return Err(format!("{name}: канал 1…16, номер 0…127"));
+    }
+    if m.kind == midi::Kind::Cc14 && m.number > 31 {
+        return Err(format!("{name}: у 14-битного фейдера номер 0…31"));
+    }
+    if m.deck.is_some_and(|d| d >= UI_DECKS) {
+        return Err(format!("{name}: нет такой деки"));
+    }
+    if let Some(l) = &m.light {
+        if l.channel.is_some_and(|c| c > 15) || l.on > 127 || l.off > 127 {
+            return Err(format!("{name}: у подсветки канал 1…16, значения 0…127"));
+        }
+        if [&l.color, &l.idle].into_iter().flatten().any(|c| crate::cues::rgb(c).is_none()) {
+            return Err(format!("{name}: цвет подсветки — вида #rrggbb"));
+        }
+    }
+    check_script(name, &m.script)
+}
+
+fn check_midi(maps: &[MidiMap]) -> CmdResult<()> {
+    maps.iter().enumerate().try_for_each(|(i, m)| check_map(&row_name(i, &m.label), m))
 }
 
 #[tauri::command]
-pub fn midi_maps_set(app: AppHandle, state: State<AppState>, maps: Vec<MidiMap>) -> CmdResult<()> {
+pub fn midi_maps_set(app: AppHandle, maps: Vec<MidiMap>) -> CmdResult<()> {
     check_midi(&maps)?;
-    let b = serde_json::to_vec_pretty(&MidiStored { maps: maps.clone() }).map_err(|e| e.to_string())?;
-    std::fs::write(state.paths.data.join(MIDI_FILE), b).map_err(|e| format!("Не удалось сохранить: {e}"))?;
-    let effects = {
-        let mut rt = state.control.lock().unwrap();
+    rebuild(&app, |rt, _| {
         // Rows moved: let go of what the old ones held.
         let effects = rt.release_all("midi:");
         rt.midi_maps = maps;
-        rt.faders.clear();
-        rt.midi_leds_reset();
-        effects
-    };
-    apply(&app, effects);
-    Ok(())
+        rt.faders.retain(|id, _| !id.starts_with("midi:"));
+        (effects, true)
+    })
 }
 
 // ---------------------------------------------------- MIDI clock, OSC --
@@ -847,19 +1065,27 @@ mod tests {
             label: String::new(),
             takeover: true,
             led: true,
+            light: None,
         }
+    }
+
+    /// With `maps` for a device named "Pult" that is plugged in.
+    fn pult(maps: Vec<MidiMap>) -> Runtime {
+        let mut rt = Runtime::new(default_keymap(), default_pads());
+        rt.midi_maps = maps;
+        rt.rebuild(&[midi::Device { name: "Pult".into(), output: true }]);
+        rt
     }
 
     #[test]
     fn a_controller() {
         use midi::{decode, Kind, Mode};
-        let mut rt = Runtime::new(default_keymap(), default_pads());
-        rt.midi_maps = vec![
+        let mut rt = pult(vec![
             map(Kind::Note, 11, Mode::Button, "play"),
             map(Kind::Note, 12, Mode::Button, "cue"),
             map(Kind::Cc, 7, Mode::Fader, "volume"),
             map(Kind::Cc, 8, Mode::Twos, "browse"),
-        ];
+        ]);
         rt.world.decks[0].loaded = true;
         let msg = |b: &[u8]| decode(b).unwrap();
         use crate::commands::DeckAction as D;
@@ -875,10 +1101,10 @@ mod tests {
         assert_eq!(rt.midi_in("Pult", &msg(&[0xB0, 8, 127])), [Effect::Ui(run::Ui::Browse { by: -1 })]);
         // Lights: play is off, then on; only changes are sent.
         let leds = rt.midi_leds();
-        assert!(leds.contains(&("Pult".to_string(), [0x90, 11, 0])));
+        assert!(leds.contains(&("Pult".to_string(), vec![0x90, 11, 0])));
         assert!(rt.midi_leds().is_empty());
         rt.world.decks[0].playing = true;
-        assert_eq!(rt.midi_leds(), [("Pult".to_string(), [0x90, 11, 127])]);
+        assert_eq!(rt.midi_leds(), [("Pult".to_string(), vec![0x90, 11, 127])]);
         rt.midi_leds_reset();
         assert!(!rt.midi_leds().is_empty());
         check_midi(&rt.midi_maps).unwrap();
@@ -926,8 +1152,7 @@ mod tests {
     #[test]
     fn a_pad_plays_a_scratch_while_it_is_held() {
         use midi::{decode, Kind, Mode};
-        let mut rt = Runtime::new(default_keymap(), default_pads());
-        rt.midi_maps = vec![map(Kind::Note, 20, Mode::Button, "scratch 1"), map(Kind::Note, 21, Mode::Button, "scratch 2")];
+        let mut rt = pult(vec![map(Kind::Note, 20, Mode::Button, "scratch 1"), map(Kind::Note, 21, Mode::Button, "scratch 2")]);
         let msg = |b: &[u8]| decode(b).unwrap();
         let pad = |pad, down| Effect::Scratch(run::ScratchAction::Pad { deck: 0, pad, down });
         assert_eq!(rt.midi_in("Pult", &msg(&[0x90, 20, 127])), [pad(0, true)]);
@@ -940,10 +1165,103 @@ mod tests {
         let scratch = dj_engine::ScratchSnapshot { id: 1, beat: Some(0.5), position: 3.0, rate: -1.0, over: false };
         rt.world.decks[0] = view(&DeckSnapshot { loaded: true, scratch: Some(scratch), beat_hold: true, ..Default::default() });
         assert!(rt.world.decks[0].beat_hold && !rt.world.decks[0].no_reverse);
-        assert_eq!(rt.midi_leds(), [("Pult".to_string(), [0x90, 21, 127])]);
+        assert_eq!(rt.midi_leds(), [("Pult".to_string(), vec![0x90, 21, 127])]);
         // A key held when the window loses the focus.
         rt.press("key:KeyP", "scratch 8", 1, Input::Press);
         assert_eq!(rt.release_all("key:"), [Effect::Scratch(run::ScratchAction::Pad { deck: 1, pad: 7, down: false })]);
+    }
+
+    #[test]
+    fn a_layout_shows_how_things_stand_at_once() {
+        let mut rt = Runtime::new(default_keymap(), default_pads());
+        let to: std::net::SocketAddr = "127.0.0.1:9001".parse().unwrap();
+        let info = [osc::DeckInfo::default(), osc::DeckInfo::default()];
+        let first = rt.osc_feedback(to, &info);
+        // Nothing on it was touched, and yet all that can be shown is sent.
+        for c in tosc::addresses().iter().filter_map(|a| osc::command(a, &[])).filter(|c| c.feedback.is_some()) {
+            assert!(rt.osc_seen.iter().any(|s| s.id == c.id), "{}", c.id);
+        }
+        assert!(rt.osc_seen.len() <= OSC_SEEN);
+        assert!(tosc::addresses().is_empty() || first.iter().any(|(a, v)| a == "/dj/a/volume" && *v == rosc::OscType::Float(1.0)), "{first:?}");
+        let n = rt.osc_seen.len();
+        assert!(rt.osc_feedback(to, &info).is_empty(), "only changes");
+        rt.osc_feedback("127.0.0.1:9100".parse().unwrap(), &info);
+        assert_eq!(rt.osc_seen.len(), n, "each address once");
+    }
+
+    #[test]
+    fn stored_mappings() {
+        let dir = std::env::temp_dir().join(format!("djmode-midi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As older versions wrote it, with a row of a newer one.
+        let old = r#"{"maps":[{"device":"Pult","kind":"laser","channel":0,"mode":"button","script":"play"},
+            {"device":"Pult","kind":"note","channel":0,"number":5,"mode":"button","script":"play","deck":0}]}"#;
+        std::fs::write(dir.join(MIDI_FILE), old).unwrap();
+        let mut rt = Runtime::load(&dir);
+        assert_eq!((rt.midi_maps.len(), rt.midi_maps[0].number, rt.midi_maps[0].light.clone()), (1, 5, None));
+        assert!(rt.ready.on.is_empty(), "decided when a device comes");
+        rt.ready.on.insert("ddj-400".into(), false);
+        rt.ready.turns.insert("ddj-400".into(), 720);
+        rt.ready.adopted.insert("ddj-400".into());
+        rt.save_midi(&dir).unwrap();
+        let again = Runtime::load(&dir);
+        assert_eq!(again.midi_maps, rt.midi_maps);
+        assert_eq!((&again.ready.on, &again.ready.turns, &again.ready.adopted), (&rt.ready.on, &rt.ready.turns, &rt.ready.adopted));
+        assert!(!dir.join("midi.json.tmp").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The file is saved when a known controller is plugged in, whatever was
+    /// left out of it: nothing may be gone for good.
+    #[test]
+    fn a_damaged_mapping_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("djmode-midi-bad-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = || std::fs::read_to_string(dir.join("midi.json.bad")).ok();
+        let row = r#"{"device":"Pult","kind":"note","channel":0,"number":5,"mode":"button","script":"play","deck":0}"#;
+        let load = |text: &str| {
+            std::fs::write(dir.join(MIDI_FILE), text).unwrap();
+            let mut rt = Runtime::load(&dir);
+            assert!(rt.rebuild(&[midi::Device { name: "DDJ-400".into(), output: true }]).news || rt.ready.on.contains_key("ddj-400"));
+            rt.save_midi(&dir).unwrap();
+            rt
+        };
+        // All that can be read is there, and needs no copy.
+        assert!(load(&format!(r#"{{"maps":[{row}],"ready":{{"ddj-400":false}},"turns":{{"ddj-400":720}},"adopted":["ddj-400"],"later":1}}"#)).midi_maps.len() == 1);
+        assert_eq!(bad(), None);
+        // A word of another type costs itself, not the rows.
+        let odd = format!(r#"{{"maps":[{row},{{"kind":"laser"}}],"ready":{{"ddj-400":false,"x":"yes"}},"turns":7,"adopted":["a",1]}}"#);
+        let rt = load(&odd);
+        assert_eq!((rt.midi_maps.len(), rt.ready.on.get("ddj-400"), rt.ready.on.get("x")), (1, Some(&false), None));
+        assert!(rt.ready.turns.is_empty() && rt.ready.adopted.iter().eq(["a"]));
+        assert_eq!(bad().as_deref(), Some(odd.as_str()));
+        // Cut short.
+        let cut = format!(r#"{{"maps":[{row},"#);
+        assert!(load(&cut).midi_maps.is_empty());
+        assert_eq!(bad(), Some(cut.clone()));
+        // An empty file has nothing worth more than that copy; nor has a good one.
+        load("");
+        load(&format!(r#"{{"maps":[{row}]}}"#));
+        assert_eq!(bad(), Some(cut));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_rows_for_one_button() {
+        use midi::{Kind, Light, Mode};
+        let mut rt = pult(vec![map(Kind::Note, 1, Mode::Button, "play"), map(Kind::Note, 1, Mode::Button, "sync")]);
+        rt.world.decks[0].playing = true;
+        assert_eq!(rt.midi_leds(), [("Pult".to_string(), vec![0x90, 1, 127])], "the first has the light");
+        assert!(rt.midi_leds().is_empty(), "and it does not blink");
+        // What a row may say about its light.
+        let lit = |l: Light| check_midi(&[MidiMap { light: Some(l), ..map(Kind::Note, 1, Mode::Button, "play") }]);
+        assert!(lit(Light { channel: Some(6), on: 1, color: Some("#ff0000".into()), ..Light::default() }).is_ok());
+        assert!(lit(Light { channel: Some(16), ..Light::default() }).is_err());
+        assert!(lit(Light { off: 128, ..Light::default() }).is_err());
+        assert!(lit(Light { idle: Some("red".into()), ..Light::default() }).is_err());
+        assert!(check_midi(&[map(Kind::Cc14, 31, Mode::Fader, "volume")]).is_ok());
+        assert!(check_midi(&[map(Kind::Cc14, 32, Mode::Fader, "volume")]).is_err());
     }
 
     #[test]

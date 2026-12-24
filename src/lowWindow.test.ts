@@ -166,19 +166,21 @@ function rows(template: string, space: number, size: Size): number[] {
   return out;
 }
 
-type Look = { layout: "simple" | "normal" | "live"; four: boolean };
+type Look = { layout: "simple" | "normal" | "live"; four: boolean; /** The common wave is on. */ rhythm?: boolean };
 
 const made = new Map<string, ReturnType<typeof make>>();
 function parts(look: Look, gridEditor: boolean) {
-  const key = `${look.layout} ${look.four} ${gridEditor}`;
+  const key = `${look.layout} ${look.four} ${!!look.rhythm} ${gridEditor}`;
   const p = made.get(key) ?? make(look, gridEditor);
   made.set(key, p);
   return p;
 }
 
-function make({ layout, four }: Look, gridEditor: boolean) {
+function make({ layout, four, rhythm }: Look, gridEditor: boolean) {
   const el = (parent: El | null, classes: string, more: Partial<El> = {}): El => ({ parent, classes: classes.split(" "), ...more });
-  const app = el(null, "app", { attrs: { "data-layout": layout }, inside: four ? [".decks.four", ".decks", ".sampler"] : [".decks", ".sampler"] });
+  const waves = rhythm ? [".wave-strip.with-rhythm", ...(four ? [".wave-strip.four.with-rhythm"] : [])] : [];
+  const app = el(null, "app", { attrs: { "data-layout": layout }, inside: [...(four ? [".decks.four"] : []), ".decks", ".sampler", ...waves] });
+  const strip = el(app, `wave-strip${four ? " four" : ""}${rhythm ? " with-rhythm" : ""}`);
   const decks = el(app, four ? "decks four" : "decks");
   const deck = el(decks, "deck deck-left", { attrs: { "data-deck": "0" }, inside: gridEditor ? [".grid-editor"] : [] });
   const controls = el(el(deck, "deck-body"), "deck-controls");
@@ -187,6 +189,9 @@ function make({ layout, four }: Look, gridEditor: boolean) {
   const editor = el(controls, "grid-editor");
   return {
     app,
+    strip,
+    common: el(strip, "rw-row"),
+    wave: el(strip, "wave-row"),
     decks,
     deck,
     controls,
@@ -243,19 +248,21 @@ function deckNeeds(look: Look, gridEditor: boolean, size: Size): number {
   return edges + head + times + body + fx + stems + n(p.big, "height") + (areas.length - 1) * gap;
 }
 
-const LOOKS: Look[] = [
+const PLAIN: Look[] = [
   { layout: "simple", four: false },
   { layout: "normal", four: false },
   { layout: "live", four: false },
   { layout: "normal", four: true },
   { layout: "live", four: true },
 ];
-const nameOf = (l: Look, s: Size) => `${l.layout}, ${l.four ? 4 : 2} decks, ${s.w}x${s.h}`;
+const LOOKS: Look[] = PLAIN.flatMap((l) => [l, { ...l, rhythm: true }]);
+const nameOf = (l: Look, s: Size) => `${l.layout}, ${l.four ? 4 : 2} decks${l.rhythm ? ", common wave" : ""}, ${s.w}x${s.h}`;
 
 function windowRows(look: Look, size: Size): number[] {
   const { app } = parts(look, false);
   const space = size.h - num(app, "padding", size) - num(app, "padding", size, 2) - 3 * num(app, "gap", size);
-  const out = rows(style(app, "grid-template-rows", size)!, space, size);
+  const template = style(app, "grid-template-rows", size)!.replace(/var\((--[\w-]+), ([^)]+)\)/g, (_, name, otherwise) => style(app, name, size) ?? otherwise);
+  const out = rows(template, space, size);
   assert.ok(out.reduce((a, b) => a + b, 0) <= space + 0.5, `${nameOf(look, size)}: ${out.map(Math.round)} is more than ${space}`);
   return out;
 }
@@ -301,6 +308,42 @@ test("low windows leave fingers something to hit", () => {
       for (const [name, height] of targets) assert.ok(height >= 22, `${nameOf(look, size)}: ${name} ${height}px`);
     }
   }
+});
+
+test("the common wave takes no height from two decks", () => {
+  for (const look of PLAIN.filter((l) => !l.four)) for (const size of sizes) assert.equal(windowRows({ ...look, rhythm: true }, size)[2], windowRows(look, size)[2], nameOf(look, size));
+});
+
+test("the waves are tall enough to be read, or make way for the common one", () => {
+  // What the strip has inside decides: `@container waves (max-height: …)`.
+  const hides = (four: boolean) => {
+    const rule = new RegExp(`@container waves \\(max-height: (\\d+)px\\) \\{\\s*${four ? "\\.wave-strip\\.four\\.with-rhythm" : "\\.wave-strip\\.with-rhythm"} > \\.wave-row \\{\\s*display: none`).exec(css);
+    assert.ok(rule, "a rule for it");
+    return Number(rule[1]);
+  };
+  const seen = new Set<string>();
+  for (const plain of PLAIN) {
+    const look = { ...plain, rhythm: true };
+    const p = parts(look, false);
+    const limit = hides(look.four);
+    for (const size of sizes) {
+      assert.match(style(p.strip, "container", size)!, /^waves \/ size$/);
+      const inside = windowRows(look, size)[1] - 2 * num(p.strip, "padding", size);
+      const gap = num(p.strip, "gap", size);
+      const alone = inside <= limit;
+      const count = alone ? 0 : look.four ? 4 : 2;
+      const grow = (el: El) => Number(style(el, "flex-grow", size) ?? split(style(el, "flex", size)!, / /)[0]);
+      const [common, each] = [grow(p.common), grow(p.wave)];
+      // «flex: 1 1 0»: shares of all there is but the gaps.
+      const share = (inside - count * gap) / (common + count * each);
+      const [head] = split(style(p.common, "grid-template-rows", size)!, / /).map((v) => (v.endsWith("px") ? px(v, size) : 0));
+      const canvas = share * common - head - num(p.common, "gap", size);
+      assert.ok(canvas >= 32, `${nameOf(look, size)}: ${canvas} for the common wave`);
+      if (count) assert.ok(share * each >= (look.four ? 18 : 24), `${nameOf(look, size)}: ${share * each} for a deck's`);
+      seen.add(`${look.four} ${alone}`);
+    }
+  }
+  assert.equal(seen.size, 4, "both ways, with two decks and with four");
 });
 
 test("«Обычный» at its usual size is as ever", () => {

@@ -19,7 +19,7 @@ type CmdResult<T> = Result<T, String>;
 /// Heard this long, a track counts as played.
 const PLAYED_SECS: f64 = 45.0;
 /// A channel this far down (fader × crossfader) is not heard.
-const HEARD_GAIN: f32 = 0.05;
+pub(crate) const HEARD_GAIN: f32 = 0.05;
 /// Loaded this long and never played: into the Sidelist when it leaves.
 const SIDELIST_SECS: f64 = 10.0;
 /// "Already played" means within this long.

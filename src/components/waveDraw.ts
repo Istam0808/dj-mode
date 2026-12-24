@@ -3,6 +3,7 @@
 
 import { pal } from "../lib/palette.ts";
 import type { CueLabel, TrackStructure } from "../lib/types.ts";
+import { parseLrc, type LrcLine } from "../video/lrc.ts";
 
 /** Text on a colour the user or the data chose: the same in every theme,
  * as those colours are. */
@@ -91,6 +92,172 @@ export function drawBands(
     ctx.fill(paths[b]);
   }
   ctx.globalAlpha = 1;
+}
+
+/** The loudest bytes of every column: `put(x, tops)` with one per lane, for
+ * the columns the track has. `lanes`: bytes a bin. */
+function eachColumn(data: Uint8Array, lanes: number, x0: number, x1: number, step: number, binAt: (x: number) => number, put: (x: number, tops: number[]) => void) {
+  const bins = Math.floor(data.length / lanes);
+  const tops = Array<number>(lanes).fill(0);
+  for (let x = x0; x < x1; x += step) {
+    const from = Math.floor(binAt(x));
+    const to = Math.max(from + 1, Math.floor(binAt(x + step)));
+    if (to <= 0 || from >= bins) continue;
+    const start = Math.max(0, from) * lanes;
+    const end = Math.min(bins, to) * lanes;
+    for (let lane = 0; lane < lanes; lane++) {
+      let top = 0;
+      for (let k = start + lane; k < end; k += lanes) if (data[k] > top) top = data[k];
+      tops[lane] = top;
+    }
+    put(x, tops);
+  }
+}
+
+/** How tall a level is drawn, by its byte: the curve of drawBands. */
+const TALL = Array.from({ length: 256 }, (_, byte) => Math.pow(byte / 255, 0.8));
+
+const mirrored = (path: Path2D, x: number, mid: number, v: number, step: number) => {
+  if (v > 0.4) path.rect(x, mid - v, step, v * 2);
+};
+
+/** A whole track in one colour: its outline faint, the low band (the kicks)
+ * strong. For decks drawn over each other. */
+export function drawDeckShape(
+  ctx: CanvasRenderingContext2D,
+  data: Uint8Array,
+  x0: number,
+  x1: number,
+  step: number,
+  binAt: (x: number) => number,
+  mid: number,
+  halfH: number,
+  color: string,
+  alpha = 1,
+) {
+  const outline = new Path2D();
+  const low = new Path2D();
+  eachColumn(data, 4, x0, x1, step, binAt, (x, tops) => {
+    mirrored(outline, x, mid, TALL[tops[3]] * halfH, step);
+    mirrored(low, x, mid, TALL[tops[0]] * halfH, step);
+  });
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.35;
+  ctx.fill(outline);
+  ctx.globalAlpha = alpha * 0.85;
+  ctx.fill(low);
+  ctx.globalAlpha = 1;
+}
+
+/** Bytes a bin of a deck's stems: vocal, melody, bass, kick, hihat. */
+const STEMS = 5;
+const KICK = 3;
+/** Below this a part counts as muted. */
+const MUTED = 0.05;
+
+/** The stems of a track by their levels: `muted` draws the parts that are
+ * off, at full height; `heard` the rest by their levels, the kick solid. Two
+ * calls: decks drawn over each other add up only what is heard. */
+export function drawStemShape(
+  ctx: CanvasRenderingContext2D,
+  data: Uint8Array,
+  gains: readonly number[],
+  x0: number,
+  x1: number,
+  step: number,
+  binAt: (x: number) => number,
+  mid: number,
+  halfH: number,
+  layer: "muted" | "heard",
+  color: string,
+  alpha = 1,
+) {
+  const muted = layer === "muted";
+  // How much of each part's height this layer shows; 0: not one of its.
+  const share = Array.from({ length: STEMS }, (_, k) => {
+    const gain = gains[k] ?? 1;
+    return gain < MUTED === muted ? (muted ? 1 : Math.min(1, gain)) : 0;
+  });
+  if (!share.some(Boolean)) return;
+  const parts = new Path2D();
+  const kick = new Path2D();
+  eachColumn(data, STEMS, x0, x1, step, binAt, (x, tops) => {
+    // Round one middle the tallest part covers the others.
+    let most = 0;
+    for (let k = 0; k < STEMS; k++) {
+      const v = TALL[tops[k]] * share[k];
+      if (k === KICK && !muted) mirrored(kick, x, mid, v * halfH, step);
+      else if (v > most) most = v;
+    }
+    mirrored(parts, x, mid, most * halfH, step);
+  });
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * (muted ? 0.5 : 0.4);
+  ctx.fill(parts);
+  if (!muted) {
+    ctx.globalAlpha = alpha;
+    ctx.fill(kick);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** The lines of a song with something in them: an empty one only says when
+ * the one before it ends. */
+export const songLines = (lrc: string): LrcLine[] => parseLrc(lrc).filter((l) => l.text);
+
+const LYRICS_FONT = '600 11px Inter, "Segoe UI", system-ui, sans-serif';
+const LYRICS_H = 13;
+
+/**
+ * The words where they are sung, each line on a tab of the ground: the
+ * current one in `color`, no nearer than `left` to the edge until the next
+ * one pushes it off. `fits` keeps the lines cut to their room (measuring
+ * takes long); empty it when the words change.
+ */
+export function drawLyrics(
+  ctx: CanvasRenderingContext2D,
+  lines: LrcLine[],
+  xAt: (t: number) => number,
+  pos: number,
+  y: number,
+  w: number,
+  color: string,
+  fits: Map<string, Label>,
+  left = 2,
+) {
+  // The first line that has not gone off the left edge.
+  let i = 0;
+  for (let hi = lines.length; i < hi; ) {
+    const m = (i + hi) >> 1;
+    if (xAt(lines[m].end) > 0) hi = m;
+    else i = m + 1;
+  }
+  ctx.font = LYRICS_FONT;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  if (fits.size > 2000) fits.clear();
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    const x = xAt(line.t);
+    if (x > w) return;
+    const next = i + 1 < lines.length ? xAt(lines[i + 1].t) : Infinity;
+    const room = Math.min(next - x - 4, w);
+    if (room < 24) continue;
+    const cells = room >> 3;
+    const key = `${i}:${cells}`;
+    let l = fits.get(key);
+    if (!l) {
+      const text = fitText(ctx, line.text, cells * 8 - 8);
+      fits.set(key, (l = { text, w: ctx.measureText(text).width + 8 }));
+    }
+    const now = line.t <= pos && pos < line.end;
+    const at = now ? Math.max(x, Math.min(left, next - 4 - l.w)) : x;
+    if (at + l.w < 0) continue;
+    ctx.fillStyle = pal.waveBgA[75];
+    ctx.fillRect(at, y, l.w, LYRICS_H);
+    ctx.fillStyle = now ? color : pal.inkA[85];
+    ctx.fillText(l.text, at + 4, y + LYRICS_H / 2 + 0.5);
+  }
 }
 
 /**

@@ -11,7 +11,8 @@
 //! ```
 //!
 //! State goes back to the same addresses (lights 1/0, fader positions), and
-//! to `/dj/a/title`, `artist`, `bpm`, `elapsed`, `remaining`, `progress`.
+//! to `/dj/a/title`, `artist`, `bpm`, `elapsed`, `remaining`, `progress`
+//! (`bpm_text` and `time_text`: the tempo and what is left as text).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -167,6 +168,15 @@ pub struct DeckInfo {
     pub playing: bool,
 }
 
+/// Time left as a label shows it: "-02:31" ("" without a track).
+fn time_text(i: &DeckInfo) -> String {
+    if i.duration <= 0.0 {
+        return String::new();
+    }
+    let left = (i.duration - i.position).max(0.0).ceil() as u64;
+    format!("-{:02}:{:02}", left / 60, left % 60)
+}
+
 /// The fixed part of the feedback, per deck ("a", "b").
 pub fn info_messages(decks: &[DeckInfo]) -> Vec<(String, OscType)> {
     let mut out = Vec::new();
@@ -181,6 +191,8 @@ pub fn info_messages(decks: &[DeckInfo]) -> Vec<(String, OscType)> {
         let progress = if i.duration > 0.0 { (i.position / i.duration).clamp(0.0, 1.0) } else { 0.0 };
         out.push((format!("{p}/progress"), OscType::Float(((progress * 1000.0).round() / 1000.0) as f32)));
         out.push((format!("{p}/playing"), OscType::Float(if i.playing { 1.0 } else { 0.0 })));
+        out.push((format!("{p}/bpm_text"), OscType::String(if i.bpm > 0.0 { format!("{:.1}", i.bpm) } else { String::new() })));
+        out.push((format!("{p}/time_text"), OscType::String(time_text(i))));
     }
     out
 }
@@ -378,6 +390,13 @@ mod tests {
         assert_eq!(get("/dj/a/remaining"), Some(f(90.0)));
         assert_eq!(get("/dj/a/progress"), Some(f(0.25)));
         assert_eq!(get("/dj/a/playing"), Some(f(1.0)));
+        // The same as text, for labels that cannot put a number in shape.
+        assert_eq!(get("/dj/a/bpm_text"), Some(OscType::String("124.0".into())));
+        assert_eq!(get("/dj/a/time_text"), Some(OscType::String("-01:30".into())));
+        let none = info_messages(&[DeckInfo::default()]);
+        for k in ["bpm_text", "time_text"] {
+            assert!(none.contains(&(format!("/dj/a/{k}"), OscType::String(String::new()))), "{k}: nothing without a track");
+        }
     }
 
     #[test]

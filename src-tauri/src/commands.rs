@@ -816,6 +816,15 @@ pub fn deck_waveform(state: State<AppState>, deck: usize, track_id: u64) -> CmdR
     }
 }
 
+/// Envelopes of the deck's stems: a byte for each part (vocal, melody,
+/// bass, kick, hi-hat) per waveform bin.
+#[tauri::command]
+pub fn deck_stem_wave(state: State<AppState>, deck: usize, track_id: u64) -> CmdResult<Response> {
+    check_deck(deck)?;
+    let wave = state.decks.lock().unwrap()[deck].stem_bytes(track_id);
+    wave.map(|w| Response::new(w.to_vec())).ok_or_else(|| "stems not ready".into())
+}
+
 // -------------------------------------------------------------- library --
 
 #[tauri::command]

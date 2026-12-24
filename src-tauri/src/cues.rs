@@ -91,6 +91,30 @@ pub struct Label {
 /// Longest name kept, in characters.
 pub const LABEL_CHARS: usize = 32;
 
+/// The pads' own colours (`HOT_CUE_COLORS` of the window's `waveDraw.ts`).
+pub const PAD_COLORS: [[u8; 3]; HOT_CUES] = [
+    [0xff, 0x4d, 0x5e],
+    [0xff, 0x9f, 0x2e],
+    [0xff, 0xd2, 0x3d],
+    [0x3e, 0xe0, 0x8f],
+    [0x35, 0xc8, 0xff],
+    [0x6f, 0x7b, 0xff],
+    [0xb0, 0x6b, 0xff],
+    [0xff, 0x5b, 0xd1],
+];
+
+/// "#rrggbb" as bytes.
+pub fn rgb(color: &str) -> Option<[u8; 3]> {
+    let hex = color.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The colours a deck's hot cues are shown in, by pad.
+pub fn colors(labels: &[Label]) -> [[u8; 3]; HOT_CUES] {
+    std::array::from_fn(|i| labels.get(i).and_then(|l| rgb(l.color.as_deref()?)).unwrap_or(PAD_COLORS[i]))
+}
+
 impl Label {
     pub fn is_empty(&self) -> bool {
         self.name.is_empty() && self.color.is_none()
@@ -327,6 +351,24 @@ pub fn from_snapshot(d: &DeckSnapshot) -> CueSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_of_the_pads() {
+        assert_eq!(rgb("#ff9f2E"), Some([255, 159, 46]));
+        for bad in ["", "ff9f2e", "#ff9f2", "#ff9f2e0", "#ff9f2g", "#+f9f2e", "#фыв"] {
+            assert_eq!(rgb(bad), None, "{bad}");
+        }
+        // The same as on the screen.
+        let window = include_str!("../../src/components/waveDraw.ts");
+        let list = window.split_once("HOT_CUE_COLORS = [").and_then(|(_, rest)| rest.split_once(']')).unwrap().0;
+        let shown: Vec<_> = list.split('"').filter_map(rgb).collect();
+        assert_eq!(shown, PAD_COLORS);
+        let mut labels = vec![Label::default(); 3];
+        labels[1].color = Some("#010203".into());
+        labels[2].color = Some("red".into());
+        let c = colors(&labels);
+        assert_eq!((c[0], c[1], c[2], c[7]), (PAD_COLORS[0], [1, 2, 3], PAD_COLORS[2], PAD_COLORS[7]));
+    }
 
     #[test]
     fn round_trip() {

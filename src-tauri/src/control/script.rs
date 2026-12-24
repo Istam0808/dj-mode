@@ -205,6 +205,8 @@ pub static VERBS: &[Verb] = &[
     level("key", -12.0, 12.0, 1.0, false, DECK, "Тональность в полутонах: key 0 — сброс, key +1"),
     v("jog", Sig::OptNum, DECK, "Джог-колесо (энкодер): со «touch» — скретч, без — подгонка; число — шагов на оборот (512)"),
     v("touch", Sig::Bare, DECK, "Касание джога, пока держишь (в режиме винила — скретч)"),
+    v("phrase_sync", Sig::Bare, DECK, "Фраза: встать в ту же 8-тактовую фразу, что другая играющая дека"),
+    v("link_tracks", Sig::Switch, DECK, "Связать трек деки с треком на деке напротив — в «Подборе» он будет первым; повторно — убрать связь (link_tracks on / off)"),
     v("hotcue", Sig::Index(dj_engine::HOT_CUES), LOOPS, "Хот-кью N: вызвать или поставить; держать в Slip — временно"),
     v("hotcue_delete", Sig::Index(dj_engine::HOT_CUES), LOOPS, "Удалить хот-кью N"),
     v("loop", Sig::Beats, LOOPS, "Луп на N долей (без числа — размер деки); повторно — выключить"),
@@ -271,6 +273,7 @@ pub static VERBS: &[Verb] = &[
     g("schedule", Sig::Switch, AUTO, "Расписание событий: запустить / остановить (schedule on / off)"),
     Verb { name: "video_crossfader", sig: Sig::Level, range: (0.0, 100.0), per: 100.0, global: true, group: VIDEO, help: "Видеокроссфейдер 0 (левая сторона)…100 (правая), в режиме «вручную»" },
     g("clock", Sig::Words(&["start", "stop"]), SYNC, "MIDI Clock: clock start — Start с ближайшего такта ведущей деки, clock stop — Stop"),
+    v("timecode_mode", Sig::Words(&["relative", "smart", "absolute", "next"]), SYNC, "Таймкод: relative — только скорость, smart — игла переносит трек, absolute — трек всегда под иглой, next — по кругу"),
     g("shift", Sig::Bare, VARS, "Shift, пока держишь (условие: if shift then …)"),
     g("hold", Sig::VarOnly, VARS, "Переменная = 1, пока держишь: hold x"),
     g("set", Sig::VarNum, VARS, "Задать переменную: set x 2"),
@@ -474,7 +477,13 @@ struct Parser {
     toks: Vec<(usize, Tok)>,
     pos: usize,
     end: usize,
+    /// How many brackets, `if`s and `not`s deep it is.
+    depth: usize,
 }
+
+/// Deeper than anybody writes, and far from the end of the stack: scripts
+/// also come from files and over the network.
+const MAX_DEPTH: usize = 64;
 
 const KEYWORDS: &[&str] = &["if", "then", "else", "and", "or", "not", "to"];
 
@@ -519,7 +528,21 @@ impl Parser {
         Ok(if list.len() == 1 { list.pop().unwrap() } else { Stmt::Seq(list) })
     }
 
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, ScriptError>) -> Result<T, ScriptError> {
+        if self.depth >= MAX_DEPTH {
+            return err(self.at(), "Слишком много вложенных скобок и условий");
+        }
+        self.depth += 1;
+        let out = read(self);
+        self.depth -= 1;
+        out
+    }
+
     fn stmt(&mut self) -> Result<Stmt, ScriptError> {
+        self.nested(Self::one_stmt)
+    }
+
+    fn one_stmt(&mut self) -> Result<Stmt, ScriptError> {
         if self.is_word("if") {
             self.pos += 1;
             let cond = self.cond()?;
@@ -597,8 +620,12 @@ impl Parser {
     fn args(&mut self, verb: &'static Verb, at: usize) -> Result<Vec<Arg>, ScriptError> {
         let raw = self.raw_args()?;
         let name = verb.name;
-        // "play sync": a forgotten ";".
-        let listed = |w: &str| matches!(verb.sig, Sig::Words(ws) if ws.contains(&w)) || (name == "pad" && w == "shift");
+        // "play sync": a forgotten ";". (`toggle` is an action, too.)
+        let listed = |w: &str| match verb.sig {
+            Sig::Words(ws) => ws.contains(&w),
+            Sig::Switch | Sig::IndexSwitch(_) | Sig::WordSwitch(_) | Sig::Stem => w == "toggle",
+            _ => name == "pad" && w == "shift",
+        };
         if let Some((p, Arg::Word(w))) = raw.iter().find(|(_, a)| matches!(a, Arg::Word(w) if self::verb(w).is_some() && !listed(w))) {
             return err(*p, format!("Не хватает «;» перед «{w}»"));
         }
@@ -764,6 +791,10 @@ impl Parser {
     }
 
     fn neg(&mut self) -> Result<Cond, ScriptError> {
+        self.nested(Self::one_cond)
+    }
+
+    fn one_cond(&mut self) -> Result<Cond, ScriptError> {
         if self.is_word("not") {
             self.pos += 1;
             return Ok(Cond::Not(Box::new(self.neg()?)));
@@ -826,7 +857,7 @@ pub fn parse(src: &str) -> Result<Stmt, ScriptError> {
         return err(0, "Пустой скрипт");
     }
     let end = src.chars().count();
-    let mut p = Parser { toks, pos: 0, end };
+    let mut p = Parser { toks, pos: 0, end, depth: 0 };
     let s = p.seq()?;
     match p.peek() {
         None => Ok(s),
@@ -979,6 +1010,45 @@ mod tests {
         assert!(parse("layout live").is_ok());
         assert_eq!(e("layout foo").message, "У «layout» можно: simple, normal, live, next");
         assert!(e("layout").message.contains("нужно одно из"));
+    }
+
+    #[test]
+    fn every_switch_takes_its_three_words() {
+        for v in VERBS {
+            let before = match v.sig {
+                Sig::Switch => String::new(),
+                Sig::IndexSwitch(_) => "1 ".into(),
+                Sig::WordSwitch(words) => format!("{} ", words[0]),
+                Sig::Stem => format!("{} ", STEM_NAMES[0]),
+                _ => continue,
+            };
+            for word in ["on", "off", "toggle"] {
+                let src = format!("{} {before}{word}", v.name);
+                let s = parse(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+                assert_eq!(call(&s).args.last(), Some(&Arg::Word(word.into())), "{src}");
+            }
+        }
+        // It is still an action of its own.
+        assert!(matches!(parse("link_tracks toggle; toggle x").unwrap(), Stmt::Seq(l) if l.len() == 2));
+        assert_eq!(parse("pause toggle x").unwrap_err().message, "Не хватает «;» перед «toggle»");
+    }
+
+    /// A script from a file or the network must not bring the app down.
+    #[test]
+    fn a_script_is_only_so_deep() {
+        let deep = |open: &str, inside: &str, close: &str, n: usize| parse(&format!("{}{inside}{}", open.repeat(n), close.repeat(n)));
+        let too_deep = |r: Result<Stmt, ScriptError>| assert!(r.unwrap_err().message.contains("вложенных"));
+        for n in [MAX_DEPTH, 200_000] {
+            too_deep(deep("(", "play", ")", n));
+            too_deep(deep("if shift then ", "play", "", n));
+            too_deep(deep("if shift then play else ", "play", "", n));
+            too_deep(parse(&format!("if {}shift then play", "not ".repeat(n))));
+            too_deep(parse(&format!("if {}shift{} then play", "(".repeat(n), ")".repeat(n))));
+        }
+        assert!(deep("(", "play", ")", 30).is_ok());
+        assert!(deep("if shift then play else ", "play", "", 30).is_ok());
+        // One after another is not deep.
+        assert!(parse(&"(play); if not shift then sync; ".repeat(500)).is_ok());
     }
 
     #[test]

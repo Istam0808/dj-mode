@@ -10,7 +10,10 @@ import { askPlans, mixLength, planText, retryOnline, setPicksSetting, unwantOnli
 import { heardBpm, KEY_MATCH, scoreGrade, shiftLabel } from "../lib/suggest";
 import { mixLine, whyText } from "../lib/mixTiming";
 import { useMix } from "../lib/mixwatch";
-import type { DownloadTools, Mood, Picks, WebTrack } from "../lib/types";
+import { timesLabel } from "../lib/linkText";
+import { useTrackLinks } from "../lib/trackLinks";
+import type { DownloadTools, Mood, Picks, TrackLinks, WebTrack } from "../lib/types";
+import { LinkToggle } from "./DeckLinks";
 
 const fail = (e: unknown) => useStore.getState().notify(String(e));
 
@@ -93,6 +96,8 @@ export function SuggestPanel({ deck }: { deck: number }) {
   const playing = useStore(useShallow((s) => s.status?.decks.map((d) => !!d?.playing) ?? []));
   const plans = usePlans(deck);
   const [picks, setPicks] = useState<Picks | null>(null);
+  const [heard, setHeard] = useState<{ path: string; near: TrackLinks["near"] } | null>(null);
+  const epoch = useTrackLinks((s) => s.epoch);
   const [tools, setTools] = useState<DownloadTools | null>(null);
   const [sounds, setSounds] = useState(0);
 
@@ -114,7 +119,7 @@ export function SuggestPanel({ deck }: { deck: number }) {
   }, []);
 
   // Picks from the library; asked again (a moment later) when the deck,
-  // its tempo or key, the mood or the library change.
+  // its tempo or key, the mood, the links or the library change.
   useEffect(() => {
     if (!path) {
       setPicks(null);
@@ -128,7 +133,18 @@ export function SuggestPanel({ deck }: { deck: number }) {
       alive = false;
       clearTimeout(t);
     };
-  }, [path, bpm, camelot, mood, exclude, library, sounds]);
+  }, [path, bpm, camelot, mood, exclude, library, sounds, epoch]);
+
+  // What played near this track in past sets and is not linked yet.
+  useEffect(() => {
+    if (!path) return;
+    let alive = true;
+    api.trackLinks(path).then((l) => alive && setHeard({ path, near: l?.near ?? [] }), fail);
+    return () => {
+      alive = false;
+    };
+  }, [path, epoch]);
+  const near = heard && heard.path === path ? heard.near : [];
 
   // The catalogue, worked out in the background (picks.ts): this panel
   // wants this deck's answer while it is open.
@@ -300,12 +316,13 @@ export function SuggestPanel({ deck }: { deck: number }) {
               {picks.picks.map((p) => {
                 const t = p.track;
                 const plan = plans?.[t.path];
+                const why = [...p.why.slice(0, 3), ...p.warn];
                 return (
                   <div
                     key={t.path}
-                    className="sg-row"
+                    className="sg-row tl-row"
                     onDoubleClick={() => loadElsewhere(deck, t.path)}
-                    title={`${t.path}${plan ? `\n${planText(plan, deck, false)}` : ""}\nДвойной щелчок — на свободную деку`}
+                    title={`${t.path}${why.length ? `\n${why.join(", ")}` : ""}${plan ? `\n${planText(plan, deck, false)}` : ""}\nДвойной щелчок — на свободную деку`}
                   >
                     <span className={`sg-score ${scoreGrade(p.score)}`} title="Насколько подходит, из 100">
                       {p.score}
@@ -321,7 +338,7 @@ export function SuggestPanel({ deck }: { deck: number }) {
                     <span className={`sg-num ${p.key ? "match" : ""}`} title={p.key ? KEY_MATCH[p.key] : ""}>
                       {t.camelot ?? t.key ?? ""}
                     </span>
-                    <span className="sg-num" title="Энергия, 1–10">
+                    <span className="sg-num sg-energy" title="Энергия, 1–10">
                       {p.energy != null ? Math.round(p.energy) : ""}
                     </span>
                     <span className="sg-mix">
@@ -355,11 +372,45 @@ export function SuggestPanel({ deck }: { deck: number }) {
                         </span>
                       ))}
                     </span>
-                    <span className="c-load">{loadButtons(t.path)}</span>
+                    <span className="c-load">
+                      <LinkToggle from={meta.path} to={t.path} linked={!!p.link} />
+                      {loadButtons(t.path)}
+                    </span>
                   </div>
                 );
               })}
             </div>
+          )}
+
+          {near.length > 0 && (
+            <>
+              <div className="sg-head">
+                <span>Звучали рядом</span>
+                <span className="hint">в прошлых сетах: до 5 треков до и после</span>
+              </div>
+              <div className="sg-list">
+                {near.map(({ track: t, times }) => (
+                  <div
+                    key={t.path}
+                    className="sg-row tl-near"
+                    onDoubleClick={() => loadElsewhere(deck, t.path)}
+                    title={`${t.path}\nДвойной щелчок — на свободную деку`}
+                  >
+                    <span className="sg-name">
+                      <b>{t.title}</b>
+                      <span>{t.artist}</span>
+                    </span>
+                    <span className="sg-num">{t.bpm ? formatBpm(t.bpm) : ""}</span>
+                    <span className="sg-num">{t.camelot ?? t.key ?? ""}</span>
+                    <span className="tl-times">{timesLabel(times)}</span>
+                    <span className="c-load">
+                      <LinkToggle from={meta.path} to={t.path} linked={false} />
+                      {loadButtons(t.path)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
 
           <div className="sg-head">

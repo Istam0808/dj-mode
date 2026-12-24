@@ -93,7 +93,18 @@ const MIGRATIONS: &[&str] = &[
         high    REAL NOT NULL,
         density REAL NOT NULL
     );",
+    // 6: tracks the DJ linked: `b` goes well after `a`.
+    "CREATE TABLE track_links (
+        a     TEXT NOT NULL,
+        b     TEXT NOT NULL,
+        added INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (a, b)
+    ) WITHOUT ROWID;
+    CREATE INDEX track_links_b ON track_links(b);",
 ];
+
+/// Plays further apart than this (seconds) are not of one mix.
+const SET_GAP: i64 = 1800;
 
 /// The longest singer's name kept.
 pub const SINGER_CHARS: usize = 40;
@@ -677,6 +688,76 @@ impl Db {
         })
         .unwrap_or_default()
     }
+
+    /// Tracks within `reach` plays of `path` in the same set, and in how
+    /// many of its plays, most often first (then the latest).
+    pub fn played_near(&self, path: &str, reach: usize) -> Vec<(String, u32)> {
+        let plays: Vec<(String, i64)> = self
+            .run("played near", |c| {
+                c.prepare("SELECT path, played FROM history ORDER BY played, id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            })
+            .unwrap_or_default();
+        // How often, and the last time (as a place in the history).
+        let mut near: HashMap<&str, (u32, usize)> = HashMap::new();
+        let mut from = 0;
+        for set in plays.chunk_by(|x, y| y.1 - x.1 <= SET_GAP) {
+            for i in (0..set.len()).filter(|&i| set[i].0 == path) {
+                let lo = i.saturating_sub(reach);
+                let around = &set[lo..set.len().min(i + reach + 1)];
+                let mut seen = HashSet::from([path]);
+                // From the latest, so that a track played twice here has
+                // its last play noted.
+                for (k, (p, _)) in around.iter().enumerate().rev() {
+                    if seen.insert(p) {
+                        let e = near.entry(p).or_default();
+                        *e = (e.0 + 1, e.1.max(from + lo + k));
+                    }
+                }
+            }
+            from += set.len();
+        }
+        let mut out: Vec<_> = near.into_iter().collect();
+        out.sort_by_key(|&(_, (times, last))| std::cmp::Reverse((times, last)));
+        out.into_iter().map(|(p, (times, _))| (p.to_string(), times)).collect()
+    }
+
+    // ----------------------------------------------------------- links --
+
+    /// `b` tracks go well after `a`. Returns how many links are new.
+    /// (Files gone from the library keep theirs: the folder may come back.)
+    pub fn link_tracks(&self, a: &str, b: &[String], when: u64) -> usize {
+        self.run("link tracks", |c| {
+            let tx = c.transaction()?;
+            let mut n = 0;
+            {
+                let mut ins = tx.prepare("INSERT OR IGNORE INTO track_links (a, b, added) VALUES (?1, ?2, ?3)")?;
+                for b in b.iter().filter(|b| *b != a) {
+                    n += ins.execute(params![a, b, when])?;
+                }
+            }
+            tx.commit()?;
+            Ok(n)
+        })
+        .unwrap_or(0)
+    }
+
+    /// Forget the link, whichever way it points. True if there was one.
+    pub fn unlink_tracks(&self, a: &str, b: &str) -> bool {
+        self.run("unlink tracks", |c| c.execute("DELETE FROM track_links WHERE (a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)", [a, b])).is_some_and(|n| n > 0)
+    }
+
+    /// Linked after `path`, and linked before it (without those in the
+    /// first), newest first.
+    pub fn links_of(&self, path: &str) -> (Vec<String>, Vec<String>) {
+        self.run("links", |c| {
+            let list = |sql: &str| c.prepare(sql)?.query_map([path], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>();
+            let direct = list("SELECT b FROM track_links WHERE a = ?1 ORDER BY added DESC, b")?;
+            let mut backward = list("SELECT a FROM track_links WHERE b = ?1 ORDER BY added DESC, a")?;
+            backward.retain(|p| !direct.contains(p));
+            Ok((direct, backward))
+        })
+        .unwrap_or_default()
+    }
 }
 
 /// How tracks sound (for transition picks).
@@ -1057,6 +1138,81 @@ pub(crate) mod tests {
         db.set_sound("/m/a.mp3", &s);
         assert_eq!(db.sounds().get("/m/a.mp3"), Some(&s));
         assert_eq!(db.without_sound(), ["/m/b.mp3"]);
+    }
+
+    #[test]
+    fn links_point_one_way_and_are_forgotten_both_ways() {
+        let db = memory();
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(db.link_tracks("/a", &p(&["/b", "/a", "/c", "/b"]), 10), 2, "not to itself, and once");
+        assert_eq!(db.link_tracks("/a", &p(&["/b", "/d"]), 20), 1);
+        assert_eq!(db.link_tracks("/a", &p(&["/b"]), 30), 0, "linked already");
+        db.link_tracks("/e", &p(&["/a"]), 40);
+        db.link_tracks("/b", &p(&["/a"]), 50);
+        assert_eq!(db.links_of("/a"), (p(&["/d", "/b", "/c"]), p(&["/e"])), "newest first; both ways counts as after");
+        assert_eq!(db.links_of("/b"), (p(&["/a"]), p(&[])));
+        assert_eq!(db.links_of("/c"), (p(&[]), p(&["/a"])));
+        assert_eq!(db.links_of("/none"), (vec![], vec![]));
+
+        assert!(db.unlink_tracks("/a", "/b"));
+        assert_eq!(db.links_of("/b"), (vec![], vec![]), "both rows are gone");
+        assert!(db.unlink_tracks("/c", "/a"), "from its other end too");
+        assert_eq!(db.links_of("/a"), (p(&["/d"]), p(&["/e"])));
+        assert!(!db.unlink_tracks("/a", "/b"));
+
+        // A folder taken out and put back finds its links.
+        db.merge_folder("/m", &[track("/m/x.mp3", "/m"), track("/m/y.mp3", "/m")]);
+        db.link_tracks("/m/x.mp3", &p(&["/m/y.mp3"]), 60);
+        db.remove_folder("/m");
+        assert!(db.track("/m/y.mp3").is_none());
+        assert_eq!(db.links_of("/m/x.mp3").0, ["/m/y.mp3"]);
+    }
+
+    #[test]
+    fn what_played_near_in_past_sets() {
+        let db = memory();
+        let t = 1_800_000_000;
+        let near = |db: &Db, path: &str, reach| db.played_near(path, reach);
+        let play = |from: u64, set: &[&str]| {
+            for (i, p) in set.iter().enumerate() {
+                db.log_play(p, t + from + i as u64 * 300, 0);
+            }
+        };
+        play(0, &["/1", "/2", "/x", "/3", "/4"]);
+        assert_eq!(near(&db, "/x", 1), [("/3".to_string(), 1), ("/2".to_string(), 1)], "one either side, the latest first");
+        assert_eq!(near(&db, "/x", 5).len(), 4, "never itself, and no further than the set");
+
+        // Another day: near again, and once each however often it played.
+        play(90_000, &["/3", "/x", "/3", "/5"]);
+        assert_eq!(near(&db, "/x", 1), [("/3".to_string(), 2), ("/2".to_string(), 1)]);
+        // A set in which it played twice counts twice.
+        play(180_000, &["/x", "/5", "/x"]);
+        assert_eq!(near(&db, "/x", 1)[..2], [("/5".to_string(), 2), ("/3".to_string(), 2)]);
+
+        // Half an hour and a second later is another set.
+        db.log_play("/late", t + 180_600 + 1801, 0);
+        assert!(near(&db, "/x", 5).iter().all(|(p, _)| p != "/late"));
+        assert!(near(&db, "/late", 5).is_empty() && near(&db, "/none", 5).is_empty());
+        db.log_play("/x", t + 180_600 + 1801 + 1800, 0);
+        assert!(near(&db, "/x", 5).contains(&("/late".to_string(), 1)));
+    }
+
+    #[test]
+    fn a_library_from_before_the_links_gets_them() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute("INSERT INTO tracks (path, title, rating) VALUES ('/m/a.mp3', 'Kept', 4)", []).unwrap();
+        migrate(&mut conn).unwrap();
+        let version: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        let db = Db { conn: Mutex::new(conn) };
+        let a = db.track("/m/a.mp3").unwrap();
+        assert_eq!((a.title.as_str(), a.rating), ("Kept", 4));
+        assert_eq!(db.link_tracks("/m/a.mp3", &["/m/b.mp3".into()], 1), 1);
+        assert_eq!(db.links_of("/m/a.mp3").0, ["/m/b.mp3"]);
     }
 
     #[test]

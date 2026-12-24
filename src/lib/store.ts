@@ -30,17 +30,20 @@ import type {
   DeckLoadedEvent,
   EngineSnapshot,
   AnalyzeProgress,
+  HidView,
   HistoryDay,
   KaraokeState,
   Library,
   LibraryTrack,
   ListView,
+  ReadyMapping,
   RecordStatus,
   CastStatus,
   RecordStopped,
   SamplerView,
   StemsEvent,
   StemsMode,
+  TimecodeDeck,
   TrackMeta,
   TrackStructure,
 } from "./types";
@@ -314,6 +317,11 @@ interface State {
   /** Decks go out separately to a hardware mixer: the card's outputs, 0 when not. */
   externalMixer: number;
   midiDevices: MidiDevice[];
+  /** Mappings of known controllers, and the HID devices (null: not asked yet). */
+  readyMappings: ReadyMapping[];
+  hid: HidView | null;
+  /** What is on the turntables, as the settings have it. */
+  timecodeDecks: TimecodeDeck[];
   toast: string | null;
   /** A button in the toast. */
   toastAction: ToastAction | null;
@@ -491,6 +499,9 @@ export const useStore = create<State>()((set, get) => ({
   linkCard: null,
   externalMixer: 0,
   midiDevices: [],
+  readyMappings: [],
+  hid: null,
+  timecodeDecks: [],
   keys: [],
   userPads: [],
   padLights: Array.from({ length: DECKS }, () => Array(8).fill(null)),
@@ -633,6 +644,10 @@ function showControlled(list: ControlShown[]) {
   }
   useStore.setState({ ...top, channels, deckUi });
 }
+
+/** Known controllers and HID devices, asked again after a change. */
+export const refreshReady = () => api.controllersReady().then((readyMappings) => useStore.setState({ readyMappings: readyMappings ?? [] }), console.warn);
+export const refreshHid = () => api.hidGet().then((hid) => useStore.setState({ hid }), console.warn);
 
 /** Subscribe to backend events and push initial mixer state. Call once. */
 export async function startBridge() {
@@ -824,6 +839,8 @@ export async function startBridge() {
   // An action from a key, a pad or a controller did not work out: why.
   await listen<string>("control-note", (e) => useStore.getState().notify(e.payload));
   await listen<MidiDevice[]>("midi-devices", (e) => useStore.setState({ midiDevices: e.payload }));
+  await listen("controllers-changed", () => void refreshReady());
+  await listen<HidView>("hid-devices", (e) => useStore.setState({ hid: e.payload }));
   await listen<(boolean | null)[][]>("control-pad-lights", (e) => useStore.setState({ padLights: e.payload }));
   // Automix moves the crossfader and the bass: show it without sending it back.
   await listen<{ crossfader: number | null; bass: [number, number] | null }>("automix-mixer", (e) => {
@@ -852,6 +869,9 @@ export async function startBridge() {
   api.automixGet().then((automix) => useStore.setState({ automix }), console.warn);
   api.karaokeGet().then((karaoke) => useStore.setState({ karaoke }), console.warn);
   api.midiDevices().then((midiDevices) => useStore.setState({ midiDevices }), console.warn);
+  refreshReady();
+  refreshHid();
+  api.timecodeStatus().then((v) => useStore.setState({ timecodeDecks: v?.config.decks ?? [] }), console.warn);
   api.controlsGet().then((c) => useStore.setState({ keys: c.keys, userPads: c.pads, padLights: c.lights }), console.warn);
   api
     .audioStatus()

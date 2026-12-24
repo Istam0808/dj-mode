@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dj_engine::stems::{self, Gains, Job, ALL_ON};
-use dj_engine::DeckCmd;
+use dj_engine::stems::{self, Gains, Job, Stems, ALL_ON};
+use dj_engine::{DeckCmd, Engine};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -51,6 +51,16 @@ pub fn stop(slot: &mut DeckSlot) {
 pub fn cancel(slot: &mut DeckSlot) {
     stop(slot);
     slot.stems = None;
+    slot.stem_wave = None;
+}
+
+/// The parts of the deck's track are here: for the engine, and their
+/// envelopes for drawing. Every way parts get on a deck goes through here,
+/// so the picture is of the parts that sound.
+fn give(e: &Engine, deck: usize, slot: &mut DeckSlot, parts: &Arc<Stems>, wave: &Arc<Vec<u8>>) {
+    slot.stems = Some(parts.clone());
+    slot.stem_wave = Some(wave.clone());
+    e.deck(deck, DeckCmd::SetStems(parts.clone()));
 }
 
 pub fn mode(app: &AppHandle) -> Mode {
@@ -141,6 +151,8 @@ pub fn split(app: &AppHandle, deck: usize, generation: u64) {
         }
         work.join().ok().flatten()
     });
+    // (Some 40 million steps for a song: before the decks are held.)
+    let parts = parts.map(|p| (Arc::new(p.envelopes(&track)), Arc::new(p)));
     drop(track);
     let mut decks = st.decks.lock().unwrap();
     let slot = &mut decks[deck];
@@ -156,13 +168,11 @@ pub fn split(app: &AppHandle, deck: usize, generation: u64) {
     }
     slot.stems_job = None;
     match parts {
-        Some(p) => {
+        Some((wave, p)) => {
             log::info!("deck {deck}: stems ready ({} MB)", p.bytes() >> 20);
-            let p = Arc::new(p);
             let mut to = Some(deck);
             while let Some(d) = to {
-                decks[d].stems = Some(p.clone());
-                st.engine.deck(d, DeckCmd::SetStems(p.clone()));
+                give(&st.engine, d, &mut decks[d], &p, &wave);
                 emit(app, d, id, "ready", 1.0);
                 to = copy_of(id, &decks);
             }
@@ -285,6 +295,27 @@ mod tests {
         assert_eq!(copy_of(7, &[track(7, false, true), track(7, true, false)]), None, "it has them");
         assert_eq!(copy_of(0, &[DeckSlot::default()]), None, "an empty deck");
         assert_eq!([track(7, true, false), track(7, false, true), track(7, false, false), DeckSlot::default()].each_ref().map(state_of), ["ready", "working", "none", "none"]);
+    }
+
+    #[test]
+    fn the_envelopes_come_and_go_with_the_parts() {
+        let track = Arc::new(dj_engine::Track::new(48000, vec![0.5; 4800]));
+        let parts = Arc::new(stems::separate(&track, 1, &Job::default()).unwrap());
+        let wave = Arc::new(parts.envelopes(&track));
+        let e = Engine::new();
+        let mut slot = DeckSlot { track_id: track.id, track: Some(track.clone()), ..DeckSlot::default() };
+        e.deck(1, DeckCmd::Load(track.clone()));
+        assert_eq!(slot.stem_bytes(track.id), None, "not split yet");
+        give(&e, 1, &mut slot, &parts, &wave);
+        e.render_offline(48000, &mut [0.0; 256]);
+        assert!(e.snapshot().decks[1].stems && slot.stems.is_some());
+        assert_eq!(slot.stem_bytes(track.id), Some(wave.clone()));
+        assert_eq!(wave.len(), stems::STEMS * 2400usize.div_ceil(320));
+        assert_eq!(slot.stem_bytes(track.id + 1), None, "asked for the track before");
+        // A copy of the deck has them too; a new track does not.
+        assert!(slot.clone().stem_bytes(track.id).is_some());
+        cancel(&mut slot);
+        assert!(slot.stems.is_none() && slot.stem_bytes(track.id).is_none());
     }
 
     #[test]

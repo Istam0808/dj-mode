@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
+import { openHid } from "../lib/controllersInfo";
 import { fileStamp, formatBytes, formatClock, formatDuration, formatTime } from "../lib/format";
 import { inUse, shows } from "../lib/look";
 import { useSchedule } from "../lib/schedule";
@@ -203,7 +205,7 @@ export function TopBar() {
   const layout = useStore((s) => s.look.layout);
   const sandbox = useStore((s) => shows(s.look.layout, "sandbox", inUse.sandbox(s.status)));
   const cast = useStore((s) => shows(s.look.layout, "cast", inUse.cast(s.cast)));
-  const midi = useStore((s) => shows(s.look.layout, "midi", inUse.midi(s.midiDevices)));
+  const midi = useStore((s) => shows(s.look.layout, "midi", inUse.midi(s.midiDevices) || inUse.midi(openHid(s.hid))));
   const decks = useStore((s) => shows(s.look.layout, "decks", inUse.decks(s.fourDecks)));
   const schedule = useSchedule((s) => shows(layout, "schedule", inUse.schedule(s.view)));
   return (
@@ -249,14 +251,14 @@ export function TopBar() {
   );
 }
 
-/** Opens the controllers window; lit while a MIDI device is connected. */
+/** Opens the controllers window; lit while a controller is connected. */
 function MidiButton() {
-  const devices = useStore((s) => s.midiDevices);
-  const names = devices.map((d) => d.name).join(", ");
+  const devices = useStore(useShallow((s) => [...s.midiDevices, ...openHid(s.hid)].map((d) => d.name)));
+  const names = devices.join(", ");
   return (
     <button
       className={`midi-btn ${devices.length ? "on" : ""}`}
-      title={devices.length ? `MIDI: ${names}` : "MIDI-контроллеры (не подключены)"}
+      title={devices.length ? `Контроллеры: ${names}` : "Контроллеры MIDI и HID (не подключены)"}
       onClick={() => useStore.setState({ midiOpen: true })}
     >
       MIDI{devices.length > 1 ? ` ×${devices.length}` : ""}

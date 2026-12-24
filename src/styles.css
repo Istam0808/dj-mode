@@ -42,11 +42,12 @@ button:disabled {
 /* Top bar, waves, decks, library with sampler. A deck does not get lower than
    what is on it: first the library gives way, then the waves (102px still
    shows the names of the parts). From 775px down everything on the decks is a
-   little lower: "low windows" in layouts.css. */
+   little lower: "low windows" in layouts.css. --rhythm: how much taller the
+   waves get for the common one, where there is room. */
 .app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 40px minmax(102px, 148px) 440px minmax(170px, 1fr);
+  grid-template-rows: 40px minmax(102px, calc(148px + var(--rhythm, 0px))) 440px minmax(170px, 1fr);
   height: 100vh;
   gap: 6px;
   padding: 0 6px 6px;
@@ -157,6 +158,7 @@ button:disabled {
 /* -------------------------------------------------------- waveforms --- */
 
 .wave-strip {
+  position: relative;
   display: grid;
   grid-template-rows: 1fr 1fr;
   gap: 4px;
@@ -194,6 +196,187 @@ canvas.vu {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* The common wave, over those of the decks. In a low window it takes its
+   height from them: the strip does not push the decks down. */
+.app:has(.wave-strip.with-rhythm) {
+  --rhythm: 44px;
+}
+
+.app:has(.wave-strip.four.with-rhythm) {
+  --rhythm: 64px;
+}
+
+.wave-strip.with-rhythm {
+  display: flex;
+  flex-direction: column;
+  container: waves / size;
+}
+
+.wave-strip.with-rhythm > .rw-row {
+  flex: 2.1 1 0;
+}
+
+.wave-strip.four.with-rhythm > .rw-row {
+  flex-grow: 2.8;
+}
+
+.wave-strip.with-rhythm > .wave-row {
+  flex: 1 1 0;
+}
+
+/* No height for all of them: it stands in for the decks' own. What is
+   marked there is on the overviews of the decks too. */
+@container waves (max-height: 109px) {
+  .wave-strip.with-rhythm > .wave-row {
+    display: none;
+  }
+}
+
+@container waves (max-height: 139px) {
+  .wave-strip.four.with-rhythm > .wave-row {
+    display: none;
+  }
+}
+
+.rw-row {
+  display: grid;
+  grid-template-rows: 18px minmax(0, 1fr);
+  gap: 2px;
+  min-height: 0;
+}
+
+/* The right end is under the switches (.wave-tools). */
+.rw-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding-right: 128px;
+}
+
+.rw-canvas {
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 5px;
+}
+
+.rw-beats {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 0 2px;
+}
+
+.rw-beats i {
+  width: 14px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.rw-beats[data-beat="0"] i:nth-child(1) {
+  background: var(--ink);
+}
+
+.rw-beats[data-beat="1"] i:nth-child(2),
+.rw-beats[data-beat="2"] i:nth-child(3),
+.rw-beats[data-beat="3"] i:nth-child(4) {
+  background: var(--muted);
+}
+
+.rw-phrase {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rw-phrase:hover {
+  border-color: var(--deck);
+  color: var(--text);
+}
+
+.rw-phrase b {
+  color: var(--deck);
+}
+
+/* Runs together with the leader's. */
+.rw-phrase[data-state="same"] {
+  border-color: var(--green);
+}
+
+/* Eight bars, cut out of one: filled up to --bar. */
+.rw-cells {
+  width: 63px;
+  height: 8px;
+  background: linear-gradient(to right, var(--deck) calc(var(--bar, 0) * 8px), var(--raised) 0);
+  -webkit-mask-image: repeating-linear-gradient(to right, #000 0 7px, transparent 7px 8px);
+  mask-image: repeating-linear-gradient(to right, #000 0 7px, transparent 7px 8px);
+}
+
+.rw-phrase.guess .rw-cells {
+  opacity: 0.45;
+}
+
+.rw-bar {
+  min-width: 20px;
+  text-align: right;
+  font-family: var(--font-num);
+}
+
+.rw-modes {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.rw-modes .chip,
+.wave-tools .chip {
+  height: 18px;
+  padding: 0 8px;
+}
+
+.rw-zoom {
+  flex: 0 1 90px;
+  min-width: 50px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--muted);
+}
+
+/* What the waves show. Quiet over a wave until the pointer comes. */
+.wave-tools {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  opacity: 0.4;
+}
+
+.wave-strip:hover .wave-tools,
+.wave-tools:focus-within,
+.wave-strip.with-rhythm .wave-tools {
+  opacity: 1;
+}
+
+.wave-tools .chip {
+  background: var(--wave-bg);
+}
+
+.wave-tools .chip.on {
+  background: color-mix(in srgb, var(--green) 14%, var(--wave-bg));
 }
 
 /* ------------------------------------------------------------- decks --- */
@@ -3754,6 +3937,277 @@ button.danger {
   font-size: 13px;
 }
 
+/* The colour a pad shines in. */
+.pad-light {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: none;
+}
+
+/* Ready mappings: the line under a device, then the list of them all. */
+.midi-device:has(.ready-line) {
+  display: inline-grid;
+  grid-template-columns: auto auto 1fr;
+  padding: 6px 12px;
+  border-radius: 10px;
+}
+
+.ready-line {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.modal .ready-line label.check {
+  gap: 6px;
+  color: var(--muted);
+}
+
+.ready-list {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* While the list of them is open, the own rows keep some height. */
+.midi-rows:has(+ .ready-list[open]) {
+  flex: none;
+  max-height: 32vh;
+}
+
+.ready-list summary {
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ready-list summary span {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.ready-list > p {
+  margin: 0;
+  padding: 0 10px 8px;
+}
+
+.ready-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ready-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ready-head b {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.ready-head .small:not(.danger) {
+  color: var(--text);
+}
+
+.ready-state {
+  margin-right: auto;
+}
+
+.ready-state.on {
+  color: var(--green);
+}
+
+.ready-about button.link,
+.ready-turn button.link {
+  align-self: auto;
+}
+
+.ready-turn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.ready-note {
+  margin: 0;
+}
+
+.ready-rows {
+  max-height: 34vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.ready-rows table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ready-rows td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.ready-rows td:first-child {
+  color: var(--text);
+}
+
+.ready-rows code {
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
+.ready-color {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.midi-toolbar:has(.ready-export) {
+  flex-wrap: wrap;
+}
+
+.ready-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-basis: 100%;
+}
+
+.ready-export .text-input {
+  flex: 1;
+  max-width: 320px;
+}
+
+.ready-export select {
+  max-width: 260px;
+}
+
+.turn-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--green);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.turn-meter b {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* HID controllers */
+.hid-about {
+  margin: 0;
+}
+
+.hid-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hid-devices p {
+  margin: 0;
+}
+
+.hid-device {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.hid-device .dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+
+.hid-device .dot.on {
+  background: var(--green);
+  box-shadow: 0 0 6px var(--green);
+}
+
+.modal .hid-device small {
+  color: var(--muted);
+}
+
+.hid-device .check > small {
+  margin-left: auto;
+}
+
+.hid-device .ready-line {
+  padding-left: 24px;
+}
+
+/* There is much above them: the window scrolls rather than the rows go flat. */
+.hid-rows {
+  flex: none;
+  max-height: 44vh;
+}
+
+.hid-files {
+  margin-left: auto;
+}
+
+.hid-monitor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--slot);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.hid-bytes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 2px;
+  font-family: var(--font-num);
+}
+
+.hid-byte {
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+
+.hid-byte.changed {
+  background: var(--green);
+  color: var(--on-accent);
+}
+
 /* Tabs of a modal */
 .modal-tabs {
   display: flex;
@@ -3890,6 +4344,25 @@ button.danger {
   white-space: nowrap;
 }
 
+.touch-osc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.touch-osc p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.touch-osc code {
+  color: var(--text);
+  font-family: var(--font-num);
+  font-size: 11px;
+}
+
 /* External mixer: the program's faders do not reach the outputs */
 .mixer.external .channel-fader,
 .mixer.external .crossfader-row,
@@ -3911,11 +4384,83 @@ button.danger {
 }
 
 /* Timecode vinyl */
+.timecode-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timecode-deck + .timecode-deck {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
 .timecode-row {
   display: grid;
-  grid-template-columns: 14px 104px 1fr 52px 96px auto;
+  grid-template-columns: 14px 104px 1fr 52px 150px;
   gap: 6px;
   align-items: center;
+}
+
+.timecode-row2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 20px;
+}
+
+.modal .timecode-row2 label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.modal .timecode-row2 select:disabled {
+  opacity: 0.5;
+}
+
+.timecode-learning {
+  color: var(--green);
+}
+
+/* What the modes do, a line each. */
+.timecode-modes {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.timecode-modes > div {
+  display: contents;
+}
+
+.timecode-modes dt {
+  color: var(--text);
+}
+
+.timecode-modes dd {
+  margin: 0;
+}
+
+.timecode-signal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.timecode-signal p {
+  margin: 0;
+}
+
+.timecode-place {
+  min-height: 1.2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .timecode-row select {
@@ -3961,13 +4506,20 @@ button.danger {
 }
 
 .dvs-badge {
+  max-width: 100%;
   padding: 1px 5px;
   border: 1px solid var(--line);
   border-radius: 4px;
+  background: none;
   color: var(--dim);
   font-size: 10px;
+  line-height: 1.2;
   font-weight: 700;
   letter-spacing: 0.04em;
+}
+
+.dvs-badge:hover {
+  border-color: var(--dim);
 }
 
 .dvs-badge.on {
@@ -4002,7 +4554,7 @@ button.danger {
 
 /* 586px is what two compact decks, one over the other, hold. */
 .app:has(.decks.four) {
-  grid-template-rows: 40px clamp(96px, calc(100vh - 806px), 120px) minmax(586px, 1fr) minmax(130px, 19vh);
+  grid-template-rows: 40px clamp(96px, calc(100vh - 806px), calc(120px + var(--rhythm, 0px))) minmax(586px, 1fr) minmax(130px, 19vh);
 }
 
 .wave-strip.four {
@@ -7348,9 +7900,16 @@ html.video-window #root {
 /* ---- mix timing: decks ---- */
 
 .deck-times .mx-phrase {
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
+}
+
+.deck-times .mx-phrase:hover {
+  color: var(--text);
 }
 
 /* No structure (or not loaded): no empty gap in the row. */
@@ -8282,4 +8841,168 @@ button.scr-letter:hover {
 
 .podcast-window small {
   color: var(--muted);
+}
+
+/* ---- track links ---- */
+.tl-icon {
+  display: block;
+  flex: none;
+}
+
+/* On the deck: quiet until the track has links. */
+.tl-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+}
+
+.tl-btn:hover,
+.tl-btn[aria-expanded="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.tl-btn.on {
+  color: var(--deck);
+  background: color-mix(in srgb, var(--deck) 14%, transparent);
+}
+
+.decks.four .tl-btn {
+  width: 22px;
+  height: 22px;
+  margin: 0 -5px;
+}
+
+/* Narrow decks: the title needs the room more. */
+@media (max-width: 1360px) {
+  .tl-btn {
+    width: 22px;
+    height: 22px;
+    margin: 0 -5px;
+  }
+}
+
+/* Room for the other deck's title beside "Связать с треком на деке B". */
+.tl-menu {
+  max-width: 360px;
+}
+
+.tl-menu .ctx-label {
+  flex: 1 0 auto;
+  max-width: 260px;
+}
+
+.tl-menu .ctx-hint {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* While library tracks are dragged: let go here to link, elsewhere on the
+   deck to load. */
+.deck-head {
+  position: relative;
+}
+
+.tl-drop {
+  position: absolute;
+  z-index: 2;
+  inset: 0 0 0 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed var(--deck);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--deck) 12%, var(--panel));
+  color: var(--deck);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tl-drop.over {
+  border-style: solid;
+  background: var(--deck);
+  color: var(--on-accent);
+}
+
+.next-bar.tl-target {
+  outline: 1px dashed var(--dim);
+  outline-offset: -2px;
+}
+
+.next-bar.tl-target.over {
+  outline: 1px solid var(--green);
+  color: var(--green);
+}
+
+.next-bar.tl-target.over .next-label {
+  color: var(--text);
+}
+
+.next-chip .tl-icon {
+  width: 12px;
+  height: 12px;
+  color: var(--green);
+}
+
+/* The picks: a switch before the load buttons. */
+.sg-row.tl-row {
+  grid-template-columns: 34px minmax(110px, 2.2fr) 70px 40px 26px 170px minmax(100px, 2fr) auto;
+}
+
+.sg-row.tl-near {
+  grid-template-columns: minmax(110px, 1fr) 70px 40px 60px auto;
+}
+
+/* A narrow panel: what a pick is like is in its tooltip, so that the switch
+   and the load buttons stay in sight. */
+.sg-body {
+  container: picks / inline-size;
+}
+
+@container picks (max-width: 730px) {
+  .sg-row.tl-row {
+    grid-template-columns: 34px minmax(84px, 1fr) 54px 34px 152px auto;
+  }
+
+  .tl-row > .sg-energy,
+  .tl-row > .sg-why {
+    display: none;
+  }
+}
+
+.tl-times {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tl-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--dim);
+}
+
+.tl-toggle:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.tl-toggle.on {
+  color: var(--green);
 }

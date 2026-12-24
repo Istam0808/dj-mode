@@ -13,8 +13,8 @@ export interface MenuItem {
   hint?: string;
 }
 
-/** A right-click menu at (x, y), kept inside the window. */
-export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+/** A right-click menu at (x, y), kept inside the window. `className`: for its look, submenus included. */
+export function ContextMenu({ x, y, items, className, onClose }: { x: number; y: number; items: MenuItem[]; className?: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -37,19 +37,21 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     };
   }, [onClose]);
 
-  return <MenuList ref={ref} x={x} y={y} items={items} onClose={onClose} />;
+  return <MenuList ref={ref} x={x} y={y} items={items} className={className} onClose={onClose} />;
 }
 
 function MenuList({
   x,
   y,
   items,
+  className = "",
   onClose,
   ref,
 }: {
   x: number;
   y: number;
   items: MenuItem[];
+  className?: string;
   onClose: () => void;
   ref?: React.Ref<HTMLDivElement>;
 }) {
@@ -74,7 +76,7 @@ function MenuList({
         if (typeof ref === "function") ref(el);
         else if (ref) (ref as React.RefObject<HTMLDivElement | null>).current = el;
       }}
-      className="ctx-menu"
+      className={`ctx-menu ${className}`}
       style={pos}
       onContextMenu={(e) => e.preventDefault()}
     >

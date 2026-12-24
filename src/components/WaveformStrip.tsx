@@ -1,9 +1,14 @@
-import { useRef } from "react";
-import { beatAt, timeOf, type Grid } from "../lib/grid";
+import { useEffect, useRef } from "react";
+import { beatAt, timeOf } from "../lib/grid";
 import { useCanvas } from "../lib/hooks";
 import { pal } from "../lib/palette";
+import { waveAxis, waveGrid } from "../lib/rhythm";
 import { DECK_COLORS, DECK_NAMES, live, livePosition, liveSlipPosition, shownDecks, useStore } from "../lib/store";
-import { drawBands, drawFlag, drawSections, fitText, FLAG_FONT, hotCueColor, hotCueName, label, ON_DATA, type Label } from "./waveDraw";
+import { restoreZoom, setWaveView, useWaveView, wheelZoom } from "../lib/waveView";
+import { useVideo } from "../video/feed";
+import { RhythmWave } from "./RhythmWave";
+import { lyricsOf } from "./waveLyrics";
+import { drawBands, drawFlag, drawLyrics, drawSections, fitText, FLAG_FONT, hotCueColor, hotCueName, label, ON_DATA, type Label } from "./waveDraw";
 import { formatTime } from "../lib/format";
 import { mixLine, partLabel } from "../lib/mixTiming";
 import { useMix } from "../lib/mixwatch";
@@ -13,6 +18,8 @@ const PARTS: Part[] = ["intro", "main", "break", "drop", "outro"];
 /** Section names, measured once. */
 const PART_LABELS = Object.fromEntries(PARTS.map((p) => [p, label(partLabel(p))])) as Record<Part, Label>;
 const DROP = label("ДРОП");
+/** Where the deck's letter ends. */
+const TAG_W = 32;
 const SMALL_FONT = "600 9px Inter, \"Segoe UI\", system-ui, sans-serif";
 
 /** Texts the mix plan and the structure put on a wave, made when they
@@ -41,7 +48,6 @@ function ScrollingWave({ deck }: { deck: number }) {
     ctx.fillRect(0, 0, w, h);
 
     const mid = h / 2;
-    const center = Math.round(w / 2);
 
     if (!info.waveform || !snap?.loaded || snap.trackId !== info.trackId) {
       ctx.fillStyle = pal.inkA[25];
@@ -49,18 +55,15 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const msg = info.loading ? "Загрузка…" : info.analyzing ? "Анализ трека…" : "";
-      ctx.fillText(msg, center, mid);
+      ctx.fillText(msg, Math.round(w / 2), mid);
       ctx.fillStyle = color;
-      ctx.fillRect(center - 1, 0, 2, h);
+      ctx.fillRect(Math.round(w / 2) - 1, 0, 2, h);
       return;
     }
 
     const pos = livePosition(deck, now);
     // Show real time across the width, so synced decks line up visually.
-    const visible = st.waveZoom * (1 + snap.tempo);
-    const pps = w / visible;
-    const tAt = (x: number) => pos + (x - center) / pps;
-    const xAt = (t: number) => center + (t - pos) * pps;
+    const { center, tAt, xAt } = waveAxis(pos, snap.tempo, w, st.waveZoom);
 
     // Loop region.
     if (snap.loop) {
@@ -70,11 +73,9 @@ function ScrollingWave({ deck }: { deck: number }) {
       ctx.fillRect(a, 0, b - a, h);
     }
 
-    // Beat grid: thin lines for beats, brighter for bar starts. The
-    // snapshot has the grid where the playhead is; a floating grid is drawn
-    // from its anchors, so lines further off are right too.
+    // Beat grid: thin lines for beats, brighter for bar starts.
     const floating = info.bpm != null && info.anchors.length >= 2;
-    const grid: Grid | null = floating ? { bpm: info.bpm!, firstBeat: info.firstBeat, anchors: info.anchors } : snap.bpm ? { bpm: snap.bpm, firstBeat: snap.firstBeat } : null;
+    const grid = waveGrid(info, snap);
     if (grid) {
       const b0 = Math.ceil(beatAt(grid, tAt(0)));
       const b1 = Math.floor(beatAt(grid, tAt(w)));
@@ -165,6 +166,12 @@ function ScrollingWave({ deck }: { deck: number }) {
     ctx.fillStyle = pal.waveBgA[45];
     ctx.fillRect(0, 0, center, h);
 
+    // The words: under the flags and over the names of the parts. In a low
+    // wave that is where the kicks are, so there they go to the edge, and a
+    // flag may lie over them.
+    const words = h >= 36 && useWaveView.getState().lyrics ? lyricsOf(deck, info.trackId) : null;
+    if (words) drawLyrics(ctx, words.lines, xAt, pos, h < 60 ? 1 : 14, w, color, words.fits, TAG_W);
+
     // Flags stay bright on the played side too.
     if (out && m.out) drawFlag(ctx, m.out, xAt(out.outAt), pal.mix, w, h, true);
     if (into && m.entry) {
@@ -249,25 +256,56 @@ function ScrollingWave({ deck }: { deck: number }) {
   return (
     <div className="wave-row" style={{ "--deck": DECK_COLORS[deck] } as React.CSSProperties}>
       <span className="wave-tag">{DECK_NAMES[deck]}</span>
-      <canvas
-        ref={ref}
-        className="wave-canvas"
-        onWheel={(e) => {
-          const z = useStore.getState().waveZoom * (e.deltaY > 0 ? 1.12 : 1 / 1.12);
-          useStore.setState({ waveZoom: Math.max(2, Math.min(32, z)) });
-        }}
-      />
+      <canvas ref={ref} className="wave-canvas" />
+    </div>
+  );
+}
+
+/** Why the words of a track do not show on its wave, though it has some. */
+function useUntimed(decks: number[]): string {
+  const deck = useVideo((v) => {
+    for (const d of decks) {
+      const m = v.media[d];
+      if (m?.lyrics && lyricsOf(d, m.trackId)?.lines.length === 0) return d;
+    }
+    return null;
+  });
+  return deck == null ? "" : `. Дека ${DECK_NAMES[deck]}: у текста нет времени строк — его можно расставить в «Текст песни…»`;
+}
+
+/** What the waves show: quiet until the pointer comes, or while on. */
+function WaveTools({ decks }: { decks: number[] }) {
+  const { rhythm, lyrics } = useWaveView();
+  const untimed = useUntimed(decks);
+  return (
+    <div className="wave-tools">
+      <button
+        className={`chip ${rhythm ? "on" : ""}`}
+        aria-pressed={rhythm}
+        title="Общая волна: треки играющих дек друг на друге — видно, как совпадают бочки"
+        onClick={() => setWaveView({ rhythm: !rhythm })}
+      >
+        Общая
+      </button>
+      <button className={`chip ${lyrics ? "on" : ""}`} aria-pressed={lyrics} title={`Текст песни на волне${untimed}`} onClick={() => setWaveView({ lyrics: !lyrics })}>
+        Текст
+      </button>
     </div>
   );
 }
 
 export function WaveformStrip() {
   const four = useStore((s) => s.fourDecks);
+  const rhythm = useWaveView((s) => s.rhythm);
+  const decks = shownDecks(four);
+  useEffect(restoreZoom, []);
   return (
-    <div className={`wave-strip ${four ? "four" : ""}`} title="Колесо мыши — масштаб">
-      {shownDecks(four).map((d) => (
+    <div className={`wave-strip ${four ? "four" : ""} ${rhythm ? "with-rhythm" : ""}`} title="Колесо мыши — масштаб" onWheel={(e) => wheelZoom(e.deltaY)}>
+      {rhythm && <RhythmWave />}
+      {decks.map((d) => (
         <ScrollingWave key={d} deck={d} />
       ))}
+      <WaveTools decks={decks} />
     </div>
   );
 }

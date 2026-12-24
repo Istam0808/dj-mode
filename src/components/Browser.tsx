@@ -20,6 +20,8 @@ import { LibrarySidebar } from "./LibrarySidebar";
 import { SearchLink } from "./LinkCard";
 import { NextBar } from "./NextBar";
 import { parseLink } from "../lib/links";
+import { fileTitle } from "../lib/linkText";
+import { deckTrack, dropOnLink, linkTracks } from "../lib/trackLinks";
 import { barsLabel } from "../lib/mixTiming";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -294,11 +296,13 @@ export function Browser() {
       window.removeEventListener("pointerup", up);
       setDropBefore(null);
       if (dragging) {
+        // Before the drag ends: some places are there only while it lasts.
+        const el = document.elementFromPoint(ev.clientX, ev.clientY);
         useStore.setState({ drag: null });
         const st = useStore.getState();
-        const el = document.elementFromPoint(ev.clientX, ev.clientY);
         if (dropOnSamplerPad(el, t.path)) return;
         if (dropOnBankPad(el, t.path)) return;
+        if (dropOnLink(el, paths)) return;
         const deck = el?.closest("[data-deck]");
         if (deck) {
           st.loadTrack(Number(deck.getAttribute("data-deck")), t.path);
@@ -657,6 +661,25 @@ function playingPath(): string | null {
   return (deck != null && deck >= 0 && s.decks[deck]?.meta?.path) || null;
 }
 
+/** Links the selected tracks after a deck's track. */
+function linkMenu(paths: string[], count: string | undefined): MenuItem {
+  const st = useStore.getState();
+  const loaded = shownDecks(st.fourDecks).flatMap((d) => {
+    const m = st.decks[d].meta;
+    return m && deckTrack(d) ? [{ d, m }] : [];
+  });
+  return {
+    label: "Связать с треком на деке…",
+    hint: count,
+    disabled: !loaded.length,
+    sub: loaded.map(({ d, m }) => ({
+      label: `Дека ${DECK_NAMES[d]}: ${m.title || fileTitle(m.path)}`,
+      disabled: paths.every((p) => p === m.path),
+      onClick: () => linkTracks(m.path, paths),
+    })),
+  };
+}
+
 /** What can be done with the selected tracks (`paths`, in order). In the
  * Automix queue, `from` is the track the one picked is mixed from. */
 function trackMenu(paths: string[], listId: number | null, from?: string | null): MenuItem[] {
@@ -690,6 +713,7 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
           { label: "Играть следующим", hint: count, onClick: () => automixAdd(paths, true) },
         ]),
     { label: "В караоке", hint: count, onClick: () => karaokeAdd(paths) },
+    linkMenu(paths, count),
     {
       label: "В Sidelist",
       hint: count,

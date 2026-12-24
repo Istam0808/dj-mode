@@ -390,12 +390,21 @@ pub fn next(app: &AppHandle) -> CmdResult<()> {
 
 // ------------------------------------------------------------ the decks --
 
-/// Automix, karaoke, the schedule and the sandbox keep their decks.
+/// In «По игле» the track is where the needle is: the place it should start
+/// from, or stood at, would be lost.
+fn not_held(deck: usize, now: Option<&DeckSnapshot>) -> CmdResult<()> {
+    if now.is_some_and(DeckSnapshot::held_by_needle) {
+        return Err(format!("Деку {} ведёт игла: сюда загрузить нельзя", letter(deck)));
+    }
+    Ok(())
+}
+
+/// Automix, karaoke, the schedule, the sandbox and a needle keep their decks.
 fn not_reserved(st: &AppState, deck: usize) -> CmdResult<()> {
     if crate::online::reserved(st, deck) {
         return Err(format!("Дека {} занята (Automix, караоке, расписание или Sandbox)", letter(deck)));
     }
-    Ok(())
+    not_held(deck, st.engine.snapshot().decks.get(deck))
 }
 
 fn playing(deck: usize) -> String {
@@ -403,8 +412,10 @@ fn playing(deck: usize) -> String {
 }
 
 /// A sample's file is open and about to take the deck: refused if the DJ
-/// started the track on it meanwhile. `now`: the deck as the engine has it.
+/// started the track on it meanwhile, or put the needle in charge of it.
+/// `now`: the deck as the engine has it.
 pub fn still_free(deck: usize, slot: &DeckSlot, now: Option<&DeckSnapshot>) -> CmdResult<()> {
+    not_held(deck, now)?;
     let heard = slot.sample.is_none() && now.is_some_and(|d| d.loaded && d.playing && d.track_id == slot.track_id);
     if heard { Err(playing(deck)) } else { Ok(()) }
 }
@@ -743,6 +754,21 @@ mod tests {
         b.load(0, "/m/ahh.wav", 1.0, None, sample(0, LoadPoint::Start, true));
         b.load(0, "/m/fresh.wav", 1.0, None, sample(1, LoadPoint::Start, true));
         assert!(b.run(0.05)[0].playing && b.bank.stash[0].is_some());
+    }
+
+    #[test]
+    fn nothing_goes_on_a_deck_the_needle_holds() {
+        let by_needle = |timecode_mode, timecode_locked| DeckSnapshot { timecode: Some(0.0), timecode_pos: Some(200.0), timecode_mode, timecode_locked, ..DeckSnapshot::default() };
+        use dj_engine::TimecodeMode::*;
+        // Its place counts, not whether it can be read right now.
+        for held in [by_needle(Absolute, true), by_needle(Absolute, false)] {
+            assert_eq!(not_held(0, Some(&held)), Err("Деку A ведёт игла: сюда загрузить нельзя".into()));
+            assert!(still_free(0, &DeckSlot { sample: Some((0, 1)), ..DeckSlot::default() }, Some(&held)).is_err(), "nor when it took hold while the file was opening");
+        }
+        for free in [by_needle(Relative, true), by_needle(Smart, true), DeckSnapshot { timecode_pos: None, ..by_needle(Absolute, false) }, DeckSnapshot::default()] {
+            assert_eq!(not_held(0, Some(&free)), Ok(()), "{free:?}");
+        }
+        assert_eq!(not_held(0, None), Ok(()));
     }
 
     #[test]
