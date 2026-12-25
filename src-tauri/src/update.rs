@@ -2,7 +2,8 @@
 //! release's `latest.json`; a newer version is downloaded in the background
 //! and installed only if its signature matches the key built into the app.
 //! It installs by itself while the decks are empty, else when the DJ says so,
-//! and never while music plays, a mix is recorded or a stream is on air.
+//! and never while music plays, a mix or a video is recorded or a stream is
+//! on air.
 //! Then the app starts again, new.
 
 use std::sync::Mutex;
@@ -98,6 +99,9 @@ fn busy(st: &AppState) -> Option<&'static str> {
     }
     if snap.recording {
         return Some("идёт запись микса");
+    }
+    if st.video_out.on() {
+        return Some("идёт запись видео");
     }
     if st.broadcast.lock().unwrap().is_some() {
         return Some("идёт трансляция");

@@ -5,9 +5,18 @@
 use std::time::Duration;
 
 use dj_engine::{EngineSnapshot, MixerCmd, Routing};
-use tauri::{AppHandle, Manager};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{AppState, UI_DECKS};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// The hall in the left ear, the rehearsal in the right one (headphones
+    /// on outputs of their own).
+    pub split: bool,
+}
 
 fn name(d: usize) -> char {
     (b'A' + d as u8) as char
@@ -98,6 +107,21 @@ pub async fn sandbox_set(app: AppHandle, on: bool) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn sandbox_settings(state: State<AppState>) -> Settings {
+    state.settings.lock().unwrap().sandbox
+}
+
+#[tauri::command]
+pub fn set_sandbox_settings(state: State<AppState>, settings: Settings) {
+    {
+        let mut s = state.settings.lock().unwrap();
+        s.sandbox = settings;
+        crate::settings::save(&state.paths.data, &s);
+    }
+    state.engine.mixer(MixerCmd::SandboxSplit(settings.split));
 }
 
 #[cfg(test)]

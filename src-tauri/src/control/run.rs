@@ -167,6 +167,8 @@ pub struct World {
     pub sandbox: bool,
     /// A live stream is on.
     pub broadcast: bool,
+    /// The picture is being recorded.
+    pub video_record: bool,
     pub video: VideoView,
     pub karaoke: KaraokeView,
     /// The event schedule is running.
@@ -303,6 +305,8 @@ pub enum Ui {
     Sandbox { on: bool },
     /// The live stream on or off, with the saved settings.
     Broadcast { on: bool },
+    /// Recording the picture (the window draws it).
+    VideoRecord { on: bool },
     /// The scratch view by the crossfader (none: the other way round).
     ScratchView { on: Option<bool> },
     /// Effect parameter of the deck's first slot with an effect: `value`
@@ -864,6 +868,7 @@ impl Run<'_> {
             "clock" if press => self.emit(Effect::Clock(args.first().and_then(Arg::word) != Some("stop"))),
             "sandbox" if press => self.emit(Effect::Ui(Ui::Sandbox { on: switch(args, self.w.sandbox) })),
             "broadcast" if press => self.emit(Effect::Ui(Ui::Broadcast { on: switch(args, self.w.broadcast) })),
+            "video_record" if press => self.emit(Effect::Ui(Ui::VideoRecord { on: switch(args, self.w.video_record) })),
             "video" if press => {
                 let on = switch(args, self.w.video.open);
                 self.w.video.open = on;
@@ -1000,6 +1005,7 @@ fn value(w: &World, d: usize, q: &Query, arg: Option<f64>, input: Input, held: O
         "sandbox" => b(w.sandbox),
         "broadcast" => b(w.broadcast),
         "video" => b(w.video.open),
+        "video_record" => b(w.video_record),
         "karaoke" => b(w.karaoke.singing),
         "karaoke_waiting" => b(w.karaoke.waiting > 0),
         "censor" => b(w.karaoke.censor),
@@ -1085,6 +1091,7 @@ pub fn light(w: &World, s: &Stmt, deck: usize) -> Option<bool> {
                 "sandbox" => w.sandbox,
                 "broadcast" => w.broadcast,
                 "video" => w.video.open,
+                "video_record" => w.video_record,
                 "video_fx" => w.video.fx.iter().any(|f| f == word),
                 "karaoke_next" => w.karaoke.waiting > 0,
                 "karaoke_skip" => w.karaoke.singing,

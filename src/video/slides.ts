@@ -69,6 +69,11 @@ export class Slides {
     return !!this.path && (!!this.shown || !!this.kept.get(this.path)?.picture);
   }
 
+  /** There is none yet, but it may still open. */
+  get opening(): boolean {
+    return !!this.path && !this.ready && !this.bad.has(this.path);
+  }
+
   set(view: SlideView | null) {
     this.path = view?.path ?? null;
     const wanted = [view?.path, view?.next].filter((p): p is string => !!p);

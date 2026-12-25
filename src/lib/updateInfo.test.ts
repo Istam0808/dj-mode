@@ -10,10 +10,12 @@ test("download share", () => {
 });
 
 test("the app restarts only when nothing would stop", () => {
-  assert.equal(waitReason({ playing: false, recording: false, live: false }), null);
-  assert.match(waitReason({ playing: true, recording: true, live: false })!, /Играет/);
-  assert.match(waitReason({ playing: false, recording: true, live: false })!, /запись/);
-  assert.match(waitReason({ playing: false, recording: false, live: true })!, /трансляция/);
+  const quiet = { playing: false, recording: false, video: false, live: false };
+  assert.equal(waitReason(quiet), null);
+  assert.match(waitReason({ ...quiet, playing: true, recording: true })!, /Играет/);
+  assert.match(waitReason({ ...quiet, recording: true })!, /запись микса/);
+  assert.match(waitReason({ ...quiet, video: true })!, /запись видео/);
+  assert.match(waitReason({ ...quiet, live: true })!, /трансляция/);
 });
 
 test("what is new: short, without trailers", () => {

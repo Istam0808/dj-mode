@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DeckSnapshot } from "../lib/types.ts";
-import { audioMix, beatPhase, carried, fit, heardDecks, pickSides, syncStep } from "./mixer.ts";
+import { audioMix, beatPhase, carried, fit, glide, heardDecks, pickSides, syncStep } from "./mixer.ts";
 
 const deck = (o: Partial<DeckSnapshot>) => ({ loaded: true, playing: false, outGain: 0, bpm: null, firstBeat: 0, ...o }) as DeckSnapshot;
 const empty = deck({ loaded: false });
@@ -32,6 +32,15 @@ test("the mix follows what is heard", () => {
   b.outGain = 0.25;
   assert.equal(audioMix([a, b], 0, 1, 0), 0.2, "nothing playing: by the faders");
   assert.equal(audioMix([empty, empty], 0, 1, 0.7), 0.7, "nothing at all: as it was");
+});
+
+test("the picture follows the mix smoothly, but begins where it is", () => {
+  assert.equal(glide(null, 1, 1 / 60), 1, "a new stage has nothing to come from");
+  let mix = 0;
+  for (let i = 0; i < 6; i++) mix = glide(mix, 1, 1 / 60);
+  assert.ok(mix > 0.75 && mix < 0.85, `${mix}`);
+  for (let i = 0; i < 30; i++) mix = glide(mix, 1, 1 / 60);
+  assert.equal(mix, 1, "it gets there");
 });
 
 test("beat phase from the grid", () => {

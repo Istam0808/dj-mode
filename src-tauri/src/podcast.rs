@@ -930,8 +930,9 @@ pub async fn podcast_cover_image(app: AppHandle) -> CmdResult<Response> {
 }
 
 fn not_recording(app: &AppHandle, path: &str) -> CmdResult<()> {
-    let writes = app.state::<AppState>().recorder.lock().unwrap().as_ref().is_some_and(|s| s.writes(Path::new(path)));
-    if writes { Err("Сначала остановите запись".into()) } else { Ok(()) }
+    let (st, path) = (app.state::<AppState>(), Path::new(path));
+    let writes = st.recorder.lock().unwrap().as_ref().is_some_and(|s| s.writes(path));
+    if writes || st.video_out.writes(path) { Err("Сначала остановите запись".into()) } else { Ok(()) }
 }
 
 #[tauri::command]

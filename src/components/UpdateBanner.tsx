@@ -3,13 +3,15 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { useUpdate } from "../lib/update";
 import { percent, shortNotes, waitReason } from "../lib/updateInfo";
+import { useVideoOut } from "../video/avout";
 
 /** What keeps the app from restarting right now, if anything. */
 function useWait(): string | null {
   const playing = useStore((s) => s.status?.decks.some((d) => d.playing) ?? false);
   const recording = useStore((s) => s.record.recording);
+  const video = useVideoOut((s) => !!s.status.file);
   const live = useStore((s) => s.cast.live);
-  return waitReason({ playing, recording, live });
+  return waitReason({ playing, recording, video, live });
 }
 
 /** "An update has come — please update": its progress, what is new, one click to install. */

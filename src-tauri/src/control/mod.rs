@@ -721,6 +721,7 @@ pub fn tick(app: &AppHandle, snap: &EngineSnapshot) {
         }
         w.sandbox = snap.sandbox.is_some();
         w.broadcast = st.broadcast.lock().unwrap().is_some();
+        w.video_record = st.video_out.on();
         w.video = crate::video::script_view(app);
         w.karaoke = crate::karaoke::script_view(&st);
         w.schedule = st.schedule.running();
@@ -1156,6 +1157,17 @@ mod tests {
         rt.world.broadcast = true;
         assert_eq!(rt.press("k7", "broadcast", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: false })]);
         assert_eq!(rt.press("k8", "broadcast on", 0, Input::Press), [Effect::Ui(run::Ui::Broadcast { on: true })]);
+        // The recording of the picture: the same way.
+        let record = |on| [Effect::Ui(run::Ui::VideoRecord { on })];
+        assert_eq!(rt.press("k9", "video_record", 0, Input::Press), record(true));
+        assert_eq!(rt.press("k10", "if video_record then nothing else video_record on", 0, Input::Press), record(true));
+        let lit = |rt: &Runtime| run::light(&rt.world, &script::parse("video_record").unwrap(), 0);
+        assert_eq!(lit(&rt), Some(false));
+        rt.world.video_record = true;
+        assert_eq!(lit(&rt), Some(true));
+        assert_eq!(rt.press("k11", "video_record", 0, Input::Press), record(false));
+        assert_eq!(rt.press("k12", "if video_record then video_record off", 0, Input::Press), record(false));
+        assert_eq!(serde_json::to_value(run::Ui::VideoRecord { on: true }).unwrap(), serde_json::json!({ "kind": "videoRecord", "on": true }));
     }
 
     #[test]

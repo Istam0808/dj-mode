@@ -172,7 +172,9 @@ export interface VideoSettings {
   transition: string;
   fx: string[];
   /** For tracks without a picture. */
-  source: "cover" | "visuals" | "slides" | "black";
+  source: "cover" | "visuals" | "slides" | "camera" | "black";
+  /** The camera's name; "": the system's own choice. */
+  camera: string;
   visual: string;
   /** Karaoke: lyrics and CD+G graphics on screen. */
   lyrics: boolean;
@@ -194,6 +196,44 @@ export interface SlideSettings {
   /** Seconds one takes to come over the other. */
   fade: number;
   shuffle: boolean;
+}
+
+/** Recording the picture; used at the next start. */
+export interface VideoOutSettings {
+  /** The picture's height. */
+  size: 720 | 1080;
+  /** Mix the microphone in. */
+  microphone: boolean;
+}
+
+/** What the window is to compress and send while `session` lasts. */
+export interface VideoCapture {
+  session: number;
+  width: number;
+  height: number;
+  fps: number;
+  kbps: number;
+}
+
+/** The event "video-out": at every change, and 4 times a second while it runs. */
+export interface VideoOutStatus {
+  /** Null: nobody needs the picture. */
+  capture: VideoCapture | null;
+  file: { name: string; folder: string; secs: number; bytes: number } | null;
+  /** Pictures a second that come. */
+  fps: number;
+  /** Something is amiss, in words. */
+  note: string | null;
+}
+
+/** The event "video-out-ended". */
+export interface VideoOutEnded {
+  sink: "file" | "live";
+  file: string;
+  folder: string;
+  secs: number;
+  bytes: number;
+  error: string | null;
 }
 
 /** The slide on the screen now. */
@@ -320,6 +360,11 @@ export interface EngineSnapshot {
   sandbox: SandboxSnapshot | null;
   /** An announcement being heard: in the hall, or in the headphones only. */
   announce: { playing: boolean; phones: boolean; progress: number };
+}
+
+export interface SandboxSettings {
+  /** The hall in the left ear, the rehearsal in the right one. */
+  split: boolean;
 }
 
 export interface SandboxSnapshot {
@@ -990,6 +1035,7 @@ export type ControlUi =
   | { kind: "loadPath"; deck: number; path: string }
   | { kind: "sandbox"; on: boolean }
   | { kind: "broadcast"; on: boolean }
+  | { kind: "videoRecord"; on: boolean }
   | { kind: "layout"; name: Layout | "next" }
   | { kind: "scratchView"; on: boolean | null }
   | { kind: "fxParam"; deck: number; index: number; value: number | null; by: number | null };

@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use dj_engine::{zipped, EngineSnapshot};
 use serde::{Deserialize, Serialize};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::{check_deck, CmdResult};
@@ -24,7 +25,7 @@ pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "m4v", "mov", "webm", "mkv"];
 pub const TRANSITIONS: &[&str] = &["fade", "wipe", "slide", "blinds", "pixelate", "dissolve", "zoom", "iris"];
 pub const EFFECTS: &[&str] = &["negative", "mono", "blur", "strobe", "shake", "boom", "mirror"];
 pub const VISUALS: &[&str] = &["rings", "tunnel", "bars"];
-pub const SOURCES: &[&str] = &["cover", "visuals", "black", "slides"];
+pub const SOURCES: &[&str] = &["cover", "visuals", "black", "slides", "camera"];
 const WINDOW: &str = "video";
 const SINGER_WINDOW: &str = "singer";
 /// How long the transition button takes.
@@ -37,8 +38,11 @@ pub struct VideoSettings {
     pub mix: String,
     pub transition: String,
     pub fx: Vec<String>,
-    /// For tracks without a picture: cover, visuals, black or slides.
+    /// For tracks without a picture: cover, visuals, black, slides or camera.
     pub source: String,
+    /// The camera's name; "": the system's own choice. (The numbers the web
+    /// view gives to cameras change.)
+    pub camera: String,
     pub visual: String,
     /// Karaoke: lyrics and CD+G graphics on screen.
     pub lyrics: bool,
@@ -59,6 +63,7 @@ impl Default for VideoSettings {
             transition: "fade".into(),
             fx: Vec::new(),
             source: "visuals".into(),
+            camera: String::new(),
             visual: "rings".into(),
             lyrics: true,
             titles: true,
@@ -90,6 +95,21 @@ impl VideoSettings {
         self.fx.dedup();
         self.slides = self.slides.cleaned();
         self
+    }
+}
+
+/// What the windows may use when they ask. The camera only while it is the
+/// chosen picture: then without another question, the system has its own.
+/// The microphone never: the app itself listens to it.
+pub fn may(kind: PermissionKind, st: Option<&AppState>) -> PermissionResponse {
+    answer(kind, st.is_some_and(|st| st.settings.lock().unwrap().video.source == "camera"))
+}
+
+fn answer(kind: PermissionKind, camera: bool) -> PermissionResponse {
+    match kind {
+        PermissionKind::Camera if camera => PermissionResponse::Allow,
+        PermissionKind::Camera | PermissionKind::Microphone => PermissionResponse::Deny,
+        _ => PermissionResponse::Default,
     }
 }
 
@@ -567,7 +587,7 @@ mod tests {
 
     #[test]
     fn settings_drop_what_is_unknown() {
-        let s: VideoSettings = serde_json::from_str(r#"{"mix":"smart","transition":"cube","fx":["negative","sparkles","negative"],"source":"camera","lyrics":false}"#).unwrap();
+        let s: VideoSettings = serde_json::from_str(r#"{"mix":"smart","transition":"cube","fx":["negative","sparkles","negative"],"source":"hologram","lyrics":false}"#).unwrap();
         // (Written before there were slides.)
         assert_eq!(s.slides, crate::slides::Settings::default());
         let s = s.cleaned();
@@ -578,6 +598,23 @@ mod tests {
         let s: VideoSettings = serde_json::from_str(r#"{"source":"slides","slides":{"folder":"/s","every":0.5,"unit":"bars"}}"#).unwrap();
         let s = s.cleaned();
         assert_eq!((s.source.as_str(), s.slides.folder.as_deref(), s.slides.every), ("slides", Some("/s"), 1.0));
+        assert_eq!(s.camera, "", "written before there was a camera");
+        let s: VideoSettings = serde_json::from_str(r#"{"source":"camera","camera":"Камера FaceTime HD"}"#).unwrap();
+        let s = s.cleaned();
+        assert_eq!((s.source.as_str(), s.camera.as_str()), ("camera", "Камера FaceTime HD"));
+    }
+
+    #[test]
+    fn only_a_chosen_camera_is_given_to_the_window() {
+        use PermissionKind::*;
+        assert_eq!(answer(Camera, true), PermissionResponse::Allow);
+        assert_eq!(answer(Camera, false), PermissionResponse::Deny);
+        for camera in [true, false] {
+            assert_eq!(answer(Microphone, camera), PermissionResponse::Deny);
+            assert_eq!(answer(ClipboardRead, camera), PermissionResponse::Default);
+        }
+        // Before the settings are there.
+        assert_eq!(may(Camera, None), PermissionResponse::Deny);
     }
 
     #[test]

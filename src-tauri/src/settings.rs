@@ -14,7 +14,9 @@ pub struct Settings {
     pub broadcast: crate::broadcast::CastSettings,
     pub remote: crate::remote::RemoteSettings,
     pub stems: crate::stems::Mode,
+    pub sandbox: crate::sandbox::Settings,
     pub video: crate::video::VideoSettings,
+    pub video_out: crate::avout::Settings,
     pub automix: crate::automix::Settings,
     pub karaoke: crate::karaoke::Settings,
     pub online: crate::online::Settings,
@@ -108,7 +110,10 @@ mod tests {
         s.record.format = dj_engine::encode::Format::Wav;
         s.broadcast.host = "radio.example".into();
         s.remote.key = "0123456789ab".into();
+        s.sandbox.split = true;
         s.video.fx = vec!["mono".into()];
+        s.video.camera = "Камера FaceTime HD".into();
+        s.video_out = crate::avout::Settings { size: 1080, microphone: true };
         s.automix.fade_secs = 12.5;
         s.karaoke.background = false;
         s.online.folder = Some("/Музыка/Скачанное".into());

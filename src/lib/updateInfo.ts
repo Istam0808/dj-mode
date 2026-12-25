@@ -7,9 +7,10 @@ export function percent(done: number, total: number | null): number | null {
 }
 
 /** What keeps the app from restarting now: the sound must not stop. */
-export function waitReason(s: { playing: boolean; recording: boolean; live: boolean }): string | null {
+export function waitReason(s: { playing: boolean; recording: boolean; video: boolean; live: boolean }): string | null {
   if (s.playing) return "Играет музыка — обновите, когда закончите";
   if (s.recording) return "Идёт запись микса";
+  if (s.video) return "Идёт запись видео";
   if (s.live) return "Идёт трансляция";
   return null;
 }

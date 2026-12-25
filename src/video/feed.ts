@@ -34,6 +34,7 @@ const SETTINGS: VideoSettings = {
   transition: "fade",
   fx: [],
   source: "visuals",
+  camera: "",
   visual: "rings",
   lyrics: true,
   titles: true,
@@ -117,7 +118,10 @@ export function startVideoFeed(): Promise<void> {
 
 /** Change some settings (saved by the app, sent to every window). */
 export function setVideo(change: Partial<VideoSettings>) {
-  const settings = { ...useVideo.getState().settings, ...change };
-  useVideo.setState({ settings });
+  const was = useVideo.getState().settings;
+  const settings = { ...was, ...change };
+  // The app lets a window have the camera only while it is the source: it has
+  // to know before a stage here asks for it, and says when it does.
+  if (settings.source !== "camera" || was.source === "camera") useVideo.setState({ settings });
   return api.videoSet(settings);
 }

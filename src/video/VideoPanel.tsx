@@ -5,8 +5,11 @@ import { NumberField } from "../components/NumberField";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { SlideSettings } from "../lib/types";
+import { useVideoOut } from "./avout";
+import { useCamera } from "./camera";
 import { setVideo, useVideo } from "./feed";
 import { unitName } from "./slides";
+import { VideoOut } from "./VideoOut";
 import { VideoStage } from "./VideoStage";
 
 const TRANSITION_LABELS: Record<string, string> = {
@@ -35,6 +38,7 @@ const VISUAL_LABELS: Record<string, string> = { rings: "Кольца", tunnel: "
 export function VideoButton() {
   const open = useVideo((s) => s.open);
   const fx = useVideo((s) => s.settings.fx.length);
+  const rec = useVideoOut((s) => !!s.status.file);
   const [panel, setPanel] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -48,12 +52,12 @@ export function VideoButton() {
   return (
     <div className="video-wrap" ref={box}>
       <button
-        className={`video-btn ${open ? "on" : ""}`}
+        className={`video-btn ${open ? "on" : ""} ${rec ? "rec" : ""}`}
         onClick={() => setPanel((p) => !p)}
         aria-expanded={panel}
-        title={open ? "Окно видео открыто. Клик — микшер видео" : "Видео: окно для экрана или проектора, переходы, эффекты, караоке"}
+        title={rec ? "Идёт запись видео. Клик — панель, где её остановить" : open ? "Окно видео открыто. Клик — микшер видео" : "Видео: окно для экрана или проектора, переходы, эффекты, караоке, запись"}
       >
-        ВИДЕО{fx ? ` · FX ${fx}` : ""}
+        ВИДЕО{rec ? " · REC" : fx ? ` · FX ${fx}` : ""}
       </button>
       {panel && <VideoPanel />}
     </div>
@@ -94,6 +98,7 @@ function VideoPanel() {
       <div className="video-preview">
         <VideoStage preview />
       </div>
+      <VideoOut />
       <div className="video-row">
         <span className="video-label">Микс</span>
         <div className="seg">
@@ -150,6 +155,7 @@ function VideoPanel() {
           <option value="cover">Обложка</option>
           <option value="visuals">Визуализация</option>
           <option value="slides">Слайды</option>
+          <option value="camera">Камера</option>
           <option value="black">Чёрный экран</option>
         </select>
         {(s.source === "cover" || s.source === "visuals") && (
@@ -162,6 +168,7 @@ function VideoPanel() {
           </select>
         )}
       </div>
+      {s.source === "camera" && <CameraRow />}
       <SlidesRow />
       <label className="video-check">
         <input type="checkbox" checked={s.lyrics} onChange={(e) => setVideo({ lyrics: e.target.checked })} />
@@ -181,6 +188,39 @@ function VideoPanel() {
       </label>
       {note && <p className="video-note">{note}</p>}
     </div>
+  );
+}
+
+/** Which camera, by its name; and that it is on must be seen: it films the DJ,
+ * too. */
+function CameraRow() {
+  const camera = useVideo((v) => v.settings.camera ?? "");
+  const { on, problem, names } = useCamera();
+  return (
+    <>
+      <div className="video-row">
+        <span className="video-label">Камера</span>
+        <select value={camera} onChange={(e) => setVideo({ camera: e.target.value })} aria-label="Какая камера">
+          <option value="">Камера по умолчанию</option>
+          {names.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+          {camera && !names.includes(camera) && (
+            <option value={camera}>
+              {camera}
+              {names.length ? " (не подключена)" : ""}
+            </option>
+          )}
+        </select>
+      </div>
+      {problem ? (
+        <p className="slides-problem">{problem}</p>
+      ) : (
+        <p className={`video-note camera-state ${on ? "on" : ""}`}>{on ? "● Камера включена. Картинка идёт только на экран и в вашу запись" : "Включаю камеру…"}</p>
+      )}
+    </>
   );
 }
 

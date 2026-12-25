@@ -409,7 +409,7 @@ pub(crate) fn default_folder(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(music.join("DJ Mode"))
 }
 
-fn folder(app: &AppHandle, s: &RecordSettings) -> CmdResult<PathBuf> {
+pub(crate) fn folder(app: &AppHandle, s: &RecordSettings) -> CmdResult<PathBuf> {
     match &s.folder {
         Some(f) if !f.is_empty() => Ok(PathBuf::from(f)),
         _ => default_folder(app),
@@ -417,7 +417,7 @@ fn folder(app: &AppHandle, s: &RecordSettings) -> CmdResult<PathBuf> {
 }
 
 /// A file name stem that does not clash with anything in `dir`.
-fn free_stem(dir: &Path, base: &str, ext: &str) -> String {
+pub(crate) fn free_stem(dir: &Path, base: &str, ext: &str) -> String {
     let taken = |stem: &str| ["cue", "txt", ext].iter().any(|e| dir.join(format!("{stem}.{e}")).exists());
     if !taken(base) {
         return base.to_string();
@@ -426,7 +426,7 @@ fn free_stem(dir: &Path, base: &str, ext: &str) -> String {
 }
 
 /// Keep the name to safe characters on both systems.
-fn clean_stamp(stamp: &str) -> String {
+pub(crate) fn clean_stamp(stamp: &str) -> String {
     stamp.chars().filter(|c| c.is_ascii_digit() || *c == '-' || *c == ' ').take(32).collect::<String>().trim().to_string()
 }
 

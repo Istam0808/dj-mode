@@ -133,6 +133,7 @@ export function Settings() {
           </select>
           <small>{ROUTINGS.find((r) => r.id === config.routing)?.hint}</small>
         </label>
+        <SplitEars routing={config.routing} />
 
         <div className="row2">
           <label>
@@ -196,6 +197,31 @@ export function Settings() {
         </footer>
       </div>
     </div>
+  );
+}
+
+/** What Sandbox plays to which ear; saved at once. Only where the headphones
+ * have two channels of their own. */
+function SplitEars({ routing }: { routing: Routing }) {
+  const [split, setSplit] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.sandboxSettings().then((s) => setSplit(s?.split ?? null), console.warn);
+  }, []);
+  if (split === null) return null;
+  if (routing === "splitMono") return <p className="hint">Со сплит-кабелем наушники моно: Sandbox в разные уши не развести.</p>;
+  if (routing !== "masterHeadphones") return null;
+  const change = (on: boolean) => {
+    setSplit(on);
+    api.setSandboxSettings({ split: on }).catch((e) => {
+      setSplit(!on);
+      useStore.getState().notify(String(e));
+    });
+  };
+  return (
+    <label className="check split-ears" title="Работает только в Sandbox, каждое ухо — моно. Без Sandbox наушники звучат как обычно">
+      <input type="checkbox" checked={split} onChange={(e) => change(e.target.checked)} />
+      Sandbox в разные уши: слева — зал, справа — репетиция
+    </label>
   );
 }
 

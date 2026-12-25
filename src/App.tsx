@@ -9,6 +9,7 @@ import { dropOnSamplerPad } from "./lib/sampler";
 import { dropOnBankPad, startScratch } from "./lib/scratchStore";
 import { dropOnEditor } from "./lib/overlayEdit";
 import { startBridge, useStore } from "./lib/store";
+import { installVideoOut } from "./video/avout";
 import { startVideoFeed } from "./video/feed";
 import { Browser, DragGhost } from "./components/Browser";
 import { Deck } from "./components/Deck";
@@ -90,6 +91,7 @@ export default function App() {
   useEffect(() => {
     startBridge().catch((e) => console.error(e));
     startVideoFeed().catch((e) => console.error(e));
+    installVideoOut().catch((e) => console.error(e));
     const stopPicks = startPicks();
     const stopMix = startMixwatch();
     const stopKeys = installKeyboard();

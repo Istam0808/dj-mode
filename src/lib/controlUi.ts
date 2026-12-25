@@ -11,6 +11,7 @@ import { samplerPadDown, samplerPadUp } from "./sampler";
 import { showScratchView } from "./scratchStore";
 import { lowerPlaying, useStore, type PadPage } from "./store";
 import type { ControlUi } from "./types";
+import { startVideoOut, stopVideoOut } from "../video/avout";
 
 /** Move the browser selection by `d` rows. */
 export function moveSelection(d: number) {
@@ -89,6 +90,8 @@ export function handleControlUi(u: ControlUi) {
       return u.on ? s.sandboxStart() : s.sandboxEnd();
     case "broadcast":
       return (u.on ? api.broadcastStart() : api.broadcastStop()).catch((e) => s.notify(String(e)));
+    case "videoRecord":
+      return u.on ? startVideoOut("file") : stopVideoOut("file");
     case "layout": {
       const next = layoutFrom(s.look.layout, u.name, s.fourDecks && lowerPlaying().length > 0);
       if (next) s.setLayout(next);

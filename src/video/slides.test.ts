@@ -92,12 +92,13 @@ function show() {
 
 test("the next picture is open before it is shown, and comes over this one", async () => {
   const { slides, seen, draw } = show();
+  assert.equal(slides.opening, false);
   slides.set(view("a", "b"));
-  assert.equal(slides.ready, false);
+  assert.deepEqual([slides.ready, slides.opening], [false, true]);
   assert.equal(draw(0), false);
   await settled();
   assert.deepEqual(opened, ["a", "b"]);
-  assert.equal(slides.ready, true);
+  assert.deepEqual([slides.ready, slides.opening], [true, false]);
   assert.equal(draw(0), true);
   assert.deepEqual(seen(), [{ of: "a", alpha: 1 }]);
   // It stands still: nothing to give to the graphics card.
@@ -155,6 +156,14 @@ test("a picture that does not open leaves the one before it, and is told of once
   slides.set(view("b", "/s/broken.png"));
   await settled();
   assert.deepEqual(bad, ["broken.png"]);
+});
+
+test("one that does not open is not waited for", async () => {
+  const { slides } = show();
+  slides.set(view("/s/broken.png"));
+  assert.equal(slides.opening, true);
+  await settled();
+  assert.deepEqual([slides.ready, slides.opening], [false, false]);
 });
 
 test("with the slides off nothing is ready", async () => {

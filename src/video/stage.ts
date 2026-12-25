@@ -1,15 +1,18 @@
 // The picture: films, CD+G and covers per deck, mixed on the GPU, with
-// lyrics and titles over it. Used by the output window and its preview.
+// lyrics and titles over it. Used by the output window, its preview and a
+// recording.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
 import type { DeckMedia, DeckOverlays, DeckSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
+import { CameraUse } from "./camera";
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
-import { DECKS, deckFeed, deckPosition } from "./feed";
+import { DECKS, deckFeed, deckPosition, useVideo, type VideoFeed } from "./feed";
 import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
 import { filmFailure, mediaStep } from "./media";
-import { audioMix, beatPhase, fit, pickSides } from "./mixer";
+import { audioMix, beatPhase, fit, glide, pickSides } from "./mixer";
 import { overlaid } from "./overlay";
 import { drawSides, OverlayLayer } from "./overlayLayer";
+import { noCaption, paintCaption, turn } from "./paint";
 import { closeVideo, keepTime, silentVideo } from "./player";
 import { EFFECTS, FRAGMENT, KIND, TRANSITIONS, VERTEX, VISUALS } from "./shader";
 import { Slides } from "./slides";
@@ -34,6 +37,8 @@ interface Source {
   videoOk: boolean;
   /** A new frame to upload. */
   fresh: boolean;
+  /** On their way: a film also while it jumps to its place. */
+  coming: Set<Holds>;
   cdg: CdgPlayer | null;
   cdgImage: ImageData | null;
   cover: ImageBitmap | null;
@@ -45,11 +50,12 @@ interface Source {
   gone: boolean;
 }
 
-/** How a side shows its picture; `slide`: it is the slides' and no deck's. */
+/** How a side shows its picture; `tex`: it is no deck's, but the slides' or
+ * the camera's. */
 interface Shown {
   kind: number;
   aspect: number;
-  slide?: boolean;
+  tex?: WebGLTexture;
 }
 
 export interface StageOptions {
@@ -60,7 +66,7 @@ export interface StageOptions {
    * from, -1 for none. */
   solo?: { media: DeckMedia; clock(): { at: number; playing: boolean; rate: number }; deck(): number };
   /** A picture of this size whatever the page's, drawn only when `step` is
-   * called: for a video recording. */
+   * called: for a video recording. `paint` puts it onto a canvas. */
   record?: { width: number; height: number };
 }
 
@@ -79,6 +85,10 @@ export class Stage {
   private manual = 0;
   private sides: [number, number] = [0, 1];
   private mix = 0;
+  /** The decks were seen: the mix is where it should be, not at its zero. */
+  private placed = false;
+  /** Something in the last frame stood in for what is still being opened. */
+  private late = true;
   private frame = 0;
   private last = performance.now();
   private started = performance.now();
@@ -98,12 +108,20 @@ export class Stage {
   private slideTex: WebGLTexture | null = null;
   /** The slides are shown over films too. */
   private slidesOver = false;
+  private camera = new CameraUse((text) => (this.opts.record ? this.onNote(text) : this.note(text)));
+  private camTex: WebGLTexture | null = null;
+  /** It was looked at in this frame: both sides may show it. */
+  private camSeen = false;
+  /** The words on the screen now, for those who paint them, and their font. */
+  private caption = noCaption();
+  private font = "";
   private singersKey = "";
   private shownLine = "";
   private titleKey = "";
   private titleUntil = 0;
   private resize: ResizeObserver;
-  /** Something about the picture to tell (the window shows it, the log gets it). */
+  /** Something about the picture to tell (the window shows it, the log gets
+   * it). Of a recording: only why it has no camera. */
   onNote: (text: string) => void = () => {};
 
   constructor(
@@ -111,6 +129,8 @@ export class Stage {
     private overlay: HTMLElement,
     private opts: StageOptions = {},
   ) {
+    // (Asked once: it makes the page work out its styles.)
+    if (opts.record) this.font = getComputedStyle(document.documentElement).fontFamily;
     this.layersEl = div(overlay, "vo-layers");
     this.lyricsEl = div(overlay, "vo-lyrics");
     this.nowEl = div(this.lyricsEl, "vo-now");
@@ -126,7 +146,8 @@ export class Stage {
     canvas.addEventListener("webglcontextlost", this.lost);
     canvas.addEventListener("webglcontextrestored", this.restored);
     this.resize = new ResizeObserver(() => this.fitCanvas());
-    this.resize.observe(canvas);
+    // (A recording has a size of its own.)
+    if (!opts.record) this.resize.observe(canvas);
     this.initGl();
     if (opts.solo) {
       this.sources[0] = this.open(0, opts.solo.media);
@@ -143,8 +164,9 @@ export class Stage {
     this.canvas.removeEventListener("webglcontextrestored", this.restored);
     this.sources.forEach((s, i) => s && this.drop(i));
     this.slides.set(null);
-    if (this.slideTex) this.gl?.deleteTexture(this.slideTex);
-    this.slideTex = null;
+    this.camera.want(null);
+    for (const t of [this.slideTex, this.camTex]) if (t) this.gl?.deleteTexture(t);
+    this.slideTex = this.camTex = null;
     for (const l of [...this.layers, this.soloLayer]) l?.destroy();
     this.overlay.replaceChildren();
     // Free the GPU at once if the canvas has gone (React may put the same
@@ -158,6 +180,7 @@ export class Stage {
 
   setSettings(s: VideoSettings) {
     this.settings = s;
+    this.camera.want(s.source === "camera" && !this.opts.solo ? (s.camera ?? "") : null);
   }
 
   setManual(x: number) {
@@ -176,8 +199,9 @@ export class Stage {
 
   /** Words from the event scheduler, or none. */
   setMessage(text: string | null) {
-    if (text) this.messageEl.textContent = text;
+    if (text) this.messageEl.textContent = this.caption.message.text = text;
     this.messageEl.classList.toggle("on", !!text);
+    turn(this.caption, "message", !!text, performance.now());
   }
 
   setMedia(media: (DeckMedia | null)[]) {
@@ -222,6 +246,7 @@ export class Stage {
       onBad: (text) => (this.opts.solo ? this.onNote(text) : this.note(text)),
       // (There a file is looked for by hand, and is lost until then.)
       tireless: !this.opts.solo,
+      font: this.font,
     });
     l.fit(...this.screen());
     return l;
@@ -256,6 +281,7 @@ export class Stage {
       video: null,
       videoOk: false,
       fresh: false,
+      coming: new Set(),
       cdg: null,
       cdgImage: null,
       cover: null,
@@ -269,8 +295,10 @@ export class Stage {
     const name = nameOf(media);
     if (media.video) {
       const v = silentVideo();
+      s.coming.add("video");
       v.addEventListener("loadeddata", () => {
         if (s.gone) return;
+        s.coming.delete("video");
         if (v.videoWidth > 0) {
           s.videoOk = true;
           s.fresh = true;
@@ -280,9 +308,13 @@ export class Stage {
           this.note(`деке ${"ABCD"[deck]}: в файле нет картинки, только звук — ${name}`);
         }
       });
-      v.addEventListener("seeked", () => (s.fresh = true));
+      v.addEventListener("seeked", () => {
+        s.fresh = true;
+        if (!v.seeking) s.coming.delete("video");
+      });
       v.addEventListener("error", () => {
         if (s.gone) return;
+        s.coming.delete("video");
         s.videoOk = false;
         this.note(filmFailure(deck, media.path, name, v.error?.code, navigator.userAgent.includes("Mac")));
       });
@@ -299,6 +331,7 @@ export class Stage {
       s.video = v;
     }
     if (media.cdg) {
+      s.coming.add("cdg");
       api
         .deckCdg(deck, media.trackId)
         .then((b) => {
@@ -307,7 +340,8 @@ export class Stage {
           s.cdgImage = new ImageData(CDG_W, CDG_H);
           this.note(`деке ${"ABCD"[deck]}: CD+G, ${Math.round(s.cdg.packets / 300)} с — ${name}`);
         })
-        .catch((e) => this.note(`деке ${"ABCD"[deck]}: CD+G не прочитался (${e}) — ${name}`));
+        .catch((e) => this.note(`деке ${"ABCD"[deck]}: CD+G не прочитался (${e}) — ${name}`))
+        .finally(() => s.coming.delete("cdg"));
     }
     if (media.cover) this.loadCover(deck, s);
     return s;
@@ -315,6 +349,7 @@ export class Stage {
 
   private loadCover(deck: number, s: Source) {
     const { media } = s;
+    s.coming.add("cover");
     api
       .deckCover(deck, media.trackId)
       .then((b) => createImageBitmap(new Blob([b])))
@@ -323,7 +358,8 @@ export class Stage {
         if (s.gone || !s.media.cover || s.cover) img.close();
         else s.cover = img;
       })
-      .catch((e) => this.note(`деке ${"ABCD"[deck]}: обложка не открылась (${e}) — ${nameOf(media)}`));
+      .catch((e) => this.note(`деке ${"ABCD"[deck]}: обложка не открылась (${e}) — ${nameOf(media)}`))
+      .finally(() => s.coming.delete("cover"));
   }
 
   private drop(deck: number) {
@@ -337,7 +373,7 @@ export class Stage {
   }
 
   private note(text: string) {
-    if (this.opts.preview || this.opts.solo) return;
+    if (this.opts.preview || this.opts.solo || this.opts.record) return;
     api.videoLog(text);
     this.onNote(text);
   }
@@ -350,7 +386,7 @@ export class Stage {
   };
 
   private restored = () => {
-    this.slideTex = null;
+    this.slideTex = this.camTex = null;
     this.initGl();
     for (const s of this.sources) {
       if (!s) continue;
@@ -427,12 +463,23 @@ export class Stage {
   private picture(deck: number, s: Source | null, sideGain: number): Shown {
     const set = this.settings;
     const gl = this.gl;
-    const slide: Shown = { kind: KIND.picture, aspect: this.canvas.width / this.canvas.height, slide: true };
+    const slide: Shown | null = this.slideTex && this.slides.ready ? { kind: KIND.picture, aspect: this.canvas.width / this.canvas.height, tex: this.slideTex } : null;
+    // Asked wherever another thing would stand in for what is still to come
+    // (on a side that is seen).
+    const late = (is: boolean) => void (this.late ||= is && sideGain > 0);
     const fallback = (): Shown => {
       // With nothing on the decks too: slides are for before the music as well.
-      if (set?.source === "slides" && !this.opts.solo) return this.slideTex && this.slides.ready ? slide : { kind: KIND.visuals, aspect: 1 };
+      if (set?.source === "slides" && !this.opts.solo) {
+        late(this.slides.opening);
+        return slide ?? { kind: KIND.visuals, aspect: 1 };
+      }
+      if (set?.source === "camera" && !this.opts.solo) {
+        late(this.camera.opening);
+        return this.cameraPicture() ?? { kind: KIND.visuals, aspect: 1 };
+      }
       if (!s) return { kind: KIND.black, aspect: 1 };
       if (set?.source === "black") return { kind: KIND.black, aspect: 1 };
+      if (set?.source === "cover") late(s.coming.has("cover"));
       if (set?.source === "cover" && s.cover) return this.upload(s, "cover") ? { kind: KIND.cover, aspect: s.cover.width / s.cover.height } : { kind: KIND.visuals, aspect: 1 };
       return { kind: KIND.visuals, aspect: 1 };
     };
@@ -445,9 +492,14 @@ export class Stage {
       }
       return { kind: KIND.picture, aspect: 4 / 3 };
     }
-    if (this.slidesOver && this.slideTex && this.slides.ready) return slide;
+    if (s && set?.lyrics !== false) late(s.coming.has("cdg"));
+    if (this.slidesOver && slide) return slide;
+    if (this.slidesOver) late(this.slides.opening);
+    if (s?.video) late(s.coming.has("video") || (s.videoOk && s.video.readyState < 2));
     if (s?.video && s.videoOk && s.video.readyState >= 2) {
-      const frames = "requestVideoFrameCallback" in s.video;
+      // (A window that is not seen is not told of new frames, and a recording
+      // goes on in it.)
+      const frames = !this.opts.record && "requestVideoFrameCallback" in s.video;
       if (s.fresh || s.holds !== "video" || (!frames && !s.video.paused && sideGain > 0)) this.upload(s, "video");
       return { kind: KIND.picture, aspect: s.aspect };
     }
@@ -462,12 +514,30 @@ export class Stage {
     const fresh = this.slides.draw(now, set.slides.fade, this.canvas.width, this.canvas.height);
     if (this.slideTex && !fresh) return;
     this.slideTex ??= gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.slideTex);
+    this.pour(gl, this.slideTex, this.slides.canvas);
+  }
+
+  /** The camera's picture of this moment; null while it has none. */
+  private cameraPicture(): Shown | null {
+    const gl = this.gl;
+    const { video } = this.camera;
+    if (!gl || !video) return null;
+    const fresh = !this.camSeen && (this.camera.news() || !!this.opts.record);
+    this.camSeen = true;
+    if (fresh || !this.camTex) {
+      this.camTex ??= gl.createTexture();
+      this.pour(gl, this.camTex, video);
+    }
+    return { kind: KIND.picture, aspect: video.videoWidth / video.videoHeight, tex: this.camTex };
+  }
+
+  private pour(gl: WebGL2RenderingContext, tex: WebGLTexture, from: TexImageSource) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.slides.canvas);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, from);
   }
 
   private upload(s: Source, what: Holds): boolean {
@@ -529,8 +599,9 @@ export class Stage {
     this.sides = this.opts.solo ? [0, 0] : pickSides(decks, this.sides);
     const [l, r] = this.sides;
     const target = this.opts.solo ? 0 : set?.mix === "manual" ? this.manual : audioMix(decks, l, r, this.mix);
-    this.mix += (target - this.mix) * (1 - Math.exp(-dt / 0.06));
-    if (Math.abs(target - this.mix) < 0.002) this.mix = target;
+    this.mix = glide(this.placed ? this.mix : null, target, dt);
+    this.placed ||= decks.length > 0;
+    this.late = !decks.length;
 
     // Films in step with their decks; only the two on show keep running.
     for (let i = 0; i < DECKS; i++) {
@@ -543,6 +614,7 @@ export class Stage {
         continue;
       }
       if (d) keepTime(v, this.at(i, now), d.playing, d.rate, v.duration || d.duration);
+      if (v.seeking) s.coming.add("video");
     }
     for (let i = 0; i < DECKS; i++) {
       const s = this.sources[i];
@@ -555,6 +627,29 @@ export class Stage {
     this.drawGl(now, decks, lead);
     this.drawOverlays(now, decks);
     if (!this.opts.solo) this.drawText(now, lead);
+  }
+
+  /** What the last `step` showed, overlays and words too, onto a canvas that
+   * can be read (the page's elements cannot be). In the same task as `step`:
+   * the picture is gone after it. */
+  paint(x: CanvasRenderingContext2D, now: number) {
+    const { width, height } = this.canvas;
+    x.fillStyle = "#000";
+    x.fillRect(0, 0, width, height);
+    if (this.gl) x.drawImage(this.canvas, 0, 0);
+    for (const l of this.layers) l?.paint(x, width, height);
+    paintCaption(x, this.caption, width, height, now, this.font);
+  }
+
+  /** The last frame showed all it should, and nothing in place of a film, a
+   * cover or a camera that is still being opened. */
+  get ready(): boolean {
+    return !this.late;
+  }
+
+  /** There is something to draw the picture with. */
+  get works(): boolean {
+    return !!this.gl;
   }
 
   /** The overlays of the two decks on show. */
@@ -572,6 +667,7 @@ export class Stage {
     // Those that are over give their clips back first.
     this.layers.forEach((l, i) => drawn.some((s) => s.deck === i) || l?.rest());
     drawSides(drawn.map(({ deck, gain }) => ({ layer: this.layers[deck]!, gain, t: this.at(deck, now), playing: decks[deck].playing, rate: decks[deck].rate })));
+    this.late ||= drawn.some(({ deck, gain }) => gain > 0 && this.layers[deck]!.opening);
   }
 
   private drawGl(now: number, decks: DeckSnapshot[], lead: number) {
@@ -584,9 +680,10 @@ export class Stage {
     gl.viewport(0, 0, w, h);
     const screen = w / h;
     this.uploadSlide(now);
+    this.camSeen = false;
     const a = this.picture(l, this.sources[l], 1 - this.mix);
     const b = this.picture(r, this.sources[r], this.mix);
-    const tex = (i: number, p: Shown) => (p.slide ? this.slideTex : p.kind === KIND.picture || p.kind === KIND.cover ? (this.sources[i]?.tex ?? this.black) : this.black);
+    const tex = (i: number, p: Shown) => (p.tex ?? (p.kind === KIND.picture || p.kind === KIND.cover ? (this.sources[i]?.tex ?? this.black) : this.black));
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex(l, a));
     gl.activeTexture(gl.TEXTURE1);
@@ -601,8 +698,8 @@ export class Stage {
     const u = this.loc;
     gl.uniform2f(u.u_res, w, h);
     gl.uniform1f(u.u_time, (now - this.started) / 1000);
-    // The same slide on both sides: a wipe or a zoom of it would be seen.
-    gl.uniform1f(u.u_mix, a.slide && b.slide ? 0 : this.mix);
+    // The same slide or camera on both sides: a wipe or a zoom of it would be seen.
+    gl.uniform1f(u.u_mix, a.tex && a.tex === b.tex ? 0 : this.mix);
     gl.uniform1f(u.u_beat, leadPhase ?? 0);
     gl.uniform1f(u.u_beatOn, leadPhase !== null && decks[lead]?.playing ? 1 : 0);
     gl.uniform1i(u.u_transition, Math.max(0, TRANSITIONS.indexOf(set?.transition ?? "fade")));
@@ -646,7 +743,9 @@ export class Stage {
       this.nowEl.textContent = line;
       this.nextEl.textContent = next;
       this.lyricsEl.classList.toggle("on", !!(line || next));
+      turn(this.caption, "lyrics", !!(line || next), now);
     }
+    Object.assign(this.caption.lyrics, { now: line, next, sung: part });
     this.nowEl.style.setProperty("--sung", `${(part * 100).toFixed(1)}%`);
 
     if (set?.titles !== false && s && d?.playing && d.outGain > 0.05) {
@@ -657,11 +756,14 @@ export class Stage {
         this.titleUntil = now + TITLE_MS;
       }
     }
-    this.titleEl.classList.toggle("on", set?.titles !== false && now < this.titleUntil);
-    this.drawSingers();
+    const titled = set?.titles !== false && now < this.titleUntil;
+    this.titleEl.classList.toggle("on", titled);
+    turn(this.caption, "title", titled, now);
+    this.drawSingers(now);
   }
 
   private fillTitle(m: DeckMedia) {
+    Object.assign(this.caption.title, { singer: m.singer ?? "", artist: m.artist, name: nameOf(m) });
     this.titleEl.replaceChildren();
     if (m.singer) div(this.titleEl, "vo-singer").textContent = `Поёт: ${m.singer}`;
     if (m.artist) div(this.titleEl, "vo-artist").textContent = m.artist;
@@ -669,7 +771,7 @@ export class Stage {
   }
 
   /** Between songs, who sings next (the karaoke queue). */
-  private drawSingers() {
+  private drawSingers(now: number) {
     const k = this.karaoke;
     const show = this.settings?.singers !== false && !!k && !k.now && k.queue.length > 0;
     if (show) {
@@ -679,17 +781,36 @@ export class Stage {
         this.singersKey = key;
         this.singersEl.replaceChildren();
         div(this.singersEl, "vo-singers-head").textContent = "Следующие певцы";
-        list.forEach((e, i) => {
+        const rows = list.map((e, i) => ({ name: `${i + 1}. ${e.singer || "Без имени"}`, song: e.artist ? `${e.title} — ${e.artist}` : e.title }));
+        rows.forEach(({ name, song }, i) => {
           const row = div(this.singersEl, `vo-singer-row ${i === 0 ? "first" : ""}`);
-          div(row, "vo-singer-name").textContent = `${i + 1}. ${e.singer || "Без имени"}`;
-          div(row, "vo-singer-song").textContent = e.artist ? `${e.title} — ${e.artist}` : e.title;
+          div(row, "vo-singer-name").textContent = name;
+          div(row, "vo-singer-song").textContent = song;
         });
         const more = k.queue.length - list.length;
+        Object.assign(this.caption.singers, { rows, more });
         if (more > 0) div(this.singersEl, "vo-singers-more").textContent = `и ещё ${more}`;
       }
     }
     this.singersEl.classList.toggle("on", show);
+    turn(this.caption, "singers", show, now);
   }
+}
+
+/** Tells a stage what the app says, now and at every change, until the
+ * function it gives is called. */
+export function feedStage(stage: Stage): () => void {
+  const tell = (v: VideoFeed, was?: VideoFeed) => {
+    if (v.settings !== was?.settings) stage.setSettings(v.settings);
+    if (v.media !== was?.media) stage.setMedia(v.media);
+    if (v.manual !== was?.manual) stage.setManual(v.manual);
+    if (v.karaoke !== was?.karaoke) stage.setKaraoke(v.karaoke);
+    if (v.message !== was?.message) stage.setMessage(v.message);
+    if (v.slide !== was?.slide) stage.setSlide(v.slide);
+    if (v.overlays !== was?.overlays) stage.setOverlays(v.overlays);
+  };
+  tell(useVideo.getState());
+  return useVideo.subscribe(tell);
 }
 
 /** What to call a track: its title, or its file. */

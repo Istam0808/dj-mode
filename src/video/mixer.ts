@@ -75,6 +75,14 @@ export function audioMix(decks: DeckSnapshot[], left: number, right: number, pre
   return r / (l + r);
 }
 
+/** The picture's crossfader on its way to where it should be, `dt` seconds
+ * later. `from` null: it was nowhere yet, and nothing is being mixed. */
+export function glide(from: number | null, target: number, dt: number): number {
+  if (from === null) return target;
+  const mix = from + (target - from) * (1 - Math.exp(-dt / 0.06));
+  return Math.abs(target - mix) < 0.002 ? target : mix;
+}
+
 /** Where in the beat a deck is, 0…1, or null without a grid. */
 export function beatPhase(d: DeckSnapshot | undefined, position: number): number | null {
   if (!d?.loaded || !d.bpm) return null;

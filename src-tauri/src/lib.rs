@@ -3,6 +3,7 @@
 mod analyze;
 mod announce;
 mod automix;
+mod avout;
 mod broadcast;
 mod cache;
 mod censor;
@@ -19,6 +20,7 @@ mod lists;
 mod look;
 mod lyrics;
 mod mixplan;
+mod mp4;
 mod net;
 mod neural;
 mod online;
@@ -147,6 +149,8 @@ pub struct AppState {
     pub recorder: Mutex<Option<Arc<recorder::Session>>>,
     /// The live stream under way, if any.
     pub broadcast: Mutex<Option<Arc<broadcast::Session>>>,
+    /// The picture being recorded, if it is.
+    pub video_out: avout::VideoOut,
     pub podcast: podcast::Podcast,
     pub remote: remote::Remote,
     pub video: video::Video,
@@ -203,6 +207,7 @@ pub fn run() {
             settings.announce = settings.announce.cleaned();
             settings.video.slides = settings.video.slides.cleaned();
             settings.neural = settings.neural.cleaned();
+            settings.video_out = settings.video_out.cleaned();
             // Before anything slow: the window is there at once.
             look::open_main(app.handle(), &settings.look.cleaned())?;
             let mut automix = automix::Runtime::default();
@@ -225,6 +230,8 @@ pub fn run() {
                     }
                 }
             }
+
+            engine.mixer(dj_engine::MixerCmd::SandboxSplit(settings.sandbox.split));
 
             // Long tracks play from temporary files here.
             dj_engine::spill::set_dir(app.path().app_cache_dir()?.join("stream"));
@@ -250,6 +257,7 @@ pub fn run() {
                 scratch_bank: Mutex::new(scratch_bank),
                 recorder: Mutex::new(None),
                 broadcast: Mutex::new(None),
+                video_out: avout::VideoOut::default(),
                 podcast: podcast::Podcast::default(),
                 remote: remote::Remote::default(),
                 video: video::Video::default(),
@@ -386,6 +394,8 @@ pub fn run() {
             timecode::timecode_learn,
             timecode::timecode_signal_save,
             sandbox::sandbox_set,
+            sandbox::sandbox_settings,
+            sandbox::set_sandbox_settings,
             scratch::scratch_get,
             scratch::scratch_set,
             scratch::scratch_save,
@@ -516,6 +526,13 @@ pub fn run() {
             video::video_log,
             video::deck_cover,
             video::deck_cdg,
+            avout::video_out_get,
+            avout::video_out_set,
+            avout::video_out_start,
+            avout::video_out_stop,
+            avout::video_out_clock,
+            avout::video_out_push,
+            avout::video_out_fail,
             recorder::record_stop,
             recorder::record_settings,
             recorder::set_record_settings,
@@ -529,6 +546,7 @@ pub fn run() {
             podcast::podcast_edit,
             podcast::podcast_remove,
         ])
+        .on_permission_request(|w, kind| video::may(kind, w.try_state::<AppState>().as_deref()))
         .on_window_event(|w, e| {
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
                 video::main_closed(w.app_handle());
@@ -540,6 +558,7 @@ pub fn run() {
             // Close a recording properly on quit, and end a stream.
             if let tauri::RunEvent::Exit = event {
                 neural::shutdown(app);
+                avout::shutdown(app);
                 recorder::shutdown(app);
                 broadcast::shutdown(app);
                 remote::shutdown(app);

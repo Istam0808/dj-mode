@@ -10156,3 +10156,42 @@ button.scr-letter:hover {
     gap: 12px;
   }
 }
+
+/* --- media --- the camera and the recording, in the panel «Видео». */
+.vout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Why it cannot be recorded, and what to mind: to be read. */
+.vout .video-note {
+  color: var(--muted);
+}
+
+.vout-start,
+.vout-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.vout-stop,
+.video-btn.rec {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 18%, var(--panel));
+  color: var(--text);
+}
+
+.camera-state.on {
+  color: var(--text);
+}
+
+/* Settings: under a choice it belongs to. */
+.split-ears {
+  margin-top: -4px;
+}

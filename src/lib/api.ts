@@ -74,6 +74,7 @@ import type {
   ScratchView,
   SamplerAction,
   SamplerView,
+  SandboxSettings,
   ScriptError,
   StemsInfo,
   StemsMode,
@@ -90,6 +91,8 @@ import type {
   TrackLinks,
   TransitionInfo,
   UserPad,
+  VideoOutSettings,
+  VideoOutStatus,
   VideoSettings,
   VideoView,
   Voice,
@@ -311,6 +314,12 @@ export const api = {
   },
   sandboxSet(on: boolean) {
     return invoke<void>("sandbox_set", { on });
+  },
+  sandboxSettings() {
+    return invoke<SandboxSettings | null>("sandbox_settings");
+  },
+  setSandboxSettings(settings: SandboxSettings) {
+    return invoke<void>("set_sandbox_settings", { settings });
   },
   importSources() {
     return invoke<ImportFound[]>("import_sources");
@@ -634,6 +643,32 @@ export const api = {
   },
   videoLog(message: string) {
     invoke("video_log", { message }).catch(() => {});
+  },
+  videoOutGet() {
+    return invoke<{ settings: VideoOutSettings; status: VideoOutStatus } | null>("video_out_get");
+  },
+  /** Refused while it runs. */
+  videoOutSet(settings: VideoOutSettings) {
+    return invoke<void>("video_out_set", { settings });
+  },
+  /** `stamp`: local date and time for the file name. */
+  videoOutStart(sink: "file", stamp: string) {
+    return invoke<VideoOutStatus>("video_out_start", { sink, stamp });
+  },
+  videoOutStop(sink: "file") {
+    return invoke<void>("video_out_stop", { sink });
+  },
+  /** The session's clock now, ms. */
+  videoOutClock() {
+    return invoke<number>("video_out_clock");
+  },
+  /** Compressed pictures (see video/avframes.ts). */
+  videoOutPush(session: number, packets: Uint8Array) {
+    return invoke<void>("video_out_push", packets, { headers: { "x-session": String(session) } });
+  },
+  /** The window cannot compress the picture: the session ends. */
+  videoOutFail(message: string) {
+    return invoke<void>("video_out_fail", { message });
   },
   /** The cover image of the track on a deck (its bytes). */
   deckCover(deck: number, trackId: number) {

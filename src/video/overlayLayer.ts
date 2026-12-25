@@ -76,6 +76,8 @@ export interface LayerOptions {
   onBad(text: string): void;
   /** One that did not open is tried again by itself while it is due. */
   tireless?: boolean;
+  /** The window's font, for a layer that is on no page to take it from. */
+  font?: string;
 }
 
 export class OverlayLayer {
@@ -176,6 +178,11 @@ export class OverlayLayer {
       this.box.style.opacity = String(gain);
     }
     return open;
+  }
+
+  /** A picture or a clip that is due is still being opened. */
+  get opening(): boolean {
+    return this.items.some((item) => !!item.look && !!item.el && !item.ready && !item.bad);
   }
 
   /** Nothing of it is on the screen, and nothing is kept open for it. */
@@ -437,7 +444,7 @@ export class OverlayLayer {
     const key = JSON.stringify([size, chars, o.text, o.color, o.outline, o.font]);
     if (item.kept && item.keptKey === key) return { from: item.kept, w: item.kept.width, h: item.kept.height };
     const { family, weight } = FONTS[o.font];
-    const font = `${weight} ${size}px ${family === "inherit" ? getComputedStyle(this.box).fontFamily || "sans-serif" : family}`;
+    const font = `${weight} ${size}px ${family === "inherit" ? this.opts.font || getComputedStyle(this.box).fontFamily || "sans-serif" : family}`;
     const all = o.text.split("\n");
     const measure = (item.kept ?? canvasOf(1, 1)).getContext("2d")!;
     measure.font = font;

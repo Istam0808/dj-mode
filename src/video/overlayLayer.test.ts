@@ -242,6 +242,25 @@ test("a picture is made ready ahead, and one that does not open is told of once"
   assert.deepEqual(bad, ["вставка: картинка не открылась — broken.png"]);
 });
 
+test("it says while something that is due is still being opened", async () => {
+  const s = show([text(), image(), image({ path: "/a/broken.png" }), clip(), clip({ start: 100, end: 110 })]);
+  s.layer.draw(1, true, 1, 1);
+  assert.equal(s.layer.opening, false, "nothing is on the screen yet");
+  s.layer.draw(12, true, 1, 1);
+  assert.equal(s.layer.opening, true);
+  const broken = s.box.children.find((e) => e.src.includes("broken")) as Img;
+  broken.naturalWidth = 0;
+  broken.tell("error");
+  await settled();
+  // The pictures are done with; the clip still has to jump to its place.
+  s.layer.draw(12, true, 1, 1);
+  assert.equal(s.layer.opening, true);
+  run(s, 0.2, (t) => ({ at: 12 + t }));
+  assert.equal(s.layer.opening, false);
+  s.layer.rest();
+  assert.equal(s.layer.opening, false);
+});
+
 test("a new list keeps the elements that still serve", async () => {
   const s = show([clip(), image(), text()]);
   s.layer.draw(12, true, 1, 1);
