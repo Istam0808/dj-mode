@@ -1,5 +1,7 @@
 //! Stems: the track split into vocal, melody, bass, kick and hi-hat, from
-//! its own spectrum, with no neural network and nothing to download.
+//! its own spectrum, with no neural network and nothing to download. (A
+//! voice found by the optional one, [`crate::vocal`], can take the place of
+//! the vocal; the rest is then split the same way.)
 //!
 //! Each short slice of the track (about 90 ms, overlapping by three
 //! quarters) is split into what holds steady over time (harmonic: voices,
@@ -35,7 +37,7 @@ pub const HIHAT: usize = 4;
 /// Parts stored; the last one is the rest.
 const KEPT: usize = 4;
 /// Full scale of the 16-bit parts (a part can peak above the mix).
-const SCALE: f32 = 2.0;
+pub(crate) const SCALE: f32 = 2.0;
 /// Frames either side for the median across time.
 const TIME_REACH: isize = 10;
 /// Bins either side for the median across frequency.
@@ -53,6 +55,12 @@ pub struct Stems {
 }
 
 impl Stems {
+    /// The voice alone, interleaved, at the parts' own scale: what
+    /// [`separate_with_vocal`] takes back.
+    pub fn vocal(&self) -> &[i16] {
+        &self.data[VOCAL]
+    }
+
     /// Memory held, in bytes.
     pub fn bytes(&self) -> usize {
         self.data.iter().map(|d| d.len() * 2).sum()
@@ -60,9 +68,8 @@ impl Stems {
 
     #[inline]
     fn part(&self, k: usize, i: usize) -> (f32, f32) {
-        const F: f32 = SCALE / 32767.0;
         let d = &self.data[k];
-        (d[i * 2] as f32 * F, d[i * 2 + 1] as f32 * F)
+        (from_i16(d[i * 2]), from_i16(d[i * 2 + 1]))
     }
 
     /// One part alone, `frames * 2` interleaved (for tests and export).
@@ -152,12 +159,19 @@ impl<'a> Source<'a> {
 /// A split under way: how far it got; set `cancel` to give up.
 #[derive(Default)]
 pub struct Job {
-    done: AtomicUsize,
+    pub(crate) done: AtomicUsize,
     total: AtomicUsize,
     pub cancel: AtomicBool,
 }
 
 impl Job {
+    /// Counts from nothing to `total`: a job may go on to a second piece of
+    /// work.
+    pub(crate) fn begin(&self, total: usize) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
     /// 0…1.
     pub fn progress(&self) -> f32 {
         let total = self.total.load(Ordering::Relaxed);
@@ -201,27 +215,47 @@ impl Params {
 
 /// Split `track`, on up to `threads` threads. `None` if cancelled.
 pub fn separate(track: &Track, threads: usize, job: &Job) -> Option<Stems> {
+    split(track, None, threads, job)
+}
+
+/// The same around a voice already found ([`crate::vocal`], or
+/// [`Stems::vocal`] kept from before): it becomes the vocal as it is, and
+/// what is left of the track is split into the other parts. `None` if
+/// cancelled, or if the voice is not as long as the track.
+pub fn separate_with_vocal(track: &Track, vocal: Vec<i16>, threads: usize, job: &Job) -> Option<Stems> {
+    if vocal.len() != track.frames() * 2 {
+        return None;
+    }
+    split(track, Some(vocal), threads, job)
+}
+
+fn split(track: &Track, voice: Option<Vec<i16>>, threads: usize, job: &Job) -> Option<Stems> {
     let p = Params::new(track.sample_rate);
     let frames = track.frames();
-    let mut data: [Vec<i16>; KEPT] = std::array::from_fn(|_| vec![0i16; frames * 2]);
+    // The part a given voice takes the place of stays empty until the end.
+    let first = usize::from(voice.is_some());
+    let mut data: [Vec<i16>; KEPT] = std::array::from_fn(|k| vec![0i16; if k < first { 0 } else { frames * 2 }]);
     if frames > 0 {
         let seg = frames.div_ceil(threads.clamp(1, 64)).max(p.hop);
         let ranges: Vec<(usize, usize)> = (0..frames).step_by(seg).map(|x0| (x0, (x0 + seg).min(frames))).collect();
-        job.total.store(ranges.iter().map(|&(a, b)| centres(&p, a, b).count()).sum(), Ordering::Relaxed);
+        job.begin(ranges.iter().map(|&(a, b)| centres(&p, a, b).count()).sum());
         let mut planner = FftPlanner::<f32>::new();
         let fwd = planner.plan_fft_forward(p.n);
         let inv = planner.plan_fft_inverse(p.n);
         std::thread::scope(|sc| {
             let mut chunks: Vec<_> = data.iter_mut().map(|d| d.chunks_mut(seg * 2)).collect();
             for &(x0, x1) in &ranges {
-                let out: Vec<&mut [i16]> = chunks.iter_mut().filter_map(|c| c.next()).collect();
-                let (p, fwd, inv) = (&p, fwd.clone(), inv.clone());
-                sc.spawn(move || split_range(track, p, x0, x1, out, fwd, inv, job));
+                let out: Vec<(usize, &mut [i16])> = chunks.iter_mut().enumerate().filter_map(|(k, c)| Some((k, c.next()?))).collect();
+                let (p, fwd, inv, voice) = (&p, fwd.clone(), inv.clone(), voice.as_deref());
+                sc.spawn(move || split_range(track, voice, p, x0, x1, out, fwd, inv, job));
             }
         });
         if job.cancel.load(Ordering::Relaxed) {
             return None;
         }
+    }
+    if let Some(v) = voice {
+        data[VOCAL] = v;
     }
     Some(Stems { track_id: track.id, frames, data })
 }
@@ -247,9 +281,10 @@ struct Slice {
     mag: Vec<f32>,
 }
 
-/// Split samples `x0..x1` into `out` (the four kept parts' pieces).
+/// Split samples `x0..x1` into `out`: the kept parts to be made, by number,
+/// and their pieces. A `voice` given is taken out of the track first.
 #[allow(clippy::too_many_arguments)]
-fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mut [i16]>, fwd: Arc<dyn Fft<f32>>, inv: Arc<dyn Fft<f32>>, job: &Job) {
+fn split_range(track: &Track, voice: Option<&[i16]>, p: &Params, x0: usize, x1: usize, mut out: Vec<(usize, &mut [i16])>, fwd: Arc<dyn Fft<f32>>, inv: Arc<dyn Fft<f32>>, job: &Job) {
     let (n, hop, bins) = (p.n, p.hop, p.bins);
     let width = (2 * TIME_REACH + 1) as usize;
     let mut ring: Vec<Slice> = (0..width).map(|_| Slice { left: vec![Complex32::default(); bins], right: vec![Complex32::default(); bins], mag: vec![0.0; bins] }).collect();
@@ -262,6 +297,13 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
     let mut masks = vec![[0.0f32; KEPT]; bins];
     let norm = 0.5 / n as f32;
     let view = track.view();
+    let sound = |i: isize| {
+        let (l, r) = view.frame(i);
+        match voice {
+            Some(v) if i >= 0 && (i as usize) < v.len() / 2 => (l - from_i16(v[i as usize * 2]), r - from_i16(v[i as usize * 2 + 1])),
+            _ => (l, r),
+        }
+    };
     let range = centres(p, x0, x1);
     let (first, last) = (*range.start(), *range.end());
     for g in first - TIME_REACH..=last + TIME_REACH {
@@ -271,7 +313,7 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
         // Spectrum of frame g: both channels in one transform.
         let start = g * hop as isize - (n / 2) as isize;
         for (i, z) in buf.iter_mut().enumerate() {
-            let (l, r) = view.frame(start + i as isize);
+            let (l, r) = sound(start + i as isize);
             *z = Complex32::new(l * p.window[i], r * p.window[i]);
         }
         fwd.process_with_scratch(&mut buf, &mut scratch);
@@ -311,12 +353,13 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
             let alike = if power > 1e-20 { (2.0 * (l * r.conj()).re / power).max(0.0) } else { 0.0 };
             let centre = alike * alike * alike * alike;
             let bass = harmonic * p.bass[k];
-            let vocal = (harmonic - bass) * p.voice[k] * centre;
+            // With the voice out already, what is left in the middle is not one.
+            let vocal = if voice.is_some() { 0.0 } else { (harmonic - bass) * p.voice[k] * centre };
             *m = [vocal, harmonic - bass - vocal, bass, percussive * p.kick[k]];
         }
 
         // Each kept part back to sound, overlapped into `acc`.
-        for part in 0..KEPT {
+        for &(part, _) in &out {
             for k in 0..bins {
                 let w = masks[k][part];
                 let (l, r) = (mid.left[k] * w, mid.right[k] * w);
@@ -336,8 +379,8 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
 
         // The first `hop` samples are done: no later frame reaches them.
         let at = c * hop as isize - (n / 2) as isize;
-        for (part, piece) in out.iter_mut().enumerate() {
-            let a = &mut acc[part * n..(part + 1) * n];
+        for (part, piece) in out.iter_mut() {
+            let a = &mut acc[*part * n..(*part + 1) * n];
             for (i, s) in a[..hop].iter().enumerate() {
                 let x = at + i as isize;
                 if x >= x0 as isize && x < x1 as isize {
@@ -354,8 +397,13 @@ fn split_range(track: &Track, p: &Params, x0: usize, x1: usize, mut out: Vec<&mu
 }
 
 #[inline]
-fn to_i16(x: f32) -> i16 {
+pub(crate) fn to_i16(x: f32) -> i16 {
     (x / SCALE * 32767.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+#[inline]
+fn from_i16(x: i16) -> f32 {
+    x as f32 * (SCALE / 32767.0)
 }
 
 #[cfg(test)]
@@ -501,6 +549,50 @@ mod tests {
         let a = separate(&track, 1, &Job::default()).unwrap();
         let b = separate(&track, 7, &Job::default()).unwrap();
         assert_eq!(a.data, b.data);
+    }
+
+    #[test]
+    fn a_voice_given_is_the_vocal_and_the_rest_is_split_without_it() {
+        let (truth, track) = parts(4.0);
+        let voice: Vec<i16> = truth[VOCAL].iter().map(|x| to_i16(*x)).collect();
+        // The job counted something else before.
+        let job = Job::default();
+        job.begin(3);
+        job.done.store(3, Ordering::Relaxed);
+        let stems = separate_with_vocal(&track, voice.clone(), 3, &job).unwrap();
+        assert_eq!(job.progress(), 1.0);
+        assert_eq!(job.done.load(Ordering::Relaxed), job.total.load(Ordering::Relaxed));
+        assert!(stems.vocal() == voice);
+        let got: Vec<Vec<f32>> = (0..STEMS).map(|k| stems.render(&track, k)).collect();
+        let mix = track.as_slice().unwrap();
+        let worst = (0..mix.len()).map(|j| (got.iter().map(|s| s[j]).sum::<f32>() - mix[j]).abs()).fold(0.0, f32::max);
+        assert!(worst < 2e-4, "{worst}");
+
+        let skip = SR as usize * 2;
+        for (j, t) in truth.iter().enumerate() {
+            let share: Vec<f64> = got.iter().map(|g| dot(&g[skip..], &t[skip..]) / dot(&t[skip..], &t[skip..])).collect();
+            assert!((0..STEMS).all(|k| k == j || share[k] < share[j]) && share[j] > 0.6, "{}: {share:?}", NAMES[j]);
+            // None of the voice is left for the others.
+            assert!(j != VOCAL || share[1..].iter().all(|s| s.abs() < 0.02), "{share:?}");
+        }
+
+        for threads in [1, 7] {
+            assert!(separate_with_vocal(&track, voice.clone(), threads, &Job::default()).unwrap().data == stems.data, "{threads} threads");
+        }
+        assert!(separate_with_vocal(&track, voice[2..].to_vec(), 2, &Job::default()).is_none(), "another track's voice");
+    }
+
+    #[test]
+    fn no_voice_found_means_an_empty_vocal() {
+        // The held sound in the middle goes to the melody then, not to a
+        // vocal of our own.
+        let (truth, track) = parts(4.0);
+        let stems = separate_with_vocal(&track, vec![0; track.frames() * 2], 4, &Job::default()).unwrap();
+        assert!(stems.render(&track, VOCAL).iter().all(|x| *x == 0.0));
+        let skip = SR as usize * 2;
+        let t = &truth[VOCAL][skip..];
+        let share = dot(&stems.render(&track, 1)[skip..], t) / dot(t, t);
+        assert!(share > 0.8, "{share}");
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod input;
 mod keylock;
 pub mod meta;
 mod metronome;
+pub mod nn;
 pub mod poscode;
 pub mod resample;
 pub mod sampler;
@@ -41,6 +42,7 @@ pub mod stretch;
 pub mod stream;
 pub mod timecode;
 pub mod track;
+pub mod vocal;
 pub mod zipped;
 
 pub use announce::{AnnounceCmd, Over};
