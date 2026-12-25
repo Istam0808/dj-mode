@@ -8,6 +8,8 @@ import { decades, genres, parseRule, SMART, EMPTY_RULE } from "../lib/filters";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { FilterEditor, newFilterDraft, type FilterDraft } from "./FilterEditor";
 import { ImportDialog } from "./ImportDialog";
+import { useNeural } from "../lib/neural";
+import { prepareAt, prepareText } from "../lib/neuralInfo";
 import { usePicks } from "../lib/picks";
 import { openPodcast, usePodcast } from "../lib/podcast";
 import { useRequests } from "../lib/requests";
@@ -444,7 +446,10 @@ export function LibrarySidebar() {
         ))}
       <PodcastRow />
 
-      <AnalyzeBar />
+      <div className="folder-jobs">
+        <AnalyzeBar />
+        <VocalBar />
+      </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {draft && (
@@ -487,6 +492,23 @@ function RenameBox({ name, onDone }: { name: string; onDone: (name: string | nul
         if (e.key === "Escape") finish(null);
       }}
     />
+  );
+}
+
+/** Clean voices being made ahead, from the menu of the tracks. */
+function VocalBar() {
+  const p = useNeural((s) => s.status?.prepare ?? null);
+  if (!p) return null;
+  return (
+    <div className="analyze-bar running" title={prepareText(p)}>
+      <div className="analyze-fill" style={{ width: `${p.total ? (100 * p.done) / p.total : 0}%` }} />
+      <span>
+        Вокал {prepareAt(p)} / {p.total}
+      </span>
+      <button className="analyze-stop" title="Остановить" onClick={() => api.neuralPrepareStop().catch(fail)}>
+        ×
+      </button>
+    </div>
   );
 }
 

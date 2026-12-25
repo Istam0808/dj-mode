@@ -1046,6 +1046,7 @@ canvas.vu {
 }
 
 .stem {
+  position: relative;
   height: 24px;
   padding: 0 2px;
   border: 1px solid var(--line);
@@ -1081,6 +1082,23 @@ canvas.vu {
   border-radius: 1px;
   background: var(--deck);
   transition: width 0.15s linear;
+}
+
+/* The voice is the network's: a dot; a ring while the network is at it. */
+.stem.neural::after,
+.stem.refining::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--deck);
+}
+
+.stem.neural::after {
+  background: var(--deck);
 }
 
 .decks.four .stem {
@@ -3084,6 +3102,22 @@ select.poi-len {
   color: var(--dim);
 }
 
+/* Under the lists. What runs stays in sight, however long they are. */
+.folder-jobs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.folder-jobs:has(.running) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--panel);
+  /* (Over the edge of the list as well.) */
+  box-shadow: 0 8px 0 var(--panel);
+}
+
 .analyze-bar {
   position: relative;
   display: flex;
@@ -3109,6 +3143,7 @@ button.analyze-bar:hover {
 .analyze-bar span {
   position: relative;
   font-family: var(--font-num);
+  white-space: nowrap;
 }
 
 .analyze-fill {
@@ -3349,6 +3384,80 @@ button.analyze-bar:hover {
   align-items: center;
   gap: 8px;
   color: var(--text);
+}
+
+/* The settings are always longer than the window. A bar that comes only after
+   the first layout makes the rows narrower, and WebKit keeps the height of
+   those that wrap then: a card would hang out of its section. */
+.modal:has(> .neural-settings) {
+  overflow-y: scroll;
+}
+
+/* The optional model. */
+.neural-settings > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.neural-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+
+.neural-card p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.neural-card p.error {
+  color: var(--red);
+}
+
+.neural-card .neural-facts {
+  font-size: 11px;
+}
+
+.neural-row,
+.neural-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.neural-actions {
+  gap: 6px;
+}
+
+.neural-row button {
+  margin-left: auto;
+}
+
+.neural-row .neural-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal .neural-row label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal .neural-row select {
+  height: 26px;
 }
 
 .folder-pick {

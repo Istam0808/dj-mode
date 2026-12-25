@@ -5,6 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { watchDownloads } from "./downloads";
 import { watchUpdates } from "./update";
+import { watchNeural } from "./neural";
+import type { News } from "./neuralInfo";
 import { watchAnnounce } from "./announce";
 import { watchRequests } from "./requests";
 import { watchSchedule } from "./schedule";
@@ -597,6 +599,13 @@ export const useStore = create<State>()((set, get) => ({
 
 let toastTimer = 0;
 
+/** News of the optional model; what is done about it in the settings is one
+ * press away. */
+export function notifyNeural({ text, settings }: News) {
+  const { settingsOpen, notify } = useStore.getState();
+  notify(text, settings && !settingsOpen ? { label: "Настройки", run: () => useStore.setState({ settingsOpen: true }) } : undefined);
+}
+
 function patchDeck(deck: number, patch: Partial<DeckInfo>) {
   const s = useStore.getState();
   useStore.setState({ decks: s.decks.map((d, i) => (i === deck ? { ...d, ...patch } : d)) });
@@ -825,6 +834,7 @@ export async function startBridge() {
 
   await watchDownloads((msg) => useStore.getState().notify(msg));
   await watchUpdates();
+  await watchNeural(notifyNeural, () => useStore.getState().stemsMode === "off");
   await watchSchedule((msg) => useStore.getState().notify(msg));
   await watchAnnounce((msg, action) => useStore.getState().notify(msg, action));
   await watchRequests((msg) => useStore.getState().notify(msg));

@@ -55,6 +55,9 @@ import type {
   MidiMap,
   MixAdvice,
   MixerAction,
+  NeuralId,
+  NeuralSettings,
+  NeuralStatus,
   Play,
   Poi,
   PoiInfo,
@@ -709,6 +712,37 @@ export const api = {
   },
   stemsSplit(deck: number) {
     invoke("stems_split", { deck }).catch(report);
+  },
+  /** Changes come as "neural-status", the whole of it each time. */
+  neuralGet() {
+    return invoke<NeuralStatus>("neural_get");
+  },
+  neuralSet(settings: NeuralSettings) {
+    return invoke<void>("neural_set", { settings });
+  },
+  /** From the model's page; goes on where it was stopped. */
+  neuralDownload(model: NeuralId) {
+    return invoke<void>("neural_download", { model });
+  },
+  neuralCancel(model: NeuralId) {
+    return invoke<void>("neural_cancel", { model });
+  },
+  /** The model's files, downloaded by hand: known by what is in them. */
+  neuralAddFiles(paths: string[]) {
+    return invoke<NeuralStatus>("neural_add_files", { paths });
+  },
+  neuralRemove(model: NeuralId) {
+    return invoke<void>("neural_remove", { model });
+  },
+  /** Make the clean voice of these tracks ahead, one after another. */
+  neuralPrepare(paths: string[]) {
+    return invoke<void>("neural_prepare", { paths });
+  },
+  neuralPrepareStop() {
+    return invoke<void>("neural_prepare_stop");
+  },
+  neuralClearCache() {
+    return invoke<void>("neural_clear_cache");
   },
 
   sampler(action: SamplerAction) {

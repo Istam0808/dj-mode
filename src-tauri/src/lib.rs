@@ -20,6 +20,7 @@ mod look;
 mod lyrics;
 mod mixplan;
 mod net;
+mod neural;
 mod online;
 mod overlay;
 mod phrases;
@@ -46,6 +47,7 @@ mod timecode;
 mod tracklinks;
 mod tts;
 mod video;
+mod vocals;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -73,6 +75,9 @@ pub struct DeckSlot {
     /// The decoded track (shared with the engine), for recording samples.
     pub track: Option<Arc<Track>>,
     pub meta: Option<TrackMeta>,
+    /// The file's `cache::key` when the deck read it: by now another one may
+    /// be there under the same name. None: it changed while it was opened.
+    pub file_key: Option<String>,
     pub analysis: Option<Analysis>,
     /// The grid on the deck: set by hand or detected.
     pub grid: Option<dj_engine::Beatgrid>,
@@ -91,6 +96,8 @@ pub struct DeckSlot {
     /// Envelopes of the stems for drawing: vocal, melody, bass, kick and
     /// hi-hat, a byte each, per waveform bin.
     pub stem_wave: Option<Arc<Vec<u8>>>,
+    /// The voice among the stems is the network's (see `neural`).
+    pub stems_neural: bool,
     /// The track is a file of a scratch bank: (bank, pad).
     pub sample: Option<(usize, usize)>,
 }
@@ -148,6 +155,8 @@ pub struct AppState {
     pub announce: announce::Announce,
     /// What the guests ask for from their phones.
     pub requests: requests::Requests,
+    /// The optional networks, and the voices made with them.
+    pub neural: neural::Neural,
     pub paths: Paths,
 }
 
@@ -193,6 +202,7 @@ pub fn run() {
             settings.scratch = settings.scratch.cleaned();
             settings.announce = settings.announce.cleaned();
             settings.video.slides = settings.video.slides.cleaned();
+            settings.neural = settings.neural.cleaned();
             // Before anything slow: the window is there at once.
             look::open_main(app.handle(), &settings.look.cleaned())?;
             let mut automix = automix::Runtime::default();
@@ -247,6 +257,7 @@ pub fn run() {
                 schedule: schedule::Scheduler::load(&data),
                 announce: announce::Announce::default(),
                 requests: requests::Requests::load(&data),
+                neural: neural::Neural::load(&data, &cache.with_file_name("stems")),
                 paths: Paths { data, cache },
             });
             sampler::activate(app.handle());
@@ -447,6 +458,15 @@ pub fn run() {
             stems::stems_get,
             stems::stems_set_mode,
             stems::stems_split,
+            neural::neural_get,
+            neural::neural_set,
+            neural::neural_download,
+            neural::neural_cancel,
+            neural::neural_add_files,
+            neural::neural_remove,
+            neural::neural_prepare,
+            neural::neural_prepare_stop,
+            neural::neural_clear_cache,
             video::video_get,
             video::video_set,
             video::video_window,
@@ -519,6 +539,7 @@ pub fn run() {
         .run(|app, event| {
             // Close a recording properly on quit, and end a stream.
             if let tauri::RunEvent::Exit = event {
+                neural::shutdown(app);
                 recorder::shutdown(app);
                 broadcast::shutdown(app);
                 remote::shutdown(app);

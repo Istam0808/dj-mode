@@ -654,7 +654,7 @@ mod tests {
 
         fn try_load(&mut self, deck: usize, path: &str, secs: f64, cues: Option<CueSet>, how: How) -> CmdResult<Left> {
             let track = Arc::new(Track::new(48000, vec![0.1; (secs * 48000.0) as usize * 2]));
-            let new = Opened { generation: self.next(), track, meta: TrackMeta { path: path.into(), ..TrackMeta::default() }, cues, hot_labels: Vec::new() };
+            let new = Opened { generation: self.next(), track, meta: TrackMeta { path: path.into(), ..TrackMeta::default() }, file_key: Some(format!("key of {path}")), cues, hot_labels: Vec::new() };
             let before = self.run(0.01);
             take_deck(&self.engine, deck, &mut self.slots[deck], &mut self.bank, new, &how, Some(&before[deck]))
         }
@@ -729,6 +729,7 @@ mod tests {
         assert!(b.back(0).unwrap().is_none(), "straight back, nothing to read");
         let d = &b.run(0.05)[0];
         assert_eq!((d.track_id, b.slots[0].track_id), (id, id));
+        assert_eq!(b.slots[0].file_key.as_deref(), Some("key of /m/track.mp3"), "of the file it was read from");
         assert!(!d.playing && near(d.position, 4.0), "{d:?}");
         assert_eq!((d.tempo, d.key_shift, d.hot_cues[1], d.bpm), (0.05, 2.0, Some(3.0), Some(120.0)));
         assert_eq!((b.slots[0].sample, b.slots[0].cues_dirty, b.slots[0].generation), (None, None, b.generation));

@@ -118,16 +118,51 @@ export interface ScratchBanks {
 
 /** When tracks are split into stems. */
 export type StemsMode = "load" | "demand" | "off";
-export type StemsState = "working" | "ready" | "long" | "none";
+/** "refining": the parts are ready and heard, the network is still at the voice. */
+export type StemsState = "working" | "ready" | "refining" | "long" | "none";
 export interface StemsEvent {
   deck: number;
   trackId: number;
   state: StemsState;
+  /** 0 … 1; while refining, of the better voice. */
   progress: number;
+  /** The voice on the deck is the network's. */
+  neural: boolean;
 }
 export interface StemsInfo {
   mode: StemsMode;
   decks: StemsState[];
+}
+
+/** An optional model, there once the DJ has downloaded it: "vocal" finds the
+ * voice for the stems. */
+export type NeuralId = "vocal";
+export type NeuralPhase = "absent" | "downloading" | "checking" | "ready" | "error";
+export interface NeuralModel {
+  id: NeuralId;
+  name: string;
+  licence: string;
+  /** Where its files come from. */
+  page: string;
+  /** Bytes, all its files together; `done`: of them here so far. */
+  size: number;
+  phase: NeuralPhase;
+  done: number;
+  message: string | null;
+}
+export interface NeuralSettings {
+  /** The network's voice on the decks. */
+  vocal: boolean;
+  /** Most the voices kept on disk may take. */
+  cacheGb: number;
+}
+export interface NeuralStatus {
+  settings: NeuralSettings;
+  models: NeuralModel[];
+  /** Taken by the voices kept on disk. */
+  cacheBytes: number;
+  /** Voices being made ahead, for the tracks picked in the library. */
+  prepare: { done: number; total: number; title: string } | null;
 }
 
 /** How the picture is mixed and what fills it. */

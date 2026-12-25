@@ -5,6 +5,7 @@ import { DECK_COLORS, DECK_NAMES, externalOutputs, useStore } from "../lib/store
 import { codeText, hasCode, learningText, liveText, modeOf, NEEDS_CODE, TIMECODE_MODES } from "../lib/timecodeInfo";
 import { deckName, learnRecord, patchTimecode, switchRecord, useTimecode } from "../lib/timecodeLearn";
 import { LookSection } from "./LookSection";
+import { NeuralSection } from "./NeuralSection";
 import { UpdateSection } from "./UpdateBanner";
 import type {
   AudioConfig,
@@ -177,6 +178,8 @@ export function Settings() {
 
         <StemsSection />
 
+        <NeuralSection />
+
         <RecordSection />
 
         <BroadcastSection />
@@ -235,8 +238,8 @@ function StemsSection() {
         </select>
       </label>
       <p className="hint">
-        Трек делится по спектру прямо на компьютере: пара секунд на трек, около 40 МБ памяти на минуту звука. Это не нейросеть: в
-        вокале остаётся часть того, что звучит по центру вместе с голосом.
+        Трек делится по спектру прямо на компьютере: пара секунд на трек, около 40 МБ памяти на минуту звука. Без нейросети: в вокале
+        остаётся часть того, что звучит по центру вместе с голосом. Чище — с моделью, ниже.
       </p>
     </section>
   );

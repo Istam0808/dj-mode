@@ -95,7 +95,9 @@ fn write_one(
         // The analysis cache is keyed by size and date, which the write
         // changes: carry the entry over so the track is not analysed again.
         let cached = cache::entry(&st.paths.cache, p);
+        let was = cache::key(p);
         write_tags(p, &edit)?;
+        crate::stems::retagged(&mut st.decks.lock().unwrap(), was.as_deref(), cache::key(p));
         if let Some(e) = &cached {
             cache::put(&st.paths.cache, p, e);
         }

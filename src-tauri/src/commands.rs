@@ -353,6 +353,7 @@ pub(crate) struct Opened {
     pub generation: u64,
     pub track: Arc<Track>,
     pub meta: TrackMeta,
+    pub file_key: Option<String>,
     pub cues: Option<CueSet>,
     pub hot_labels: Vec<cues::Label>,
 }
@@ -404,6 +405,7 @@ pub(crate) fn take_deck(e: &Engine, deck: usize, slot: &mut DeckSlot, bank: &mut
         track_id,
         track: Some(new.track),
         meta: Some(new.meta),
+        file_key: new.file_key,
         hot_labels: new.hot_labels,
         sample: how.sample,
         ..DeckSlot::default()
@@ -446,6 +448,7 @@ pub(crate) fn load_on(app: &AppHandle, deck: usize, path: String, how: How) -> C
             }
 
             // Playable as soon as its first moments are decoded.
+            let key = cache::key(&p);
             let loading = match decode::open(&p, &|| !current()) {
                 Ok(l) => l,
                 // Another track was loaded meanwhile; nothing to report.
@@ -460,6 +463,8 @@ pub(crate) fn load_on(app: &AppHandle, deck: usize, path: String, how: How) -> C
                     return;
                 }
             };
+            // (The same before and after: this is the file that was opened.)
+            let file_key = key.filter(|k| cache::key(&p).as_ref() == Some(k));
             let track = loading.track().clone();
             let track_id = track.id;
             let duration = track.duration();
@@ -468,6 +473,7 @@ pub(crate) fn load_on(app: &AppHandle, deck: usize, path: String, how: How) -> C
                 generation,
                 track: track.clone(),
                 meta: meta.clone(),
+                file_key,
                 cues: how.cues.or_else(|| cues::load(&st.paths.data, &p)),
                 hot_labels: hot_labels.clone(),
             };

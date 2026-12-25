@@ -42,6 +42,8 @@ import { useDownloads, type Download } from "../lib/downloads";
 import { beatAt } from "../lib/grid";
 import { adviceLine, barsLabel, countdown, whyText } from "../lib/mixTiming";
 import { useMix } from "../lib/mixwatch";
+import { useNeural } from "../lib/neural";
+import { stemsLook, vocalOn } from "../lib/neuralInfo";
 import { hasCode, modeOf, NEEDS_CODE, nextMode } from "../lib/timecodeInfo";
 import { patchTimecode } from "../lib/timecodeLearn";
 import type { MixAdvice } from "../lib/types";
@@ -976,18 +978,17 @@ function Stems({ deck }: { deck: number }) {
   const s = useStore(
     useShallow((st) => {
       const d = st.status?.decks[deck];
-      return { loaded: !!d?.loaded, ready: !!d?.stems, trackId: d?.trackId ?? 0, gains: (d?.stemGains ?? ALL_STEMS).join(",") };
+      return { loaded: !!d?.loaded, ready: !!d?.stems, trackId: d?.trackId ?? 0, duration: d?.duration ?? 0, gains: (d?.stemGains ?? ALL_STEMS).join(",") };
     }),
   );
   const mode = useStore((st) => st.stemsMode);
   const ev = useStore((st) => st.stems[deck]);
+  const network = useNeural((st) => vocalOn(st.status));
   const layout = useStore((st) => st.look.layout);
   if (mode === "off") return null;
   const gains = s.gains.split(",").map(Number);
   if (!shows(layout, "stems", inUse.stems(gains))) return null;
-  const mine = ev && ev.trackId === s.trackId ? ev : null;
-  const working = !s.ready && mine?.state === "working";
-  const long = mine?.state === "long";
+  const { long, progress, voice, title } = stemsLook({ ...s, mode, said: ev && ev.trackId === s.trackId ? ev : null, network });
   const set = (g: number[]) => api.deck(deck, { type: "setStemGains", value: g });
   const click = (i: number, solo: boolean) => {
     if (solo) {
@@ -1001,21 +1002,12 @@ function Stems({ deck }: { deck: number }) {
     const v = Math.min(1, Math.max(0, Math.round((gains[i] + (dy < 0 ? 0.1 : -0.1)) * 10) / 10));
     if (v !== gains[i]) set(gains.map((g, j) => (j === i ? v : g)));
   };
-  const status = long
-    ? "Трек длиннее 20 минут: на стемы не делится"
-    : working
-      ? `Стемы готовятся… ${Math.round((mine?.progress ?? 0) * 100)} %`
-      : !s.ready && s.loaded
-        ? mode === "demand"
-          ? "Стемы приготовятся по первому нажатию"
-          : "Стемы ещё не готовы"
-        : "Щелчок — убрать или вернуть, Shift+щелчок — только этот, колесо — громкость";
   return (
-    <div className={`stems-row ${s.ready ? "" : "waiting"}`} title={status}>
+    <div className={`stems-row ${s.ready ? "" : "waiting"}`} title={title}>
       {STEM_LABELS.map((label, i) => (
         <button
           key={label}
-          className={`stem ${gains[i] > 0 ? "on" : ""}`}
+          className={`stem ${gains[i] > 0 ? "on" : ""} ${i === 0 && voice ? voice : ""}`}
           style={{ "--lv": gains[i] } as React.CSSProperties}
           disabled={!s.loaded || long}
           onClick={(e) => click(i, e.shiftKey)}
@@ -1024,7 +1016,7 @@ function Stems({ deck }: { deck: number }) {
           {label}
         </button>
       ))}
-      {working && <div className="stems-progress" style={{ width: `${(mine?.progress ?? 0) * 100}%` }} />}
+      {progress !== null && <div className="stems-progress" style={{ width: `${progress * 100}%` }} />}
     </div>
   );
 }

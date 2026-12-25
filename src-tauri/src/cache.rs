@@ -54,7 +54,9 @@ pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {
     h
 }
 
-fn key(path: &Path) -> Option<String> {
+/// The entry's name for a file as it is now: another size or date, another
+/// name.
+pub(crate) fn key(path: &Path) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let h = fnv1a(&[

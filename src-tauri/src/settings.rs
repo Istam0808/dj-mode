@@ -26,6 +26,7 @@ pub struct Settings {
     pub scratch: crate::scratch::Settings,
     pub requests: crate::requests::Settings,
     pub announce: crate::announce::Settings,
+    pub neural: crate::neural::Settings,
 }
 
 const FILE: &str = "settings.json";
@@ -119,6 +120,7 @@ mod tests {
         s.scratch.pads[0] = "cut".into();
         s.announce.phrases = vec![crate::announce::Phrase { text: "Встречаем именинницу!".into(), file: None }];
         s.video.slides.folder = Some("/Картинки/Слайды".into());
+        s.neural = crate::neural::Settings { vocal: true, cache_gb: 7 };
         s
     }
 

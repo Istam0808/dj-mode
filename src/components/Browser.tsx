@@ -6,7 +6,7 @@ import { dropOnBankPad } from "../lib/scratchStore";
 import { formatBpm, formatTime, keysCompatible, pitchSemitones, shiftedKey, tracksLabel } from "../lib/format";
 import { rowHeight } from "../lib/look";
 import { parseRule, smartLabel, smartTracks, applyRule, type Reference } from "../lib/filters";
-import { DECK_COLORS, DECK_NAMES, live, shownDecks, trackPosition, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
+import { DECK_COLORS, DECK_NAMES, live, notifyNeural, shownDecks, trackPosition, useStore, type QuickFilters, type SortKey, type Source, type SourceItem } from "../lib/store";
 import type { AutomixMode, AutomixSettings, LibraryTrack, ListView } from "../lib/types";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { PoiEditor } from "./PoiEditor";
@@ -26,6 +26,8 @@ import { hasWords, searchWords, trackText } from "../lib/search";
 import { fileTitle } from "../lib/linkText";
 import { deckTrack, dropOnLink, linkTracks } from "../lib/trackLinks";
 import { barsLabel } from "../lib/mixTiming";
+import { useNeural } from "../lib/neural";
+import { prepareMenu, prepareNote, vocalOn } from "../lib/neuralInfo";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 
@@ -783,10 +785,33 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
       disabled: !!st.analyze?.running,
       onClick: () => api.analyze(paths).catch(fail),
     },
+    ...vocalMenu(paths),
     {
       label: IS_MAC ? "Показать в Finder" : "Показать в Проводнике",
       disabled: !one,
       onClick: () => one && api.reveal(one).catch(fail),
+    },
+  ];
+}
+
+/** The clean voice of these tracks, ready before they are played: only where
+ * the network is there and the decks take it. */
+function vocalMenu(paths: string[]): MenuItem[] {
+  const st = useStore.getState();
+  const { status } = useNeural.getState();
+  if (!status || !vocalOn(status) || st.stemsMode === "off") return [];
+  const known = new Map(st.library.tracks.map((t) => [t.path, t.duration]));
+  // (A track the library does not know: the app looks at it itself.)
+  const secs = paths.map((p) => known.get(p) ?? 0);
+  return [
+    {
+      label: "Подготовить чистый вокал",
+      ...prepareMenu(secs),
+      onClick: () =>
+        api.neuralPrepare(paths).then(
+          () => notifyNeural(prepareNote(secs, status)),
+          (e) => st.notify(String(e)),
+        ),
     },
   ];
 }

@@ -124,17 +124,18 @@ fn bare(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn agent() -> ureq::Agent {
+/// The system's TLS, and the app's name and version: all that a site hears
+/// of who asks.
+pub(crate) fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(Duration::from_secs(12)))
-        .user_agent(concat!("DJMode/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+    ureq::Agent::config_builder().tls_config(tls).user_agent(concat!("DJMode/", env!("CARGO_PKG_VERSION")))
+}
+
+fn agent() -> ureq::Agent {
+    agent_config().timeout_global(Some(Duration::from_secs(12))).build().into()
 }
 
 /// Whether a request may go now (None), else how long to wait: at most
@@ -458,10 +459,10 @@ pub async fn suggest_online(
     .map_err(|e| e.to_string())?
 }
 
-/// Open a YouTube or catalogue page in the browser.
+/// Open a YouTube or catalogue page, or a network's, in the browser.
 #[tauri::command]
 pub fn open_link(url: String) -> CmdResult<()> {
-    let allowed = ["https://www.youtube.com/", "https://www.deezer.com/"].iter().any(|p| url.starts_with(p));
+    let allowed = ["https://www.youtube.com/", "https://www.deezer.com/"].iter().any(|p| url.starts_with(p)) || crate::neural::is_page(&url);
     if !allowed || url.chars().any(|c| c.is_whitespace() || c == '"') {
         return Err("Эту ссылку открыть нельзя".into());
     }
