@@ -112,11 +112,24 @@ fn check_codec(codec: Codec, sample_rate: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// How AAC writes a sample rate: its place in this list.
+fn rate_index(sample_rate: u32) -> u8 {
+    const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+    RATES.iter().position(|&r| r == sample_rate).unwrap_or(4) as u8
+}
+
+/// What goes ahead of AAC frames without headers, in a film file or a live
+/// video: AAC-LC, stereo, at `sample_rate` (an AudioSpecificConfig).
+pub fn aac_config(sample_rate: u32) -> [u8; 2] {
+    // Five bits of kind (2 is LC), four of rate, four of channels.
+    let bits = 2u16 << 11 | (rate_index(sample_rate) as u16) << 7 | 2 << 3;
+    bits.to_be_bytes()
+}
+
 /// The ADTS frame header (7 bytes, no CRC) for one AAC-LC stereo frame of
 /// `payload` bytes, so a stream can be joined at any frame.
 pub fn adts_header(sample_rate: u32, payload: usize) -> [u8; 7] {
-    const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
-    let index = RATES.iter().position(|&r| r == sample_rate).unwrap_or(4) as u8;
+    let index = rate_index(sample_rate);
     let len = (payload + 7) as u32;
     let (profile, channels) = (1u8, 2u8); // AAC LC, stereo
     [
@@ -166,17 +179,22 @@ impl StreamEncoder {
     /// (AAC with an ADTS header each, MP3 as the encoder makes them).
     pub fn encode(&mut self, data: &[f32], out: &mut Vec<u8>) -> io::Result<()> {
         let (codec, rate) = (self.codec, self.sample_rate);
-        let mut frame = |f: &[u8]| {
+        self.encode_frames(data, &mut |f| {
             if codec == Codec::Aac {
                 out.extend_from_slice(&adts_header(rate, f.len()));
             }
             out.extend_from_slice(f);
-        };
+        })
+    }
+
+    /// The same, as the encoder makes them: each AAC frame on its own and
+    /// without a header (MP3 may come several at a time).
+    pub fn encode_frames(&mut self, data: &[f32], frame: &mut dyn FnMut(&[u8])) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(any(target_os = "macos", windows))]
-            StreamInner::System(s) => s.encode(data, &mut frame),
+            StreamInner::System(s) => s.encode(data, frame),
             #[cfg(not(windows))]
-            StreamInner::Mp3(s) => s.encode(data, &mut frame),
+            StreamInner::Mp3(s) => s.encode(data, frame),
         }
     }
 }
@@ -198,6 +216,13 @@ mod tests {
         let len = ((h[3] as usize & 3) << 11) | ((h[4] as usize) << 3) | (h[5] as usize >> 5);
         assert_eq!(len, 307);
         assert_eq!((adts_header(44100, 0)[2] >> 2) & 0xF, 4);
+    }
+
+    #[test]
+    fn aac_config_fields() {
+        // The two every AAC-LC stereo file of these rates has.
+        assert_eq!(aac_config(44100), [0x12, 0x10]);
+        assert_eq!(aac_config(48000), [0x11, 0x90]);
     }
 
     #[cfg(target_os = "macos")]

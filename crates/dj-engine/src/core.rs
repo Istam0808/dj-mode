@@ -27,7 +27,7 @@ pub(crate) enum Garbage {
 }
 
 /// Internal processing block, in frames.
-const BLOCK: usize = 256;
+pub(crate) const BLOCK: usize = 256;
 
 /// The sandbox: the audience goes on hearing the deck that was playing,
 /// as it was, while a stand-in takes its place and everything else is
@@ -73,6 +73,7 @@ pub(crate) struct Core {
     /// Where the master goes while recording.
     rec: Option<rtrb::Producer<f32>>,
     cast: Option<rtrb::Producer<f32>>,
+    vid: Option<rtrb::Producer<f32>>,
     rec_phones: bool,
     capture: Option<Capture>,
     sr: f64,
@@ -86,7 +87,14 @@ pub(crate) struct Core {
     shadow_buf: Vec<f32>,
     /// The mix while the sandbox plays: for the headphones.
     rehearsal: Vec<f32>,
+    /// The hall in one ear, the rehearsal in the other; and how far the
+    /// headphones have got there, 0…1.
+    split: bool,
+    split_now: f32,
 }
+
+/// The headphones take this long to go from both ears alike to one each.
+const SPLIT_SECS: f64 = 0.01;
 
 /// Channel fader position (0 … 1) to gain.
 fn fader_gain(v: f32) -> f32 {
@@ -155,6 +163,7 @@ impl Core {
             mfx_pos: 0.0,
             rec: None,
             cast: None,
+            vid: None,
             rec_phones: false,
             capture: None,
             sr,
@@ -165,6 +174,8 @@ impl Core {
             shadow: Box::new(Deck::new(sr, XfAssign::Thru)),
             shadow_buf: vec![0.0; BLOCK * 2],
             rehearsal: vec![0.0; BLOCK * 2],
+            split: false,
+            split_now: 0.0,
         }
     }
 
@@ -186,10 +197,12 @@ impl Core {
         // A recording cannot change rate half way: end it (its writer
         // notices and closes the file).
         self.rec = None;
-        // The stream takes up a new tap at the new rate.
+        // The stream and the video take up a new tap at the new rate.
         self.cast = None;
+        self.vid = None;
         // Nor the sandbox.
         self.sandbox_end();
+        self.split_now = 0.0;
         self.sweep_stems();
         self.shadow.set_sample_rate(sr);
     }
@@ -272,10 +285,11 @@ impl Core {
                 }
                 Command::Deck(..) => {}
                 Command::Mixer(m) => self.handle_mixer(m),
-                // (A replaced or stopped producer is never the last owner of
-                // its buffer: the writer holds on until it sees it go.)
+                // (A tap stopped, replaced or run out is never the last owner
+                // of its buffer: `RecordTap` sees to it.)
                 Command::Record(p) => self.rec = p,
                 Command::Broadcast(p) => self.cast = p,
+                Command::VideoTap(p) => self.vid = p,
                 Command::Announce(c) => {
                     let garbage = &mut self.garbage;
                     self.announcer.handle(c, &mut |t| {
@@ -326,6 +340,7 @@ impl Core {
             }
             MixerCmd::Sandbox(true) => self.sandbox_start(),
             MixerCmd::Sandbox(false) => self.sandbox_end(),
+            MixerCmd::SandboxSplit(on) => self.split = on,
         }
     }
 
@@ -729,6 +744,23 @@ impl Core {
             h[0] = ((h[0] * (1.0 - mix) + m[0] * mix) * vol).clamp(-1.0, 1.0);
             h[1] = ((h[1] * (1.0 - mix) + m[1] * mix) * vol).clamp(-1.0, 1.0);
         }
+        // The sandbox in different ears: the hall on the left, what the
+        // headphones have now on the right. (A split cable has one channel
+        // for them: there they stay as they are.)
+        if self.routing != Routing::MasterHeadphones {
+            self.split_now = 0.0;
+        } else if self.split_now > 0.0 || (self.split && rehearsing) {
+            let to = if self.split && rehearsing { 1.0 } else { 0.0 };
+            let step = (1.0 / (SPLIT_SECS * self.sr)) as f32;
+            for (h, m) in phones.chunks_exact_mut(2).zip(master.chunks_exact(2)) {
+                self.split_now += (to - self.split_now).clamp(-step, step);
+                let s = self.split_now;
+                let hall = 0.5 * (m[0] + m[1]) * vol;
+                let own = 0.5 * (h[0] + h[1]);
+                h[0] = (h[0] * (1.0 - s) + hall * s).clamp(-1.0, 1.0);
+                h[1] = h[1] * (1.0 - s) + own * s;
+            }
+        }
 
         if let Some(p) = &mut self.rec {
             let src = if self.rec_phones { &*phones } else { &*master };
@@ -741,9 +773,9 @@ impl Core {
                 }
             }
         }
-        // The stream is what the audience hears; if its reader falls
-        // behind, it loses this block, not the sound.
-        if let Some(p) = &mut self.cast {
+        // The stream and the video have what the audience hears; if a reader
+        // falls behind, it loses this block, not the sound.
+        for p in [&mut self.cast, &mut self.vid].into_iter().flatten() {
             if let Ok(chunk) = p.write_chunk_uninit(master.len()) {
                 chunk.fill_from_iter(master.iter().copied());
             }
@@ -1007,6 +1039,101 @@ mod tests {
     }
 
     #[test]
+    fn a_video_has_the_master_beside_a_recording_and_a_stream() {
+        let (mut c, mut tx, _g) = core();
+        load(&mut tx, 0, 120.0);
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        let mut taps = Vec::new();
+        for start in [Command::Record, Command::Broadcast, Command::VideoTap] {
+            let (p, r) = rtrb::RingBuffer::<f32>::new(1 << 16);
+            tx.push(start(Some(p))).ok();
+            taps.push(r);
+        }
+        let mut out = vec![0.0; 1024];
+        c.process(&mut out);
+        assert!(out.iter().any(|x| x.abs() > 0.01), "something is playing");
+        for r in &mut taps {
+            assert_eq!(std::iter::from_fn(|| r.pop().ok()).collect::<Vec<f32>>(), out);
+        }
+        // Each stops on its own; a new rate ends the video's too.
+        tx.push(Command::Record(None)).ok();
+        tx.push(Command::Broadcast(None)).ok();
+        c.process(&mut out);
+        assert!(taps[0].is_abandoned() && taps[1].is_abandoned() && !taps[2].is_abandoned());
+        assert_eq!(std::iter::from_fn(|| taps[2].pop().ok()).collect::<Vec<f32>>(), out);
+        c.set_format(44100.0, 2);
+        assert!(taps[2].is_abandoned());
+    }
+
+    #[test]
+    fn a_tap_left_behind_is_not_freed_by_the_audio_thread() {
+        type Start = fn(Option<rtrb::Producer<f32>>) -> Command;
+        type End = fn(&mut Core, &mut rtrb::Producer<Command>, Start);
+        let (mut c, mut tx, _g) = core();
+        let (left, waiting) = crossbeam_channel::unbounded();
+        let mut taps = Vec::new();
+        let stop: End = |_, tx, start| tx.push(start(None)).unwrap();
+        let another: End = |_, tx, start| tx.push(start(Some(rtrb::RingBuffer::new(1 << 16).0))).unwrap();
+        let new_rate: End = |c, _, _| c.set_format(44100.0, 2);
+        let by_itself: End = |c, _, _| c.process(&mut vec![0.0; 48000 * 2]);
+        let cases: [(Start, [End; 3]); 4] = [
+            (Command::Record, [stop, another, new_rate]),
+            (Command::Broadcast, [stop, another, new_rate]),
+            (Command::VideoTap, [stop, another, new_rate]),
+            (|p| Command::Capture(p.map(|p| (p, 0.5))), [stop, another, by_itself]),
+        ];
+        let mut out = vec![0.0; 1024];
+        for (start, ends) in cases {
+            for end in ends {
+                let (p, tap) = crate::engine::RecordTap::kept(1 << 16, left.clone());
+                tx.push(start(Some(p))).ok();
+                c.process(&mut out);
+                drop(tap);
+                crate::engine::sweep(&mut taps, &waiting);
+                assert_eq!(taps.len(), 1, "the engine still has its end, so the reader's waits");
+                end(&mut c, &mut tx, start);
+                c.process(&mut out);
+                // Let go of while the other end was there: not freed by that.
+                assert!(taps[0].is_abandoned());
+                crate::engine::sweep(&mut taps, &waiting);
+                assert!(taps.is_empty(), "now it is");
+                c.set_format(48000.0, 2);
+            }
+        }
+        // As a rule the engine goes first, and nothing has to wait.
+        let (p, tap) = crate::engine::RecordTap::kept(16, left);
+        drop(p);
+        assert!(tap.closed());
+        drop(tap);
+        assert!(waiting.is_empty());
+    }
+
+    #[test]
+    fn all_taps_of_the_engine_wait_for_it() {
+        let e = crate::engine::Engine::new();
+        drop([e.record_start(), e.broadcast_start(), e.video_tap_start(), e.capture_start(4.0)].map(Option::unwrap));
+        let mut c = e.core.lock().unwrap();
+        c.process(&mut [0.0; 1024]);
+        let taps = [c.rec.as_ref(), c.cast.as_ref(), c.vid.as_ref(), c.capture.as_ref().map(|c| &c.tx)];
+        assert!(taps.iter().all(|p| !p.unwrap().is_abandoned()));
+    }
+
+    #[test]
+    fn a_tap_that_lost_sound_is_full() {
+        let (mut c, mut tx, _g) = core();
+        let (p, mut tap) = crate::engine::RecordTap::pair(BLOCK * 2 * 3);
+        tx.push(Command::VideoTap(Some(p))).ok();
+        let mut buf = Vec::new();
+        for (blocks, full) in [(2, false), (3, true), (4, true), (1, false)] {
+            c.process(&mut vec![0.0; BLOCK * 2 * blocks]);
+            assert_eq!(tap.full(), full, "{blocks} blocks");
+            buf.clear();
+            tap.drain(&mut buf, usize::MAX);
+            assert_eq!(buf.len(), BLOCK * 2 * blocks.min(3));
+        }
+    }
+
+    #[test]
     fn records_the_headphones_when_asked() {
         let (mut c, mut tx, _g) = core();
         load(&mut tx, 0, 120.0);
@@ -1260,6 +1387,81 @@ mod tests {
         assert!(snap.decks[0].playing);
         assert!(snap.decks[0].hot_cues[3] == Some(15.0), "the cue set in the rehearsal stays");
         assert!((last as f64 - snap.decks[0].position * per_sec).abs() < 0.01, "the deck is where the copy was");
+    }
+
+    /// The sandbox over a track with sides of its own: 0.3 and 0.1 in the
+    /// hall, 0.1 and 0.5 at 10 s, where the rehearsal is.
+    fn sides_core(routing: Routing, split: bool) -> (Core, rtrb::Producer<Command>) {
+        let (mut c, mut tx, _g) = sandbox_core();
+        c.set_routing(routing);
+        let sides: Vec<f32> = (0..48000 * 20).flat_map(|i| if i < 480_000 { [0.3, 0.1] } else { [0.1, 0.5] }).collect();
+        tx.push(Command::Deck(0, DeckCmd::Load(Arc::new(Track::new(48000, sides))))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Play)).ok();
+        tx.push(Command::Mixer(MixerCmd::SandboxSplit(split))).ok();
+        (c, tx)
+    }
+
+    fn frames(c: &mut Core, blocks: usize) -> Vec<[f32; 4]> {
+        let mut out = vec![0.0; blocks * BLOCK * 4];
+        c.process(&mut out);
+        out.chunks_exact(4).map(|f| [f[0], f[1], f[2], f[3]]).collect()
+    }
+
+    #[test]
+    fn the_sandbox_can_have_an_ear_for_the_hall_and_one_for_the_rehearsal() {
+        let near = |f: [f32; 4], to: [f32; 4]| assert!(f.iter().zip(to).all(|(a, b)| (a - b).abs() < 1e-3), "{f:?}, not {to:?}");
+        let (mut c, mut tx) = sides_core(Routing::MasterHeadphones, true);
+        // Outside the sandbox: stereo, as ever. (Master and headphones at 0.8.)
+        near(*frames(&mut c, 40).last().unwrap(), [0.24, 0.08, 0.192, 0.064]);
+        tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+        tx.push(Command::Deck(0, DeckCmd::Seek(12.0))).ok();
+        let f = *frames(&mut c, 40).last().unwrap();
+        assert!(c.shared.snapshot().sandbox.is_some());
+        near(f, [0.24, 0.08, 0.128, 0.192]);
+        // The cue, and the blend of it with the mix, are the right ear's.
+        tx.push(Command::Deck(0, DeckCmd::SetPfl(true))).ok();
+        near(*frames(&mut c, 40).last().unwrap(), [0.24, 0.08, 0.128, 0.24]);
+        tx.push(Command::Mixer(MixerCmd::HeadphoneMix(0.5))).ok();
+        near(*frames(&mut c, 40).last().unwrap(), [0.24, 0.08, 0.128, 0.216]);
+        // A recording of the headphones has the ears as they are heard.
+        let (p, mut r) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        tx.push(Command::Mixer(MixerCmd::RecordHeadphones(true))).ok();
+        tx.push(Command::Record(Some(p))).ok();
+        let heard: Vec<f32> = frames(&mut c, 4).iter().flat_map(|f| [f[2], f[3]]).collect();
+        assert_eq!(std::iter::from_fn(|| r.pop().ok()).collect::<Vec<f32>>(), heard);
+        // Over: both ears hear the deck, where the audience is.
+        tx.push(Command::Mixer(MixerCmd::Sandbox(false))).ok();
+        near(*frames(&mut c, 40).last().unwrap(), [0.24, 0.08, 0.216, 0.072]);
+    }
+
+    #[test]
+    fn different_ears_come_and_go_smoothly_and_leave_the_rest_alone() {
+        let run = |routing: Routing, split: bool, switch: bool| {
+            let (mut c, mut tx) = sides_core(routing, split);
+            let mut all = frames(&mut c, 20);
+            tx.push(Command::Mixer(MixerCmd::Sandbox(true))).ok();
+            tx.push(Command::Deck(0, DeckCmd::Seek(12.0))).ok();
+            all.extend(frames(&mut c, 20));
+            for on in [true, false] {
+                if switch {
+                    tx.push(Command::Mixer(MixerCmd::SandboxSplit(on))).ok();
+                }
+                all.extend(frames(&mut c, 20));
+            }
+            all
+        };
+        let plain = run(Routing::MasterHeadphones, false, false);
+        let switched = run(Routing::MasterHeadphones, false, true);
+        let (on, off) = (40 * BLOCK, 60 * BLOCK);
+        assert!(switched.iter().zip(&plain).all(|(a, b)| a[..2] == b[..2]), "the hall hears none of it");
+        assert!((switched[off - 1][2] - 0.128).abs() < 1e-3 && (switched[off - 1][3] - 0.192).abs() < 1e-3, "{:?}", switched[off - 1]);
+        let step = switched[on - 1..].windows(2).flat_map(|w| [w[1][2] - w[0][2], w[1][3] - w[0][3]]).fold(0.0f32, |m, d| m.max(d.abs()));
+        assert!(step < 0.001, "a step of {step}");
+        // Off again, the output is the same to the bit, 10 ms later.
+        assert_eq!(switched[..on], plain[..on]);
+        assert_eq!(switched[off + 481..], plain[off + 481..]);
+        // One channel is all a split cable has for the headphones.
+        assert_eq!(run(Routing::SplitMono, true, true), run(Routing::SplitMono, false, false));
     }
 
     #[test]

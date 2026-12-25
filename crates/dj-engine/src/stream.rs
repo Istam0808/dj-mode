@@ -1,6 +1,7 @@
 //! Encoders for a live stream (a radio server, or listeners straight in):
 //! Ogg Vorbis and MP3 everywhere, AAC from the system's own encoder. Output
 //! comes in whole pages or frames, so a listener can join at any chunk.
+//! And AAC frame by frame for the sound of a video ([`AacFrames`]).
 
 use std::io::{self, Write};
 use std::num::{NonZeroU32, NonZeroU8};
@@ -8,6 +9,9 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use symphonia::core::codecs::audio::{well_known::CODEC_ID_AAC, AudioCodecParameters, AudioDecoderOptions};
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Duration, Timestamp};
 use sys_encode::{Codec, StreamEncoder};
 use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoder, VorbisEncoderBuilder};
 
@@ -245,6 +249,125 @@ impl CastEncoder {
     }
 }
 
+/// Samples (of each channel) in a frame of AAC.
+const AAC_FRAME: usize = 1024;
+
+/// The sound of a video: AAC frames without headers, at a rate that stays
+/// the same while the engine's may change (another card). Frame `n` holds
+/// the samples from `n * 1024` on, exactly: what the encoder puts before the
+/// first of them is dropped. The last of the sound stays inside until more
+/// comes: a tenth of a second of silence after the end brings it out.
+///
+/// Make it on the thread that encodes (Windows ties its encoder to one).
+pub struct AacFrames {
+    rate: u32,
+    input_rate: u32,
+    /// From the engine's rate, if that is another.
+    convert: Option<Resampler>,
+    /// Next for the encoder, at `rate`.
+    ready: Vec<f32>,
+    enc: StreamEncoder,
+    /// Frames still to drop.
+    skip: usize,
+}
+
+impl AacFrames {
+    /// For sound at `engine_rate`, at about `kbps`.
+    pub fn new(engine_rate: u32, kbps: u32) -> io::Result<AacFrames> {
+        if engine_rate == 0 {
+            return Err(io::Error::other("no sample rate"));
+        }
+        let rate = Codec::Aac.rate_for(engine_rate);
+        let enc = StreamEncoder::new(Codec::Aac, rate, kbps)?;
+        // Silence first, so that what is dropped is whole frames.
+        let lead = lead_in(rate, kbps)?;
+        let all = lead.next_multiple_of(AAC_FRAME);
+        let mut e = AacFrames { rate, input_rate: rate, convert: None, ready: vec![0.0; 2 * (all - lead)], enc, skip: all / AAC_FRAME };
+        e.set_input_rate(engine_rate);
+        Ok(e)
+    }
+
+    /// The frames' rate, 44100 or 48000: the same for good.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// The engine runs at another rate from here on; the frames go on as
+    /// they were.
+    pub fn set_input_rate(&mut self, engine_rate: u32) {
+        if engine_rate == self.input_rate || engine_rate == 0 {
+            return;
+        }
+        // What the old converter still holds comes out first.
+        if let Some(mut c) = self.convert.take() {
+            c.flush(&mut self.ready);
+        }
+        self.input_rate = engine_rate;
+        self.convert = (engine_rate != self.rate).then(|| Resampler::new(engine_rate, self.rate));
+    }
+
+    /// What a player has to know before the first frame (AudioSpecificConfig).
+    pub fn config(&self) -> [u8; 2] {
+        sys_encode::aac_config(self.rate)
+    }
+
+    /// Interleaved stereo in; each frame it completes to `frame`.
+    pub fn encode(&mut self, data: &[f32], frame: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+        match &mut self.convert {
+            Some(c) => c.process(data, &mut self.ready),
+            None => self.ready.extend_from_slice(&data[..data.len() & !1]),
+        }
+        let skip = &mut self.skip;
+        let done = self.enc.encode_frames(&self.ready, &mut |f| {
+            if *skip > 0 {
+                *skip -= 1;
+            } else {
+                frame(f);
+            }
+        });
+        self.ready.clear();
+        done
+    }
+}
+
+/// How many samples the encoder puts before the first of its input. Every
+/// system's has its own number and Windows does not tell it, so it is heard:
+/// a click goes through an encoder of the same kind and a decoder.
+fn lead_in(rate: u32, kbps: u32) -> io::Result<usize> {
+    const AT: usize = 4 * AAC_FRAME;
+    let mut click = vec![0.0f32; 2 * 12 * AAC_FRAME];
+    click[2 * AT..2 * AT + 2].fill(0.9);
+    let mut frames = Vec::new();
+    StreamEncoder::new(Codec::Aac, rate, kbps)?.encode_frames(&click, &mut |f| frames.push(f.to_vec()))?;
+    let left = decode_aac(&frames, sys_encode::aac_config(rate)).unwrap_or_else(|e| {
+        log::warn!("AAC: {e}");
+        Vec::new()
+    });
+    let (at, peak) = left.iter().enumerate().skip(AT).fold((0, 0.0f32), |m, (i, x)| if x.abs() > m.1 { (i, x.abs()) } else { m });
+    if peak < 0.2 {
+        // Better a sound some thousandths of a second off than no video.
+        log::warn!("AAC: the click that tells the encoder's delay got lost (peak {peak})");
+        return Ok(2 * AAC_FRAME);
+    }
+    Ok(at - AT)
+}
+
+/// The left channel of AAC frames without headers.
+fn decode_aac(frames: &[Vec<u8>], config: [u8; 2]) -> Result<Vec<f32>, symphonia::core::errors::Error> {
+    let mut params = AudioCodecParameters::new();
+    params.for_codec(CODEC_ID_AAC).with_extra_data(Box::new(config));
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
+    let (mut out, mut both) = (Vec::new(), Vec::new());
+    for (i, f) in frames.iter().enumerate() {
+        let at = Timestamp::new((i * AAC_FRAME) as i64);
+        let sound = decoder.decode(&Packet::new(0, at, Duration::new(AAC_FRAME as u64), f.clone()))?;
+        both.resize(sound.samples_interleaved(), 0.0);
+        sound.copy_to_slice_interleaved(&mut both[..]);
+        out.extend(both.iter().step_by(2));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +532,56 @@ mod tests {
         assert!((1.3..2.0).contains(&secs), "{secs} s");
         let peak = t.as_slice().unwrap().iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.2, "{peak}");
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_videos_sound_is_where_it_was() {
+        // Two seconds at `rate`: a click of a fraction of a millisecond in
+        // the middle, silence around it.
+        let click = |rate: u32| -> Vec<f32> {
+            (0..2 * rate as i64)
+                .flat_map(|i| {
+                    let ms = (i - rate as i64) as f32 / rate as f32 * 1000.0;
+                    [if ms.abs() < 0.2 { 0.9 * (ms / 0.2 * std::f32::consts::FRAC_PI_2).cos().powi(2) } else { 0.0 }; 2]
+                })
+                .collect()
+        };
+        for (first, then, rate) in [(48000, 48000, 48000), (44100, 48000, 44100), (96000, 44100, 48000), (32000, 192000, 48000)] {
+            let mut e = AacFrames::new(first, 160).unwrap();
+            assert_eq!(e.rate(), rate);
+            let config = e.config();
+            let mut frames: Vec<Vec<u8>> = Vec::new();
+            // Another card, or the same one again, after two seconds.
+            for engine in [first, then] {
+                e.set_input_rate(engine);
+                for c in click(engine).chunks(2 * 777) {
+                    e.encode(c, &mut |f| frames.push(f.to_vec())).unwrap();
+                }
+            }
+            assert!(frames.len() * AAC_FRAME <= 4 * rate as usize, "nothing ahead of its time");
+            // What it kept back comes out with silence.
+            e.encode(&vec![0.0; then as usize / 10 * 2], &mut |f| frames.push(f.to_vec())).unwrap();
+            assert!(frames.len() * AAC_FRAME >= 4 * rate as usize);
+            assert_eq!((e.rate(), e.config()), (rate, config), "as it began");
+            let heard = decode_aac(&frames, config).unwrap();
+            for (from, at) in [(0, 1.0), (2 * rate as usize, 3.0)] {
+                let part = &heard[from..from + 2 * rate as usize];
+                let (i, peak) = part.iter().enumerate().fold((0, 0.0f32), |m, (i, x)| if x.abs() > m.1 { (i, x.abs()) } else { m });
+                let off = (from + i) as f64 / rate as f64 - at;
+                assert!(peak > 0.4 && off.abs() < 0.001, "{first} then {then} Hz: the click at {at} s is {off} s off ({peak})");
+            }
+        }
+        assert!(AacFrames::new(0, 160).is_err());
+    }
+
+    /// Apple documents 2112 samples: the click tells the same.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_encoders_delay_is_heard_right() {
+        for (rate, kbps) in [(44100, 128), (48000, 160), (48000, 256)] {
+            assert_eq!(lead_in(rate, kbps).unwrap(), 2112, "{rate} Hz, {kbps} kbit/s");
+        }
     }
 
     /// Where each MP3 frame starts (MPEG-1 Layer III), from the headers.

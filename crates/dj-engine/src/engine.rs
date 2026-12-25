@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
-use crossbeam_channel::{bounded, select, Receiver, Sender};
+use crossbeam_channel::{bounded, select, unbounded, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
 use crate::announce::AnnounceCmd;
 use crate::command::{Command, CueSet, DeckCmd, MixerCmd, Routing};
-use crate::core::Core;
+use crate::core::{Core, BLOCK};
 use crate::sampler::SamplerCmd;
 use crate::status::{EngineSnapshot, Shared};
 
@@ -76,8 +76,10 @@ enum Ctl {
 pub struct Engine {
     tx: Mutex<rtrb::Producer<Command>>,
     shared: Arc<Shared>,
-    core: Arc<Mutex<Core>>,
+    pub(crate) core: Arc<Mutex<Core>>,
     ctl: Sender<Ctl>,
+    /// Where taps wait that were dropped before the engine let go of them.
+    left: Sender<rtrb::Consumer<f32>>,
     info: Arc<Mutex<Option<StreamInfo>>>,
 }
 
@@ -94,25 +96,52 @@ const COMMON_RATES: [u32; 4] = [44100, 48000, 88200, 96000];
 /// Samples of master the recorder may fall behind by: 8 s of stereo at 96 kHz.
 const RECORD_BUFFER: usize = 96000 * 2 * 8;
 
-/// The recorder's end of the master copy.
+/// The recorder's end of the master copy. The buffer is freed by whoever
+/// lets go of it last, and that must not be the audio thread: dropped while
+/// the engine still has its end, this one is kept until it has not.
 pub struct RecordTap {
-    rx: rtrb::Consumer<f32>,
+    /// (There until it is dropped.)
+    rx: Option<rtrb::Consumer<f32>>,
+    left: Option<Sender<rtrb::Consumer<f32>>>,
+}
+
+impl Drop for RecordTap {
+    fn drop(&mut self) {
+        // (Once the engine has let go, that stays so.)
+        if let (Some(rx), Some(left)) = (self.rx.take().filter(|rx| !rx.is_abandoned()), &self.left) {
+            let _ = left.send(rx);
+        }
+    }
+}
+
+/// Free those of the taps left behind that the engine has let go of.
+pub(crate) fn sweep(taps: &mut Vec<rtrb::Consumer<f32>>, left: &Receiver<rtrb::Consumer<f32>>) {
+    taps.extend(left.try_iter());
+    taps.retain(|rx| !rx.is_abandoned());
 }
 
 impl RecordTap {
     /// A tap and the producer that feeds it (the engine's end).
     pub fn pair(capacity: usize) -> (rtrb::Producer<f32>, RecordTap) {
         let (tx, rx) = rtrb::RingBuffer::<f32>::new(capacity);
-        (tx, RecordTap { rx })
+        (tx, RecordTap { rx: Some(rx), left: None })
+    }
+
+    /// One that waits at `left` if it is dropped too early.
+    pub(crate) fn kept(capacity: usize, left: Sender<rtrb::Consumer<f32>>) -> (rtrb::Producer<f32>, RecordTap) {
+        let (tx, mut tap) = RecordTap::pair(capacity);
+        tap.left = Some(left);
+        (tx, tap)
     }
 
     /// Append up to `max` samples (interleaved stereo) that have arrived.
     pub fn drain(&mut self, out: &mut Vec<f32>, max: usize) -> usize {
-        let n = self.rx.slots().min(max) & !1;
+        let Some(rx) = &mut self.rx else { return 0 };
+        let n = rx.slots().min(max) & !1;
         if n == 0 {
             return 0;
         }
-        match self.rx.read_chunk(n) {
+        match rx.read_chunk(n) {
             Ok(chunk) => {
                 let (a, b) = chunk.as_slices();
                 out.extend_from_slice(a);
@@ -127,7 +156,13 @@ impl RecordTap {
     /// The engine has stopped feeding it (stopped, or the stream changed).
     /// Anything still buffered can be drained.
     pub fn closed(&self) -> bool {
-        self.rx.is_abandoned()
+        self.rx.as_ref().is_none_or(|rx| rx.is_abandoned())
+    }
+
+    /// There is no room for another block: sound has been lost since the
+    /// last drain, or is about to be.
+    pub fn full(&self) -> bool {
+        self.rx.as_ref().is_some_and(|rx| rx.buffer().capacity() - rx.slots() < BLOCK * 2)
     }
 }
 
@@ -138,18 +173,23 @@ impl Engine {
         let (gtx, mut grx) = rtrb::RingBuffer::<crate::core::Garbage>::new(256);
         let shared = Arc::new(Shared::default());
         let core = Arc::new(Mutex::new(Core::new(rx, gtx, shared.clone())));
+        let (left, left_rx) = unbounded();
 
-        // Frees tracks and stems the audio thread let go of.
+        // Frees tracks, stems and taps the audio thread let go of.
         thread::Builder::new()
             .name("dj-engine-gc".into())
-            .spawn(move || loop {
-                while let Ok(t) = grx.pop() {
-                    drop(t);
+            .spawn(move || {
+                let mut taps = Vec::new();
+                loop {
+                    while let Ok(t) = grx.pop() {
+                        drop(t);
+                    }
+                    sweep(&mut taps, &left_rx);
+                    if grx.is_abandoned() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
                 }
-                if grx.is_abandoned() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(200));
             })
             .expect("spawn gc thread");
 
@@ -168,7 +208,7 @@ impl Engine {
             .spawn(move || device.run(ctl_rx))
             .expect("spawn device thread");
 
-        Engine { tx: Mutex::new(tx), shared, core, ctl, info }
+        Engine { tx: Mutex::new(tx), shared, core, ctl, left, info }
     }
 
     /// Open (or reopen) the output device. If the stream later breaks
@@ -220,11 +260,15 @@ impl Engine {
         self.send(Command::Announce(cmd))
     }
 
+    fn tap(&self, start: impl FnOnce(rtrb::Producer<f32>) -> Command) -> Option<RecordTap> {
+        let (tx, tap) = RecordTap::kept(RECORD_BUFFER, self.left.clone());
+        self.send(start(tx)).then_some(tap)
+    }
+
     /// Start copying the master out for recording. `None` if the command
     /// queue is full.
     pub fn record_start(&self) -> Option<RecordTap> {
-        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
-        self.send(Command::Record(Some(tx))).then_some(tap)
+        self.tap(|tx| Command::Record(Some(tx)))
     }
 
     pub fn record_stop(&self) -> bool {
@@ -234,19 +278,28 @@ impl Engine {
     /// Start copying the master out for a live stream; the tap closes when
     /// the audio restarts (take up a new one). `None` if the queue is full.
     pub fn broadcast_start(&self) -> Option<RecordTap> {
-        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
-        self.send(Command::Broadcast(Some(tx))).then_some(tap)
+        self.tap(|tx| Command::Broadcast(Some(tx)))
     }
 
     pub fn broadcast_stop(&self) -> bool {
         self.send(Command::Broadcast(None))
     }
 
+    /// Start copying the master out for a video (its file, a live one, or
+    /// both), beside a recording and a stream; the tap closes when the audio
+    /// restarts (take up a new one). `None` if the queue is full.
+    pub fn video_tap_start(&self) -> Option<RecordTap> {
+        self.tap(|tx| Command::VideoTap(Some(tx)))
+    }
+
+    pub fn video_tap_stop(&self) -> bool {
+        self.send(Command::VideoTap(None))
+    }
+
     /// Take `beats` beats of the master, from the next beat, for a loop
     /// sample. The tap closes when they are in.
     pub fn capture_start(&self, beats: f64) -> Option<RecordTap> {
-        let (tx, tap) = RecordTap::pair(RECORD_BUFFER);
-        self.send(Command::Capture(Some((tx, beats)))).then_some(tap)
+        self.tap(|tx| Command::Capture(Some((tx, beats))))
     }
 
     pub fn capture_stop(&self) -> bool {

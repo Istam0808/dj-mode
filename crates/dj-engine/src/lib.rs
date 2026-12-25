@@ -51,7 +51,7 @@ pub use engine::{AudioConfig, DeviceInfo, Engine, EngineError, RecordTap, Stream
 pub use input::{record_input, LiveInput};
 pub use timecode::{input_devices, Record, TimecodeConfig, TimecodeDeck, TimecodeInfo, TimecodeInput, TimecodeMode};
 pub use color::ColorFx;
-pub use stream::{CastEncoder, CastFormat};
+pub use stream::{AacFrames, CastEncoder, CastFormat};
 pub use fx::{FxKind, FX_SLOTS};
 pub use sampler::{Follow, PadSettings, SampleMode, SamplerCmd, Trigger, SAMPLER_PADS};
 pub use scratch::ScratchRun;

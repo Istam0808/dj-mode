@@ -62,3 +62,5 @@ windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_Spe
 [dev-dependencies]
 # Writing karaoke ZIPs in tests (MIT).
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Reading recorded videos back in tests, as the decks do (MPL-2.0, already used by the engine).
+symphonia = { version = "0.6", default-features = false, features = ["isomp4", "aac"] }

@@ -43,6 +43,8 @@ pub enum Command {
     Record(Option<rtrb::Producer<f32>>),
     /// A copy of the master for a live stream (apart from the recording).
     Broadcast(Option<rtrb::Producer<f32>>),
+    /// And one for the video being recorded or sent out live.
+    VideoTap(Option<rtrb::Producer<f32>>),
     /// Copy this many beats of the master, from the next beat, into the
     /// ring buffer, then let it go (`None`: stop early).
     Capture(Option<(rtrb::Producer<f32>, f64)>),
@@ -217,6 +219,10 @@ pub enum MixerCmd {
     /// playing, everything else goes to the headphones only. Off: the deck
     /// carries on from where the copy has got to.
     Sandbox(bool),
+    /// The sandbox in different ears (headphones on outputs of their own):
+    /// the hall in the left one, the rehearsal in the right one, each in
+    /// mono. Outside the sandbox it changes nothing.
+    SandboxSplit(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
