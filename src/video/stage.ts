@@ -2,12 +2,15 @@
 // lyrics and titles over it. Used by the output window and its preview.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
-import type { DeckMedia, DeckSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
+import type { DeckMedia, DeckOverlays, DeckSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
 import { CDG_H, CDG_W, CdgPlayer } from "./cdg";
 import { DECKS, deckFeed, deckPosition } from "./feed";
 import { lineAt, parseLrc, sungPart, type LrcLine } from "./lrc";
 import { filmFailure, mediaStep } from "./media";
-import { audioMix, beatPhase, fit, pickSides, syncStep } from "./mixer";
+import { audioMix, beatPhase, fit, pickSides } from "./mixer";
+import { overlaid } from "./overlay";
+import { drawSides, OverlayLayer } from "./overlayLayer";
+import { closeVideo, keepTime, silentVideo } from "./player";
 import { EFFECTS, FRAGMENT, KIND, TRANSITIONS, VERTEX, VISUALS } from "./shader";
 import { Slides } from "./slides";
 
@@ -52,16 +55,21 @@ interface Shown {
 export interface StageOptions {
   /** A small preview in the main window: no reports, lower resolution. */
   preview?: boolean;
-  /** One track by a clock of its own, for the editor of a film's overlays:
-   * there are no slides in it. (The clock is not followed yet: that comes
-   * with the editor.) */
+  /** One track by a clock of its own, for the editor of its overlays: no
+   * slides, lyrics or titles. `deck`: the one to take the beat and the level
+   * from, -1 for none. */
   solo?: { media: DeckMedia; clock(): { at: number; playing: boolean; rate: number }; deck(): number };
   /** A picture of this size whatever the page's, drawn only when `step` is
    * called: for a video recording. */
   record?: { width: number; height: number };
 }
 
+/** A deck's state for the editor while no deck holds the track. */
+const NO_DECK = { outGain: 1, duration: 0, bpm: null, firstBeat: 0, peak: [0, 0] } as unknown as DeckSnapshot;
+
 export class Stage {
+  /** The editor's overlays (with `solo`): it sets them and asks where they are. */
+  readonly soloLayer: OverlayLayer | null = null;
   private gl: WebGL2RenderingContext | null = null;
   private prog: WebGLProgram | null = null;
   private loc: Record<string, WebGLUniformLocation | null> = {};
@@ -74,6 +82,11 @@ export class Stage {
   private frame = 0;
   private last = performance.now();
   private started = performance.now();
+  /** Under all the words of the program. */
+  private layersEl: HTMLDivElement;
+  /** Each deck's overlays, for those that have any. */
+  private layers: (OverlayLayer | null)[] = Array.from({ length: DECKS }, () => null);
+  private overlays: DeckOverlays[] = [];
   private lyricsEl: HTMLDivElement;
   private nowEl: HTMLDivElement;
   private nextEl: HTMLDivElement;
@@ -98,6 +111,7 @@ export class Stage {
     private overlay: HTMLElement,
     private opts: StageOptions = {},
   ) {
+    this.layersEl = div(overlay, "vo-layers");
     this.lyricsEl = div(overlay, "vo-lyrics");
     this.nowEl = div(this.lyricsEl, "vo-now");
     this.nextEl = div(this.lyricsEl, "vo-next");
@@ -114,6 +128,10 @@ export class Stage {
     this.resize = new ResizeObserver(() => this.fitCanvas());
     this.resize.observe(canvas);
     this.initGl();
+    if (opts.solo) {
+      this.sources[0] = this.open(0, opts.solo.media);
+      this.soloLayer = this.layer();
+    }
     this.fitCanvas();
     if (!opts.record) this.frame = requestAnimationFrame(this.draw);
   }
@@ -127,6 +145,7 @@ export class Stage {
     this.slides.set(null);
     if (this.slideTex) this.gl?.deleteTexture(this.slideTex);
     this.slideTex = null;
+    for (const l of [...this.layers, this.soloLayer]) l?.destroy();
     this.overlay.replaceChildren();
     // Free the GPU at once if the canvas has gone (React may put the same
     // canvas back, with this context, for the next stage).
@@ -162,6 +181,7 @@ export class Stage {
   }
 
   setMedia(media: (DeckMedia | null)[]) {
+    if (this.opts.solo) return;
     for (let i = 0; i < DECKS; i++) {
       const m = media[i] ?? null;
       const s = this.sources[i];
@@ -169,6 +189,42 @@ export class Stage {
       if (s) this.drop(i);
       if (m) this.sources[i] = this.open(i, m);
     }
+  }
+
+  /** What lies over each deck's picture. It is shown while the deck shows
+   * the track it is for: the two are told of one after the other. */
+  setOverlays(list: DeckOverlays[]) {
+    if (this.opts.solo) return;
+    for (let i = 0; i < DECKS; i++) {
+      const was = this.overlays[i];
+      const now = list[i];
+      if (now === was) continue;
+      this.overlays[i] = now;
+      if (!now?.overlays.length) {
+        this.layers[i]?.destroy();
+        this.layers[i] = null;
+        continue;
+      }
+      // (Nothing of another track's goes on.)
+      if (was?.trackId !== now.trackId) this.layers[i]?.set([]);
+      const layer = (this.layers[i] ??= this.layer());
+      layer.set(now.overlays);
+      // The track was loaded, or saved in the editor: a file that did not open
+      // may be there by now.
+      layer.retry();
+    }
+  }
+
+  private layer(): OverlayLayer {
+    const l = new OverlayLayer(this.layersEl, {
+      url: (path) => convertFileSrc(path),
+      // The editor shows it itself; there is nothing to report.
+      onBad: (text) => (this.opts.solo ? this.onNote(text) : this.note(text)),
+      // (There a file is looked for by hand, and is lost until then.)
+      tireless: !this.opts.solo,
+    });
+    l.fit(...this.screen());
+    return l;
   }
 
   // ------------------------------------------------------------ sources --
@@ -212,12 +268,7 @@ export class Stage {
     };
     const name = nameOf(media);
     if (media.video) {
-      const v = document.createElement("video");
-      v.muted = true;
-      v.playsInline = true;
-      v.preload = "auto";
-      v.crossOrigin = "anonymous";
-      v.disableRemotePlayback = true;
+      const v = silentVideo();
       v.addEventListener("loadeddata", () => {
         if (s.gone) return;
         if (v.videoWidth > 0) {
@@ -279,18 +330,14 @@ export class Stage {
     const s = this.sources[deck];
     if (!s) return;
     s.gone = true;
-    if (s.video) {
-      s.video.pause();
-      s.video.removeAttribute("src");
-      s.video.load();
-    }
+    if (s.video) closeVideo(s.video);
     s.cover?.close();
     if (s.tex) this.gl?.deleteTexture(s.tex);
     this.sources[deck] = null;
   }
 
   private note(text: string) {
-    if (this.opts.preview) return;
+    if (this.opts.preview || this.opts.solo) return;
     api.videoLog(text);
     this.onNote(text);
   }
@@ -349,7 +396,14 @@ export class Stage {
     this.prog = prog;
   }
 
+  /** The size of what the overlays lie on, px of the page. */
+  private screen(): [number, number] {
+    const { record } = this.opts;
+    return record ? [record.width, record.height] : [this.canvas.clientWidth, this.canvas.clientHeight];
+  }
+
   private fitCanvas() {
+    for (const l of [...this.layers, this.soloLayer]) l?.fit(...this.screen());
     if (this.opts.record) {
       this.canvas.width = this.opts.record.width;
       this.canvas.height = this.opts.record.height;
@@ -384,7 +438,7 @@ export class Stage {
     };
     if (!gl) return fallback();
     if (s && set?.lyrics !== false && s.cdg && s.cdgImage) {
-      s.cdg.seek(deckPosition(deck));
+      s.cdg.seek(this.at(deck));
       if (s.cdg.dirty || s.holds !== "cdg") {
         s.cdg.draw(s.cdgImage);
         this.upload(s, "cdg");
@@ -449,17 +503,32 @@ export class Stage {
     this.step(now);
   };
 
+  /** Where a deck's track is, seconds; the editor's own clock in its stage. */
+  private at(deck: number, now?: number): number {
+    const { solo } = this.opts;
+    return solo ? solo.clock().at : deckPosition(deck, now);
+  }
+
+  /** The decks to show; in the editor its one track, as if on deck A. */
+  private decks(): DeckSnapshot[] {
+    const { solo } = this.opts;
+    const decks = deckFeed.status?.decks ?? [];
+    if (!solo) return decks;
+    const { at, playing, rate } = solo.clock();
+    return [{ ...(decks[solo.deck()] ?? NO_DECK), loaded: true, position: at, playing, rate }];
+  }
+
   /** One frame. By itself on every one of the screen's, or as `record` asks. */
   step(now: number) {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
-    const decks = deckFeed.status?.decks ?? [];
+    const decks = this.decks();
     const set = this.settings;
 
     // Which deck each side shows, and the mix.
-    this.sides = pickSides(decks, this.sides);
+    this.sides = this.opts.solo ? [0, 0] : pickSides(decks, this.sides);
     const [l, r] = this.sides;
-    const target = set?.mix === "manual" ? this.manual : audioMix(decks, l, r, this.mix);
+    const target = this.opts.solo ? 0 : set?.mix === "manual" ? this.manual : audioMix(decks, l, r, this.mix);
     this.mix += (target - this.mix) * (1 - Math.exp(-dt / 0.06));
     if (Math.abs(target - this.mix) < 0.002) this.mix = target;
 
@@ -473,15 +542,7 @@ export class Stage {
         if (!v.paused) v.pause();
         continue;
       }
-      if (!d || v.seeking) continue;
-      const step = syncStep(v.currentTime, v.paused, v.playbackRate, deckPosition(i, now), d.playing, d.rate, v.duration || d.duration);
-      if (step.kind === "seek") v.currentTime = step.to;
-      else if (step.kind === "pause") v.pause();
-      else if (step.kind === "rate") v.playbackRate = step.rate;
-      else if (step.kind === "play") {
-        v.playbackRate = step.rate;
-        v.play().catch(() => {});
-      }
+      if (d) keepTime(v, this.at(i, now), d.playing, d.rate, v.duration || d.duration);
     }
     for (let i = 0; i < DECKS; i++) {
       const s = this.sources[i];
@@ -492,7 +553,25 @@ export class Stage {
 
     const lead = this.mix < 0.5 ? l : r;
     this.drawGl(now, decks, lead);
-    this.drawText(now, lead);
+    this.drawOverlays(now, decks);
+    if (!this.opts.solo) this.drawText(now, lead);
+  }
+
+  /** The overlays of the two decks on show. */
+  private drawOverlays(now: number, decks: DeckSnapshot[]) {
+    if (this.soloLayer) {
+      this.soloLayer.draw(this.at(0, now), decks[0].playing, decks[0].rate, 1);
+      return;
+    }
+    if (this.layers.every((l) => !l)) return;
+    const same = (i: number) => {
+      const id = this.overlays[i]?.trackId;
+      return !!this.layers[i] && decks[i]?.trackId === id && this.sources[i]?.media.trackId === id;
+    };
+    const drawn = this.settings?.overlays === false ? [] : overlaid(this.sides, this.mix, same);
+    // Those that are over give their clips back first.
+    this.layers.forEach((l, i) => drawn.some((s) => s.deck === i) || l?.rest());
+    drawSides(drawn.map(({ deck, gain }) => ({ layer: this.layers[deck]!, gain, t: this.at(deck, now), playing: decks[deck].playing, rate: decks[deck].rate })));
   }
 
   private drawGl(now: number, decks: DeckSnapshot[], lead: number) {
@@ -512,7 +591,7 @@ export class Stage {
     gl.bindTexture(gl.TEXTURE_2D, tex(l, a));
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, tex(r, b));
-    const phase = (i: number) => beatPhase(decks[i], deckPosition(i, now));
+    const phase = (i: number) => beatPhase(decks[i], this.at(i, now));
     const leadPhase = phase(lead);
     let fx = 0;
     for (const f of set?.fx ?? []) {
@@ -545,7 +624,7 @@ export class Stage {
     const set = this.settings;
     const s = this.sources[lead];
     const d = deckFeed.status?.decks[lead];
-    const time = deckPosition(lead, now);
+    const time = this.at(lead, now);
     let line = "";
     let next = "";
     let part = 0;

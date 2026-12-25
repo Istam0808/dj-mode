@@ -14,6 +14,7 @@ import { LyricsEditor } from "./LyricsEditor";
 import { TrackCleaner } from "./TrackCleaner";
 import { TagEditor } from "./TagEditor";
 import { TransitionEditor } from "./TransitionEditor";
+import { VideoEditor } from "./VideoEditor";
 import { KaraokePanel } from "./KaraokePanel";
 import { RequestsPanel } from "./RequestsPanel";
 import { SuggestPanel } from "./SuggestPanel";
@@ -491,6 +492,7 @@ export function Browser() {
       {editing?.kind === "poi" && <PoiEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "lyrics" && <LyricsEditor path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "clean" && <TrackCleaner path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
+      {editing?.kind === "video" && <VideoEditor key={editing.path} path={editing.path} onClose={() => useStore.setState({ editing: null })} />}
       {editing?.kind === "transition" && (
         <TransitionEditor from={editing.from} to={editing.to} onClose={() => useStore.setState({ editing: null })} />
       )}
@@ -769,6 +771,11 @@ function trackMenu(paths: string[], listId: number | null, from?: string | null)
       label: "Очистка трека…",
       disabled: !one,
       onClick: () => one && useStore.setState({ editing: { kind: "clean", path: one } }),
+    },
+    {
+      label: "Видеоредактор…",
+      disabled: !one,
+      onClick: () => one && useStore.setState({ editing: { kind: "video", path: one } }),
     },
     {
       label: "Анализировать",

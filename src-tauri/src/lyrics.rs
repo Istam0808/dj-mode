@@ -102,7 +102,7 @@ fn file_name(p: &Path) -> String {
 }
 
 /// Only tracks of the library, or on a deck, are edited.
-fn known(state: &AppState, path: &str) -> CmdResult<()> {
+pub fn known(state: &AppState, path: &str) -> CmdResult<()> {
     let on_deck = state.video.has_path(path);
     if on_deck || state.db.track(path).is_some() {
         Ok(())

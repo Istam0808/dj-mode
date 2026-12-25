@@ -175,6 +175,10 @@ function VideoPanel() {
         <input type="checkbox" checked={s.singers} onChange={(e) => setVideo({ singers: e.target.checked })} />
         Караоке: следующие певцы на экране между песнями
       </label>
+      <label className="video-check" title="Тексты, картинки и клипы поверх трека. Добавляются в меню трека: «Видеоредактор…»">
+        <input type="checkbox" checked={s.overlays} onChange={(e) => setVideo({ overlays: e.target.checked })} />
+        Надписи и вставки из видеоредактора
+      </label>
       {note && <p className="video-note">{note}</p>}
     </div>
   );
@@ -240,27 +244,56 @@ function SlidesRow() {
   );
 }
 
+/** What stands for a tag's word on a narrow deck, on a field of 12 × 12. */
+const SIGNS = {
+  video: "M3.5 2.2v7.6L10 6z",
+  cdg: "M6 1.7a4.3 4.3 0 1 0 0 8.6 4.3 4.3 0 0 0 0-8.6zM6 5.4v1.2",
+  lyrics: "M1.8 3h8.4M1.8 6h8.4M1.8 9h5",
+  overlays: "M1.5 1.8h6.2v5H1.5zM4.6 10.2h5.9V4.8",
+};
+const tagWord = (sign: keyof typeof SIGNS, word: string) => (
+  <>
+    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+      <path d={SIGNS[sign]} />
+    </svg>
+    <span>{word}</span>
+  </>
+);
+
 /** Small tags on a deck: what its file shows besides the sound. */
 export function MediaTags({ deck, trackId }: { deck: number; trackId: number | null }) {
   const m = useVideo((s) => s.media[deck]);
+  const overlays = useVideo((s) => (s.overlays[deck]?.trackId === trackId ? s.overlays[deck].overlays.length : 0));
+  const shown = useVideo((s) => s.settings.overlays);
   if (!m || trackId == null || m.trackId !== trackId) return null;
   const timed = !!m.lyrics && /\[\d{1,3}:\d{1,2}/.test(m.lyrics);
   const editLyrics = () => useStore.setState({ editing: { kind: "lyrics", path: m.path } });
+  const editVideo = () => useStore.setState({ editing: { kind: "video", path: m.path } });
   return (
     <>
       {m.video && (
         <span className="media-tag" title="Видеофайл: картинка идёт в окно видео">
-          ВИДЕО
+          {tagWord("video", "ВИДЕО")}
         </span>
       )}
       {m.cdg && (
         <span className="media-tag" title={`Караоке-графика CD+G: ${m.cdg}`}>
-          CD+G
+          {tagWord("cdg", "CD+G")}
         </span>
       )}
       {m.lyrics && (
-        <button className={`media-tag ${timed ? "" : "untimed"}`} onClick={editLyrics} title={timed ? "Текст песни с таймингом: идёт в окно видео и на экран певца. Щелчок — редактор текста" : "Текст песни без времени строк: щёлкните, чтобы расставить время"}>
-          ТЕКСТ
+        <button className={`media-tag ${timed ? "" : "untimed"}`} onClick={editLyrics} aria-label="Текст песни" title={timed ? "Текст песни с таймингом: идёт в окно видео и на экран певца. Щелчок — редактор текста" : "Текст песни без времени строк: щёлкните, чтобы расставить время"}>
+          {tagWord("lyrics", "ТЕКСТ")}
+        </button>
+      )}
+      {overlays > 0 && (
+        <button
+          className={`media-tag ${shown ? "" : "untimed"}`}
+          onClick={editVideo}
+          aria-label="Вставки"
+          title={shown ? `Надписи, картинки и клипы поверх трека: ${overlays}. Идут в окно видео. Щелчок — видеоредактор` : "Надписи и вставки выключены в панели «Видео». Щелчок — видеоредактор"}
+        >
+          {tagWord("overlays", "ВСТАВКИ")}
         </button>
       )}
     </>

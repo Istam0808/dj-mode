@@ -2,7 +2,8 @@
 //! or censored (backwards, without the voice, silent). The file itself is
 //! never changed: the edits are kept with the track's points, and "save
 //! as a new track" makes a FLAC from them, with the tags, hot cues, loops,
-//! Automix points, key, a hand-set grid and timed lyrics carried over.
+//! Automix points, key, a hand-set grid, timed lyrics and the video
+//! editor's overlays carried over.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::cues::{self, Poi};
 use crate::library::{self, Library};
+use crate::overlay::{self, Overlay};
 use crate::AppState;
 
 /// Music either side of a stretch the voice is taken out of: the split
@@ -176,8 +178,35 @@ fn safe_name(s: &str) -> String {
     if s.is_empty() { "Правка".into() } else { s }
 }
 
-/// The original's points, grid, key and lyrics, moved to where they play
-/// in the new track.
+/// Where something on the screen from `start` to `end` of the original is in
+/// the new track: without what was cut out of it, and in a repeated stretch
+/// the first time only (unless it goes on past it). `None`: too little left.
+fn stretch(edits: &[Edit], start: f64, end: f64) -> Option<(f64, f64)> {
+    // Looked at a moment inside: edits and overlays both keep to the beats,
+    // and an end right where an edit ends belongs to what is before it.
+    const INSIDE: f64 = 1e-3;
+    let cuts = || edits.iter().filter(|e| e.kind == edit::EditKind::Cut);
+    let (mut a, mut b) = (start, end);
+    for c in cuts() {
+        if (c.start..c.end).contains(&(a + INSIDE)) {
+            a = c.end;
+        }
+    }
+    for c in cuts().rev() {
+        if (c.start..c.end).contains(&(b - INSIDE)) {
+            b = c.start;
+        }
+    }
+    if b <= a {
+        return None;
+    }
+    let moved = |t: f64, look: f64| Some(t + (edit::map(edits, look)? - look));
+    let (s, e) = (moved(a, a + INSIDE)?.max(0.0), moved(b, b - INSIDE)?);
+    (e - s >= overlay::SHORTEST - 1e-6).then_some((s, e))
+}
+
+/// The original's points, grid, key, lyrics and overlays, moved to where
+/// they play in the new track.
 fn carry(data: &Path, from: &Path, to: &Path, edits: &[Edit]) {
     let f = |t: f64| edit::map(edits, t);
     let poi = cues::load_poi(data, from);
@@ -225,6 +254,11 @@ fn carry(data: &Path, from: &Path, to: &Path, edits: &[Edit]) {
                 log::warn!("clean: lyrics not written: {e}");
             }
         }
+    }
+    // (Failures are logged there.)
+    if let Ok((overlays, _)) = overlay::find(data, &from.to_string_lossy()) {
+        let moved: Vec<Overlay> = overlays.into_iter().filter_map(|o| stretch(edits, o.start, o.end).map(|(start, end)| Overlay { start, end, ..o })).collect();
+        let _ = overlay::hand_over(data, &to.to_string_lossy(), &moved);
     }
 }
 
@@ -335,6 +369,60 @@ mod tests {
             "[ar:Someone]\n[00:05.00]first line\n[00:21.00]<00:21.00>la <00:22.00>la\n[00:25.00]<00:25.00>la <00:26.00>la\n[00:34.00]twice\n[00:39.00]twice\n"
         );
         assert!(remap_lrc("just words, no times", &|t| vec![t]).is_none());
+    }
+
+    #[test]
+    fn overlays_follow_the_edits() {
+        let cut = |start, end| Edit { start, end, kind: EditKind::Cut };
+        let twice = Edit { start: 30.0, end: 34.0, kind: EditKind::Repeat { times: 2 } };
+        let hush = Edit { start: 50.0, end: 52.0, kind: EditKind::Censor { how: edit::Hide::Silence } };
+        // 10 to 20 goes, in two cuts side by side; 30 to 34 plays twice.
+        let edits = edit::check(&[cut(10.0, 15.0), cut(15.0, 20.0), twice, hush], 100.0).unwrap();
+        for (what, from, to) in [
+            ("before the cut", (2.0, 8.0), Some((2.0, 8.0))),
+            ("as short as can be", (7.0, 7.0 + overlay::SHORTEST), Some((7.0, 7.1))),
+            ("up to it", (2.0, 10.0), Some((2.0, 10.0))),
+            ("into it", (8.0, 12.0), Some((8.0, 10.0))),
+            ("across it", (8.0, 22.0), Some((8.0, 12.0))),
+            ("in it", (11.0, 19.0), None),
+            ("all of it", (10.0, 20.0), None),
+            ("hardly out of it", (12.0, 20.05), None),
+            ("out of it", (12.0, 22.0), Some((10.0, 12.0))),
+            ("after it", (22.0, 25.0), Some((12.0, 15.0))),
+            ("the repeated part", (30.0, 34.0), Some((20.0, 24.0))),
+            ("in the repeated part", (31.0, 33.0), Some((21.0, 23.0))),
+            ("up to its end", (28.0, 34.0), Some((18.0, 24.0))),
+            ("over it", (28.0, 40.0), Some((18.0, 34.0))),
+            ("right after it", (34.0, 40.0), Some((28.0, 34.0))),
+            ("over a silenced word", (49.0, 53.0), Some((43.0, 47.0))),
+        ] {
+            let got = stretch(&edits, from.0, from.1);
+            let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+            assert!(got.zip(to).map_or(got == to, |(g, t)| near(g, t)), "{what}: {got:?}, not {to:?}");
+        }
+
+        // With all the rest of an overlay as it was, under the new file.
+        let data = std::env::temp_dir().join(format!("djmode-clean-overlays-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let list: Vec<Overlay> = serde_json::from_str(
+            r##"[{"kind":"video","start":12,"end":22,"x":0.2,"y":0.3,"size":0.5,"fadeIn":1,"anim":"zoom","path":"/v/clip.mp4","from":3.5,"fill":"hold"},
+                {"kind":"text","start":11,"end":19,"x":0.5,"y":0.5,"size":0.1,"text":"cut out"}]"##,
+        )
+        .unwrap();
+        let (from, to) = (Path::new("/m/a.mp3"), Path::new("/m/a (Edit).flac"));
+        overlay::save(&data, "/m/a.mp3", &list).unwrap();
+        carry(&data, from, to, &edits);
+        assert_eq!(overlay::load(&data, "/m/a (Edit).flac"), [Overlay { start: 10.0, end: 12.0, ..list[0].clone() }]);
+        assert_eq!(overlay::load(&data, "/m/a.mp3"), list, "the original keeps its own");
+        // Made again after the overlays were taken off: the copy has none.
+        overlay::save(&data, "/m/a.mp3", &[]).unwrap();
+        carry(&data, from, to, &edits);
+        assert_eq!(overlay::load(&data, "/m/a (Edit).flac"), []);
+        // Overlays the DJ put on the copy itself are not the original's to take.
+        overlay::save(&data, "/m/a (Edit).flac", &list).unwrap();
+        carry(&data, from, to, &edits);
+        assert_eq!(overlay::load(&data, "/m/a (Edit).flac"), list);
+        let _ = fs::remove_dir_all(&data);
     }
 
     /// A 10 s WAV whose left channel says where it is (t / 20), through

@@ -362,3 +362,23 @@ test("effects make way only in the lowest windows with four decks", () => {
     }
   }
 });
+
+// The tags of what a track has besides its sound; two of them are buttons.
+test("the tags of a deck are not cut off in the narrowest window", () => {
+  const size = { w: minWidth, h: minHeight };
+  const { artist } = parts({ layout: "normal", four: false }, false);
+  assert.equal(style(artist, "display", size), "flex");
+  assert.equal(style({ parent: artist, classes: ["deck-artist"] }, "min-width", size), "0", "the name gives way");
+  const tag: El = { parent: artist, classes: ["media-tag"] };
+  assert.equal(style(tag, "flex", size), "none");
+  // There they are signs, and all four go in with room for some of the name
+  // (the title's width was measured in WebKit, with two decks and with four).
+  const narrow = /@container deck-title \(max-width: (\d+)px\) \{((?:[^{}]+\{[^{}]*\})+)\s*\}/.exec(css)!;
+  const title = 128;
+  assert.ok(Number(narrow[1]) >= title);
+  assert.match(narrow[2], /\.media-tag span \{\s*display: none/);
+  const margin = Number(/\.media-tag \{\s*margin-left: (\d+)px/.exec(narrow[2])![1]);
+  const sign = Number(/viewBox="0 0 12 12" width="(\d+)"/.exec(read("./video/VideoPanel.tsx"))![1]);
+  const one = sign + 2 * num(tag, "padding", size, 1) + 2 + margin;
+  assert.ok(4 * one <= title - 24, `${4 * one} of ${title}`);
+});

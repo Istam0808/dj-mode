@@ -118,7 +118,7 @@ function DeckHeader({ deck }: { deck: number }) {
           {title}
         </div>
         <div className="artist">
-          {info.error ? <span className="error">{info.error}</span> : info.meta?.artist || (incoming ? "" : " ")}
+          {info.error ? <span className="deck-artist error">{info.error}</span> : (info.meta?.artist || !incoming) && <span className="deck-artist">{info.meta?.artist || " "}</span>}
           {incoming && <DeckDownload job={incoming} loaded={!!info.meta} />}
           <MediaTags deck={deck} trackId={info.meta ? info.trackId : null} />
         </div>

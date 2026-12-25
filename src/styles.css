@@ -429,6 +429,7 @@ canvas.vu {
 .deck-title {
   flex: 1;
   min-width: 0;
+  container: deck-title / inline-size;
 }
 
 .deck-title .title {
@@ -445,11 +446,20 @@ canvas.vu {
 }
 
 .deck-title .artist {
+  display: flex;
+  align-items: center;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   margin-top: 1px;
+}
+
+/* The name gives way, not the tags after it: some of them are pressed. */
+.deck-artist,
+.deck-dl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .error {
@@ -5526,7 +5536,7 @@ button.danger {
 }
 
 .media-tag {
-  display: inline-block;
+  flex: none;
   margin-left: 6px;
   padding: 0 4px;
   border: 1px solid color-mix(in srgb, var(--video) 55%, transparent);
@@ -5536,7 +5546,26 @@ button.danger {
   font-weight: 800;
   letter-spacing: 0.06em;
   line-height: 13px;
-  vertical-align: 1px;
+}
+
+.media-tag svg {
+  display: none;
+  height: 13px;
+}
+
+/* No room for the words: signs. */
+@container deck-title (max-width: 230px) {
+  .media-tag {
+    margin-left: 4px;
+  }
+
+  .media-tag svg {
+    display: block;
+  }
+
+  .media-tag span {
+    display: none;
+  }
 }
 
 button.media-tag {
@@ -5706,6 +5735,35 @@ button.media-tag:hover {
   inset: 0;
   pointer-events: none;
   font-family: var(--font-ui);
+}
+
+/* What the video editor put over a track, under all the words. A layer is a
+   frame of 16:9 in the middle of the screen; its size, and everything about
+   one overlay, is set in overlayLayer.ts. */
+.vo-layers {
+  position: absolute;
+  inset: 0;
+}
+
+.vo-layer {
+  position: absolute;
+  isolation: isolate;
+}
+
+.vo-item {
+  position: absolute;
+  display: block;
+  visibility: hidden;
+  will-change: transform, opacity;
+}
+
+video.vo-item {
+  aspect-ratio: auto 16 / 9;
+}
+
+.vo-text {
+  text-align: center;
+  white-space: pre;
 }
 
 .vo-lyrics {
@@ -7347,6 +7405,418 @@ html.video-window #root {
 .cl-blocked {
   margin: 8px 0;
   color: var(--muted);
+}
+
+/* ----------------------------------------------------- video editor -- */
+
+/* Everything in one window without scrolling from 1100x680 up: the picture
+   takes the height that is left. */
+.modal.wide.ve-window {
+  --ve-screen: clamp(220px, calc(100vh - 372px), 600px);
+  width: min(1320px, calc(100vw - 40px));
+  max-height: calc(100vh - 24px);
+  padding: 14px 18px;
+  gap: 10px;
+  outline: none;
+}
+
+.ve-window header {
+  gap: 12px;
+}
+
+.ve-track {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ve-bar,
+.ve-transport {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ve-bar i {
+  width: 8px;
+}
+
+.ve-bar svg {
+  display: block;
+}
+
+.ve-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  gap: 16px;
+}
+
+/* The frame the overlays are placed in is 16:9: so is the picture. */
+.ve-screen {
+  position: relative;
+  justify-self: center;
+  width: min(100%, calc(var(--ve-screen) * 16 / 9));
+  aspect-ratio: 16 / 9;
+}
+
+.ve-hands {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.ve-guide {
+  position: absolute;
+  background: var(--mix);
+}
+
+.ve-guide.across {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.ve-guide.down {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+/* On any picture: a light line with a dark one round it. */
+.ve-frame {
+  position: absolute;
+  border: 1px solid var(--mix);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 60%, transparent);
+  pointer-events: none;
+}
+
+.ve-frame b {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  margin: -6px 0 0 -6px;
+  border: 1px solid var(--shadow);
+  border-radius: 2px;
+  background: var(--mix);
+  pointer-events: auto;
+}
+
+/* More to take hold of than is seen. */
+.ve-frame b::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+/* No higher than the picture beside it: what does not fit is scrolled. */
+.ve-side {
+  position: relative;
+  min-height: 220px;
+}
+
+.ve-props,
+.ve-list,
+.ve-empty {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+}
+
+/* (The bar's room is kept: one that comes later would lie over the fields.) */
+.ve-props {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: scroll;
+}
+
+.ve-props > * {
+  flex: none;
+}
+
+.ve-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ve-head span {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ve-window textarea.ve-words {
+  resize: vertical;
+  min-height: 46px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.35 var(--font-ui);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ve-window textarea.ve-words:focus {
+  border-color: var(--dim);
+}
+
+.ve-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.ve-field > span {
+  flex: none;
+  color: var(--muted);
+}
+
+.ve-field > span:first-child {
+  width: 74px;
+}
+
+.ve-field > .ve-unit {
+  margin-left: -4px;
+}
+
+.ve-window .ve-field select {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-size: 12px;
+}
+
+.ve-window .ve-field .text-input {
+  height: 26px;
+  font-size: 12px;
+}
+
+.ve-window .ve-field .text-input.num {
+  width: 62px;
+}
+
+.ve-moment {
+  width: 92px;
+  font-family: var(--font-num);
+}
+
+.ve-field input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.ve-field input[type="color"] {
+  flex: none;
+  width: 34px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: none;
+}
+
+.ve-field small {
+  flex: 1;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ve-spots {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, 24px);
+  gap: 2px;
+}
+
+.ve-spots button {
+  height: 13px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.ve-spots button:hover {
+  border-color: var(--dim);
+  background: var(--selected);
+}
+
+.ve-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ve-file span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ve-lost {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ve-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ve-list button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.ve-list button:hover {
+  border-color: var(--line);
+  background: var(--raised);
+}
+
+.ve-list span {
+  flex: none;
+  width: 48px;
+  color: var(--muted);
+  font-family: var(--font-num);
+}
+
+.ve-list b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.ve-list em {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.ve-list em.lost {
+  color: var(--red);
+}
+
+.ve-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ve-play {
+  min-width: 92px;
+}
+
+.ve-clock {
+  min-width: 98px;
+  font-family: var(--font-num);
+  font-size: 12px;
+}
+
+.ve-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ve-transport .ve-note {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ve-transport .spacer {
+  flex: 1;
+}
+
+.ve-transport .check {
+  flex: none;
+}
+
+/* The scroll bar of the lanes has its room beside the ruler too: both are as
+   wide, with or without it. */
+.ve-time {
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--wave-bg);
+}
+
+.ve-ruler {
+  display: block;
+  width: calc(100% - 10px);
+  height: 58px;
+  cursor: text;
+  touch-action: none;
+}
+
+/* Five lanes, then it scrolls; three in a low window. */
+.ve-lanes {
+  height: 100px;
+  overflow-x: hidden;
+  overflow-y: scroll;
+}
+
+.ve-lanes canvas {
+  display: block;
+  width: 100%;
+  min-height: 100%;
+  touch-action: none;
+}
+
+.ve-window footer {
+  align-items: center;
+}
+
+.ve-window footer .hint {
+  margin: 0 auto 0 0;
+  font-size: 12px;
+}
+
+.ve-window footer .error {
+  color: var(--red);
+}
+
+@media (max-height: 760px) {
+  .modal.wide.ve-window {
+    --ve-screen: clamp(220px, calc(100vh - 332px), 600px);
+  }
+
+  .ve-lanes {
+    height: 60px;
+  }
 }
 
 /* ---------------------------------------------------- sample editor -- */

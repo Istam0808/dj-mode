@@ -67,9 +67,9 @@ test("the picture on the screen and the singer's words have no theme", () => {
   // Everything the output windows show has its rules between the marks: no
   // rule elsewhere names a class of theirs, not even to move it. (Another
   // panel's class of the same name would reach the singer's screen too.)
-  const code = ["stage.ts", "singerScreen.ts", "VideoOutput.tsx", "VideoStage.tsx"].map((f) => read(`./video/${f}`)).join("\n");
+  const code = ["stage.ts", "overlayLayer.ts", "singerScreen.ts", "VideoOutput.tsx", "VideoStage.tsx"].map((f) => read(`./video/${f}`)).join("\n");
   const theirs = new Set([...code.matchAll(/["'`\s]((?:vo|sg|video|singer)-[a-z-]+)(?=["'`\s])/g)].map((m) => m[1]));
-  for (const known of ["vo-name", "vo-singer-row", "sg-cur", "sg-next-line", "sg-progress", "video-stage", "video-hint", "singer-screen"]) assert.ok(theirs.has(known), known);
+  for (const known of ["vo-name", "vo-singer-row", "sg-cur", "sg-next-line", "sg-progress", "vo-layer", "vo-item", "video-stage", "video-hint", "singer-screen"]) assert.ok(theirs.has(known), known);
   const outside = [...declarations(open), ...declarations(layouts)].filter((d) => [...d.selector.matchAll(/\.([\w-]+)/g)].some((m) => theirs.has(m[1])));
   assert.deepEqual(outside, []);
   // They load this same page: nothing may give them a theme.

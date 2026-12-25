@@ -3,7 +3,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import type { DeckMedia, EngineSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
+import type { DeckMedia, DeckOverlays, EngineSnapshot, KaraokeState, SlideView, VideoSettings } from "../lib/types";
+import { carried, heardDecks } from "./mixer";
 
 export const DECKS = 4;
 
@@ -24,6 +25,8 @@ export interface VideoFeed {
   message: string | null;
   /** The slide on the screen now, and whether films make way for it. */
   slide: SlideView;
+  /** What the video editor put over each deck's track. */
+  overlays: DeckOverlays[];
 }
 
 const SETTINGS: VideoSettings = {
@@ -35,9 +38,11 @@ const SETTINGS: VideoSettings = {
   lyrics: true,
   titles: true,
   singers: true,
+  overlays: true,
   slides: { folder: null, every: 8, unit: "secs", fade: 1, shuffle: false },
 };
 const NO_SLIDE: SlideView = { on: false, path: null, next: null, count: 0, problem: null };
+const NO_OVERLAYS: DeckOverlays[] = Array.from({ length: DECKS }, () => ({ trackId: 0, overlays: [] }));
 
 export const useVideo = create<VideoFeed>(() => ({
   ready: false,
@@ -52,9 +57,11 @@ export const useVideo = create<VideoFeed>(() => ({
   karaoke: null,
   message: null,
   slide: NO_SLIDE,
+  overlays: NO_OVERLAYS,
 }));
 
-/** The latest engine status, for the picture (not React state). */
+/** The latest engine status, for the picture (not React state). Its decks
+ * are as the hall hears them. */
 export const deckFeed = {
   status: null as EngineSnapshot | null,
   receivedAt: 0,
@@ -63,10 +70,7 @@ export const deckFeed = {
 /** Where a deck's track is (seconds), between status updates. */
 export function deckPosition(deck: number, now = performance.now()): number {
   const d = deckFeed.status?.decks[deck];
-  if (!d) return 0;
-  if (d.rate === 0) return d.position;
-  const dt = Math.min((now - deckFeed.receivedAt) / 1000, 0.1);
-  return Math.max(0, Math.min(d.duration, d.position + d.rate * dt));
+  return d ? carried(d, Math.min((now - deckFeed.receivedAt) / 1000, 0.1)) : 0;
 }
 
 let started: Promise<void> | null = null;
@@ -75,7 +79,7 @@ let started: Promise<void> | null = null;
 export function startVideoFeed(): Promise<void> {
   started ??= (async () => {
     await listen<EngineSnapshot>("engine-status", (e) => {
-      deckFeed.status = e.payload;
+      deckFeed.status = { ...e.payload, decks: heardDecks(e.payload.decks, e.payload.sandbox, deckFeed.status?.decks) };
       deckFeed.receivedAt = performance.now();
     });
     await listen<{ deck: number; media: DeckMedia | null }>("deck-media", (e) => {
@@ -88,6 +92,9 @@ export function startVideoFeed(): Promise<void> {
     await listen<KaraokeState>("karaoke", (e) => useVideo.setState({ karaoke: e.payload }));
     await listen<string | null>("video-message", (e) => useVideo.setState({ message: e.payload }));
     await listen<SlideView>("video-slide", (e) => useVideo.setState({ slide: e.payload }));
+    await listen<DeckOverlays & { deck: number }>("deck-overlays", ({ payload: { deck, ...now } }) => {
+      useVideo.setState((s) => ({ overlays: s.overlays.map((o, i) => (i === deck ? now : o)) }));
+    });
     api.karaokeGet().then((karaoke) => useVideo.setState({ karaoke }), console.warn);
     const v = await api.videoGet();
     useVideo.setState({
@@ -102,6 +109,7 @@ export function startVideoFeed(): Promise<void> {
       visuals: v.visuals,
       message: v.message ?? null,
       slide: v.slide ?? NO_SLIDE,
+      overlays: NO_OVERLAYS.map((none, i) => v.overlays?.[i] ?? none),
     });
   })();
   return started;

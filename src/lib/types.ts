@@ -145,6 +145,8 @@ export interface VideoSettings {
   titles: boolean;
   /** The next karaoke singers, between songs. */
   singers: boolean;
+  /** Texts, pictures and clips put over a track in the video editor. */
+  overlays: boolean;
   slides: SlideSettings;
 }
 
@@ -199,6 +201,72 @@ export interface VideoView {
   /** Words the event scheduler shows on the screen. */
   message?: string | null;
   slide: SlideView;
+  /** By deck. */
+  overlays: DeckOverlays[];
+}
+
+/** How an overlay comes in; "type" is for texts only. */
+export type OverlayAnim = "none" | "rise" | "slide" | "zoom" | "type";
+export type OverlayFont = "sans" | "serif" | "display" | "mono";
+/** What a clip shorter than its place does: over again, stand still, or play slower. */
+export type OverlayFill = "loop" | "hold" | "stretch";
+
+interface OverlayBase {
+  /** Seconds of the track. */
+  start: number;
+  end: number;
+  /** The centre, 0…1 of a 16:9 frame inscribed in the screen. */
+  x: number;
+  y: number;
+  /** A text: its letters by the frame's height; a picture or a clip: its width by the frame's. */
+  size: number;
+  /** Seconds. */
+  fadeIn: number;
+  fadeOut: number;
+  anim: OverlayAnim;
+}
+export interface TextOverlay extends OverlayBase {
+  kind: "text";
+  text: string;
+  /** "#rrggbb"; `outline` null: none. */
+  color: string;
+  outline: string | null;
+  font: OverlayFont;
+}
+export interface ImageOverlay extends OverlayBase {
+  kind: "image";
+  path: string;
+}
+export interface ClipOverlay extends OverlayBase {
+  kind: "video";
+  path: string;
+  /** Where in the clip it begins, seconds. */
+  from: number;
+  fill: OverlayFill;
+}
+/** Something shown over a track's picture; the later in the list, the higher. */
+export type Overlay = TextOverlay | ImageOverlay | ClipOverlay;
+
+/** The event "deck-overlays" has the same with `deck`. */
+export interface DeckOverlays {
+  trackId: number;
+  overlays: Overlay[];
+}
+
+/** What the video editor opens with. */
+export interface OverlayInfo {
+  overlays: Overlay[];
+  /** Files of theirs that are not there. */
+  missing: string[];
+  /** The track's film, if it has one, for the editor's picture. */
+  media: DeckMedia;
+  /** What to tell the DJ: their file could not be read as a whole. */
+  note?: string | null;
+}
+
+/** A file chosen for an overlay. */
+export interface OverlayMedia {
+  kind: "image" | "video";
 }
 
 export interface EngineSnapshot {

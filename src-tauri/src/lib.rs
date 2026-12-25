@@ -21,6 +21,7 @@ mod lyrics;
 mod mixplan;
 mod net;
 mod online;
+mod overlay;
 mod phrases;
 mod podcast;
 mod previews;
@@ -479,6 +480,9 @@ pub fn run() {
             clean::clean_get,
             clean::clean_save,
             clean::clean_export,
+            overlay::overlays_get,
+            overlay::overlays_save,
+            overlay::overlay_media,
             online::suggest_online,
             online::open_link,
             online::download_tools,

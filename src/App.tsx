@@ -7,6 +7,7 @@ import { startMixwatch } from "./lib/mixwatch";
 import { startPicks } from "./lib/picks";
 import { dropOnSamplerPad } from "./lib/sampler";
 import { dropOnBankPad, startScratch } from "./lib/scratchStore";
+import { dropOnEditor } from "./lib/overlayEdit";
 import { startBridge, useStore } from "./lib/store";
 import { startVideoFeed } from "./video/feed";
 import { Browser, DragGhost } from "./components/Browser";
@@ -41,6 +42,7 @@ function useOsDrop() {
         if (event.payload.type !== "drop") return;
         const { paths, position } = event.payload;
         const dpr = window.devicePixelRatio || 1;
+        if (dropOnEditor(paths, position.x / dpr, position.y / dpr)) return;
         const el = document.elementFromPoint(position.x / dpr, position.y / dpr);
         const deck = el?.closest("[data-deck]")?.getAttribute("data-deck");
         const audio = paths.find((p) => AUDIO_RE.test(p));

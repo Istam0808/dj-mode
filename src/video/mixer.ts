@@ -1,7 +1,37 @@
 // Decisions about the picture that need no browser: which deck each side
 // shows, how far the mix is by what is heard, the beat, and what to do to
 // keep a film in step with its deck.
-import type { DeckSnapshot } from "../lib/types";
+import type { DeckSnapshot, SandboxSnapshot } from "../lib/types";
+
+/** The decks as the hall hears them. While the DJ rehearses in the sandbox
+ * one of them plays on for the hall where it was, and nothing else is heard:
+ * the picture must not show the rehearsal. (The engine's own list for the
+ * history and the stream does the same: `EngineSnapshot::heard`.) The others
+ * stand where they were in `before`, what this gave the last time: a film that
+ * is stopped and yet sent after its deck would jump at every report. */
+export function heardDecks(decks: DeckSnapshot[], sandbox: SandboxSnapshot | null | undefined, before: DeckSnapshot[] = decks): DeckSnapshot[] {
+  if (!sandbox) return decks;
+  return decks.map((d, i) => {
+    if (i === sandbox.deck) return { ...d, position: sandbox.position, tempo: sandbox.tempo, rate: 1 + sandbox.tempo, playing: true, outGain: sandbox.gain, loop: null, roll: null, slice: null, slipPosition: null, scratch: null };
+    // (Another track on it by now: that one stands where it was first seen.)
+    const was = before[i]?.trackId === d.trackId ? before[i] : d;
+    return { ...d, position: was.position, rate: 0, playing: false, outGain: 0, scratch: null };
+  });
+}
+
+/** Where a deck's track has got to `dt` seconds after the engine told. In a
+ * loop it goes round: what is behind the loop must not flash up. */
+export function carried(d: Pick<DeckSnapshot, "position" | "rate" | "duration" | "loop">, dt: number): number {
+  if (d.rate === 0) return d.position;
+  const at = d.position + d.rate * dt;
+  const loop = d.loop;
+  if (loop?.active && loop.end > loop.start) {
+    const len = loop.end - loop.start;
+    if (d.rate > 0 && d.position < loop.end && at >= loop.end) return loop.start + ((at - loop.end) % len);
+    if (d.rate < 0 && d.position >= loop.start && at < loop.start) return loop.end - ((loop.start - at) % len);
+  }
+  return Math.max(0, Math.min(d.duration, at));
+}
 
 /** Decks on the left of the mixer (A, C) and on the right (B, D). */
 const SIDES = [

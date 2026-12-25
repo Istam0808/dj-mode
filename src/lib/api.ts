@@ -44,6 +44,9 @@ import type {
   DownloadTools,
   Mood,
   OnlineTracks,
+  Overlay,
+  OverlayInfo,
+  OverlayMedia,
   Picks,
   KeyBinding,
   Library,
@@ -369,6 +372,16 @@ export const api = {
   },
   cleanExport(path: string, edits: Edit[], label: string) {
     return invoke<CleanExported>("clean_export", { path, edits, label });
+  },
+  overlaysGet(path: string) {
+    return invoke<OverlayInfo>("overlays_get", { path });
+  },
+  overlaysSave(path: string, overlays: Overlay[]) {
+    return invoke<void>("overlays_save", { path, overlays });
+  },
+  /** What a file is to an overlay; it may be shown then. Rejects one that will not do. */
+  overlayMedia(path: string) {
+    return invoke<OverlayMedia>("overlay_media", { path });
   },
   scheduleGet() {
     return invoke<ScheduleView>("schedule_get");

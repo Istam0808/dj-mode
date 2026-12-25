@@ -46,6 +46,8 @@ pub struct VideoSettings {
     pub titles: bool,
     /// The next singers of the karaoke queue, between songs.
     pub singers: bool,
+    /// Texts, pictures and clips the DJ put over the tracks.
+    pub overlays: bool,
     /// Pictures from a folder: how they follow each other.
     pub slides: crate::slides::Settings,
 }
@@ -61,6 +63,7 @@ impl Default for VideoSettings {
             lyrics: true,
             titles: true,
             singers: true,
+            overlays: true,
             slides: crate::slides::Settings::default(),
         }
     }
@@ -171,18 +174,30 @@ pub struct Video {
     fade: Mutex<Option<Fade>>,
     /// The slides, and which one is on.
     pub slides: Mutex<crate::slides::Show>,
+    /// What lies over each deck's picture.
+    pub overlays: crate::overlay::Decks,
 }
 
 impl Default for Video {
     fn default() -> Self {
-        Video { media: Mutex::new(vec![DeckMedia::default(); UI_DECKS]), manual: Mutex::new(0.0), fade: Mutex::new(None), slides: Mutex::default() }
+        Video { media: Mutex::new(vec![DeckMedia::default(); UI_DECKS]), manual: Mutex::new(0.0), fade: Mutex::new(None), slides: Mutex::default(), overlays: Default::default() }
     }
 }
 
 impl Video {
     /// A deck holds the file at `path`.
     pub fn has_path(&self, path: &str) -> bool {
-        self.media.lock().unwrap().iter().any(|m| !m.path.is_empty() && m.path == path)
+        !self.decks_with(path).is_empty()
+    }
+
+    /// The decks that hold the file at `path`.
+    pub fn decks_with(&self, path: &str) -> Vec<usize> {
+        self.media.lock().unwrap().iter().enumerate().filter(|(_, m)| !m.path.is_empty() && m.path == path).map(|(deck, _)| deck).collect()
+    }
+
+    /// The track on a deck: its id and file ("" on an empty one).
+    pub fn track_on(&self, deck: usize) -> (u64, String) {
+        self.media.lock().unwrap().get(deck).map(|m| (m.track_id, m.path.clone())).unwrap_or_default()
     }
 
     /// What every deck offers (the lyrics as written).
@@ -206,6 +221,8 @@ pub struct VideoView {
     /// Words the event scheduler shows on the screen.
     pub message: Option<String>,
     pub slide: crate::slides::SlideView,
+    /// By deck.
+    pub overlays: Vec<crate::overlay::DeckOverlays>,
 }
 
 #[derive(Clone, Serialize)]
@@ -215,7 +232,7 @@ struct MediaEvent {
     media: Option<DeckMedia>,
 }
 
-fn has_ext(path: &Path, list: &[&str]) -> bool {
+pub fn has_ext(path: &Path, list: &[&str]) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| list.contains(&e.to_ascii_lowercase().as_str()))
 }
 
@@ -250,6 +267,12 @@ pub fn media_of(path: &Path, track_id: u64, title: &str, artist: &str) -> DeckMe
     }
 }
 
+/// The film alone, for the video editor: the track need not be on a deck,
+/// and its graphics and cover are only given out by deck.
+pub fn film_of(path: &str, title: String, artist: String) -> DeckMedia {
+    DeckMedia { path: path.to_string(), title, artist, video: has_ext(Path::new(path), VIDEO_EXTENSIONS), ..DeckMedia::default() }
+}
+
 /// A track is on the deck (load thread): find what it offers and let the
 /// windows read its picture.
 pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, title: &str, artist: &str) {
@@ -264,6 +287,7 @@ pub fn track_loaded(app: &AppHandle, deck: usize, track_id: u64, path: &Path, ti
     }
     crate::censor::send(&st, deck, &m);
     announce(app, deck, crate::censor::shown(&st, m));
+    crate::overlay::tell(app, deck);
 }
 
 /// Tell the windows what a deck offers now (censored as it should be).
@@ -299,6 +323,7 @@ pub fn deck_cleared(app: &AppHandle, deck: usize) {
         *slot = DeckMedia::default();
     }
     let _ = app.emit("deck-media", MediaEvent { deck, media: None });
+    crate::overlay::tell(app, deck);
 }
 
 pub fn settings(app: &AppHandle) -> VideoSettings {
@@ -332,6 +357,7 @@ fn view(app: &AppHandle) -> VideoView {
         visuals: VISUALS,
         message: st.schedule.message(),
         slide: crate::slides::view(&st),
+        overlays: st.video.overlays.all(),
     }
 }
 
@@ -548,9 +574,26 @@ mod tests {
         assert_eq!((s.mix.as_str(), s.transition.as_str(), s.source.as_str()), ("audio", "fade", "visuals"));
         assert_eq!(s.fx, ["negative"]);
         assert!(!s.lyrics && s.titles);
+        assert!(s.overlays, "written before there were overlays");
         let s: VideoSettings = serde_json::from_str(r#"{"source":"slides","slides":{"folder":"/s","every":0.5,"unit":"bars"}}"#).unwrap();
         let s = s.cleaned();
         assert_eq!((s.source.as_str(), s.slides.folder.as_deref(), s.slides.every), ("slides", Some("/s"), 1.0));
+    }
+
+    #[test]
+    fn decks_are_found_by_their_track() {
+        let v = Video::default();
+        for (deck, id) in [(1, 7), (3, 9)] {
+            v.media.lock().unwrap()[deck] = DeckMedia { track_id: id, ..film_of("/m/Clip.MOV", "Clip".into(), "Me".into()) };
+        }
+        assert_eq!(v.decks_with("/m/Clip.MOV"), [1, 3]);
+        assert!(v.has_path("/m/Clip.MOV") && !v.has_path("/m/Other.mp3"));
+        assert!(!v.has_path(""), "an empty deck holds nothing");
+        assert_eq!((v.track_on(3), v.track_on(0)), ((9, "/m/Clip.MOV".into()), (0, String::new())));
+        // For the editor: the film, and nothing only a deck gives out.
+        let m = film_of("/m/Clip.MOV", "Clip".into(), "Me".into());
+        assert_eq!((m.video, m.cdg, m.lyrics, m.cover), (true, None, None, false));
+        assert!(!film_of("/m/Song.mp3", String::new(), String::new()).video);
     }
 
     #[test]

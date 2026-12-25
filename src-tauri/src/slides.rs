@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::AppState;
 
-const PICTURES: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
+pub const PICTURES: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const MAX_FILES: usize = 2000;
 /// A bar with nothing playing (or without a grid), seconds.
 const BAR_SECS: f64 = 2.0;
